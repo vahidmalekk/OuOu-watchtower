@@ -871,7 +871,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 		{"kind": "mattermost", "name": "x", "secret": "http://chat.example.com/hooks/abc"},
 		{"kind": "mattermost", "name": "x", "secret": "https://user:pw@chat.example.com/hooks/abc"},
 		{"kind": "webhook", "name": "x", "secret": "file:///etc/passwd"},
-		{"kind": "telegram", "name": "x", "secret": "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", "config": map[string]any{"chat_id": "nope"}},
+		{"kind": "telegram", "name": "x", "secret": "123456789:TESTtestTESTtestTESTtestTESTtestTES", "config": map[string]any{"chat_id": "nope"}},
 		{"kind": "telegram", "name": "x", "secret": "bad", "config": map[string]any{"chat_id": "-100123"}},
 		{"kind": "mattermost", "name": "x", "secret": "https://chat.example.com/hooks/abc", "event_types": []string{"NOT_AN_EVENT"}},
 		{"kind": "pager", "name": "x", "secret": "https://x.example.com"},
@@ -885,9 +885,9 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 		"event_types": []string{"ASSET_DISCOVERED", "IP_ADDRESS_CHANGED"}, "min_severity": "medium", "vuln_min_severity": "high", "project_id": pid})
 	chID := ch.json(t)["id"].(string)
 	tg := admin.want(201, "POST", "/api/v1/notification-channels", map[string]any{"kind": "telegram", "name": "TG",
-		"secret": "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", "config": map[string]any{"chat_id": "-1001234567890", "ignored": "x"}})
+		"secret": "123456789:TESTtestTESTtestTESTtestTESTtestTES", "config": map[string]any{"chat_id": "-1001234567890", "ignored": "x"}})
 	all := admin.want(200, "GET", "/api/v1/notification-channels", nil)
-	for _, leak := range []string{"SUPERSECRETHOOKID", "AAEhBP0av18", "ignored"} {
+	for _, leak := range []string{"SUPERSECRETHOOKID", "TESTtestTESTtest", "ignored"} {
 		if strings.Contains(string(ch.body)+string(tg.body)+string(all.body), leak) {
 			t.Errorf("channel responses leak %q", leak)
 		}
@@ -896,7 +896,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 		t.Errorf("channel hints missing: %s", all.body)
 	}
 	// --- Telegram subscribers: who started the bot, approval, and who a delivery went to ---
-	const botB = "987654321:BBEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL"
+	const botB = "987654321:BOTBbotbBOTBbotbBOTBbotbBOTBbotbBOT"
 	admin.want(422, "POST", "/api/v1/notification-channels", map[string]any{"kind": "telegram", "name": "Subs", "secret": botB, "config": map[string]any{}})
 	subCh := admin.want(201, "POST", "/api/v1/notification-channels", map[string]any{"kind": "telegram", "name": "Subs", "secret": botB,
 		"config": map[string]any{"subscribers": true, "auto_approve": "yes"}}).json(t)

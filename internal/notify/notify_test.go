@@ -217,22 +217,22 @@ func TestValidateDestination(t *testing.T) {
 		}
 	}
 	ok("mattermost", "https://chat.example.com/hooks/abc123", nil)
-	ok("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"chat_id": "-1001234567890"})
-	ok("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"chat_id": "@my_channel"})
+	ok("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"chat_id": "-1001234567890"})
+	ok("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"chat_id": "@my_channel"})
 	bad("mattermost", "http://chat.example.com/hooks/abc", nil)
 	bad("mattermost", "https://user:pw@chat.example.com/hooks/abc", nil)
 	bad("mattermost", "file:///etc/passwd", nil)
 	bad("mattermost", "chat.example.com/hooks", nil)
 	bad("webhook", "gopher://x", nil)
 	bad("telegram", "not-a-token", map[string]any{"chat_id": "1"})
-	bad("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL/../../x", map[string]any{"chat_id": "1"})
-	bad("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"chat_id": "abc"})
-	bad("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{})
+	bad("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES/../../x", map[string]any{"chat_id": "1"})
+	bad("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"chat_id": "abc"})
+	bad("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{})
 	// A channel that sends to the people who start the bot needs no fixed chat; a wrong one is still refused.
-	ok("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"subscribers": true})
-	ok("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"subscribers": true, "chat_id": "-100"})
-	bad("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"subscribers": true, "chat_id": "abc"})
-	bad("telegram", "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL", map[string]any{"subscribers": "true"})
+	ok("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"subscribers": true})
+	ok("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"subscribers": true, "chat_id": "-100"})
+	bad("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"subscribers": true, "chat_id": "abc"})
+	bad("telegram", "123456789:TESTtestTESTtestTESTtestTESTtestTES", map[string]any{"subscribers": "true"})
 	bad("pager", "https://x.example.com", nil)
 }
 

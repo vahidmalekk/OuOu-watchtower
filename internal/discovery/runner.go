@@ -1585,11 +1585,16 @@ func (x *run) runScreenshots(ctx context.Context, p *plan) {
 	cfg := x.cfg["screenshot"]
 	refresh := time.Duration(cfg.Int("refresh_days")) * 24 * time.Hour
 	last := map[uuid.UUID]time.Time{}
+	// A page that could not be photographed is tried again after a few hours rather than in every scan
+	// or only when a picture would be due: failures are usually temporary.
+	const retryFailed = 6 * time.Hour
+	failedBefore := map[uuid.UUID]bool{}
 	for _, a := range ages {
-		// A failed attempt counts too, so that a page that never renders is not retried in every scan.
 		t := a.TriedAt
-		if a.HasImage && a.TakenAt != nil {
+		if a.HasImage && a.TakenAt != nil && a.TriedAt.Sub(*a.TakenAt) < time.Minute {
 			t = *a.TakenAt
+		} else {
+			failedBefore[a.AssetID] = true // no picture yet, or the latest attempt failed
 		}
 		last[a.AssetID] = t
 	}
@@ -1604,7 +1609,14 @@ func (x *run) runScreenshots(ctx context.Context, p *plan) {
 			continue
 		}
 		at, known := last[r.ID]
-		if known && refresh > 0 && time.Since(at) < refresh {
+		wait := refresh
+		if failedBefore[r.ID] && (wait == 0 || wait > retryFailed) {
+			wait = min(max(refresh, 0), retryFailed)
+			if refresh == 0 {
+				wait = 0
+			}
+		}
+		if known && wait > 0 && time.Since(at) < wait {
 			fresh++
 			continue
 		}

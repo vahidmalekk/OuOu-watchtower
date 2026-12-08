@@ -25,7 +25,7 @@ func TestTelegramCommand(t *testing.T) {
 }
 
 func TestTelegramGetUpdatesParsesAndCleansUntrustedText(t *testing.T) {
-	const token = "123456789:AAEhBP0av18rTtOiRbKxR5nABCDEFGHIJKL"
+	const token = "123456789:TESTtestTESTtestTESTtestTESTtestTES"
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)

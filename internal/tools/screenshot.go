@@ -20,6 +20,6 @@ var screenshotDescriptor = Descriptor{
 	Options: []Option{
 		{Key: "max_hosts", Label: "Pages per scan", Help: "Upper bound on the pictures taken in one scan. Hosts without a picture come first, then the oldest pictures.", Type: "int", Min: 1, Max: 2000, Default: 200},
 		{Key: "refresh_days", Label: "Take a new picture after (days)", Help: "A host that already has a picture gets a new one when it is older than this. 0 takes a new picture in every scan.", Type: "int", Min: 0, Max: 90, Default: 7},
-		{Key: "timeout_seconds", Label: "Time per page (seconds)", Help: "How long the browser may take to load one page.", Type: "int", Min: 5, Max: 90, Default: 25},
+		{Key: "timeout_seconds", Label: "Time per page (seconds)", Help: "How long the browser may take to load one page. Slow sites, and sites that a vulnerability check is running against at the same time, need more.", Type: "int", Min: 5, Max: 120, Default: 40},
 	},
 }

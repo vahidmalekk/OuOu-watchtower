@@ -102,7 +102,7 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 		return nil, err
 	}
 	w, h := clamp(req.Width, 320, 1920, 1280), clamp(req.Height, 240, 1600, 800)
-	timeout := time.Duration(clamp(req.TimeoutSeconds, 5, 90, 25)) * time.Second
+	timeout := time.Duration(clamp(req.TimeoutSeconds, 5, 120, 40)) * time.Second
 	select {
 	case a.sem <- struct{}{}:
 		defer func() { <-a.sem }()
@@ -127,7 +127,9 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 		"--proxy-server=http://" + a.proxy.Addr(), "--proxy-bypass-list=<-loopback>",
 		"--user-data-dir=" + filepath.Join(dir, "profile"),
 		"--window-size=" + strconv.Itoa(w) + "," + strconv.Itoa(h),
-		"--virtual-time-budget=" + strconv.Itoa(int(timeout.Milliseconds()/3)),
+		// How long the page's own timers and animations may run after it loaded, in the page's time
+		// (the browser fast-forwards it). The time limit above covers the network.
+		"--virtual-time-budget=5000",
 		"--screenshot=" + png,
 		u.String(),
 	}
@@ -140,6 +142,12 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 	cmd.WaitDelay = 3 * time.Second
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	runErr := cmd.Run()
+	// The browser leaves helper processes behind even after a clean exit. Left alone they pile up until
+	// the container may not start another process (seen in the first real run: 14 pictures, then
+	// nothing), so the whole group is killed after every page.
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	f, err := os.Open(png)
 	if err != nil {
 		switch {
