@@ -47,7 +47,7 @@ var dnsxBruteDescriptor = Descriptor{
 	ID:               "dnsx-bruteforce",
 	Name:             "dnsx brute force",
 	Module:           ModuleSubdomainEnum,
-	Description:      "Finds subdomains by resolving a built-in list of common names (www, api, mail, …) under each authorized domain. Active: it sends DNS queries for names that may not exist.",
+	Description:      "Finds subdomains by resolving a list of names (www, api, mail, …) under each authorized domain: a built-in list of common names, your own word list, or both. Active: it sends DNS queries for names that may not exist.",
 	Binary:           "dnsx",
 	Intrusiveness:    DNS,
 	OutputFormat:     "JSON Lines",
@@ -57,7 +57,33 @@ var dnsxBruteDescriptor = Descriptor{
 	DefaultEnabled:   true,
 	DisableEffect:    "Subdomains that no passive source knows about are no longer found by guessing common names.",
 	SharesConfigWith: "dnsx",
-	Options:          []Option{},
+	Options: []Option{
+		{Key: "use_builtin", Label: "Use the built-in word list", Help: "A list of common subdomain names that comes with Watchtower.", Type: "bool", Default: true},
+		{Key: "custom_words", Label: "Your own word list", Help: "One word per line, for example dev or api.dev. Each is tried as a subdomain of every authorized domain, in addition to the built-in list if that is on. Three DNS queries are sent per word and domain.", Type: "list", Item: "label", Max: MaxCustomWords, Default: []string{}},
+	},
+}
+
+// MaxCustomWords bounds the operator's own brute-force word list.
+const MaxCustomWords = 30000
+
+// BruteWords returns the words to try: the built-in list (unless switched off) followed by the
+// operator's own words, without duplicates. own is the brute-force tool's own configuration.
+func BruteWords(own Config) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(ws []string) {
+		for _, w := range ws {
+			if !seen[w] {
+				seen[w] = true
+				out = append(out, w)
+			}
+		}
+	}
+	if builtin, set := own["use_builtin"].(bool); !set || builtin {
+		add(Wordlist)
+	}
+	add(own.List("custom_words"))
+	return out
 }
 
 func dnsxCommon(cfg Config) []string {
@@ -107,13 +133,22 @@ func DnsxNXDomainInvocation(binDir, dir string, hosts []string, cfg Config) (Inv
 	return Invocation{Path: binDir + "/dnsx", Args: args, Dir: dir, Stdin: strings.NewReader(list)}, nil
 }
 
-// DnsxBruteInvocation resolves every wordlist entry under domain.
-func DnsxBruteInvocation(binDir, dir, domain string, cfg Config) (Invocation, error) {
+// DnsxBruteInvocation resolves every word under domain. cfg is dnsx's configuration; words come from
+// BruteWords and are checked again here, because they end up in a file the program reads.
+func DnsxBruteInvocation(binDir, dir, domain string, cfg Config, words []string) (Invocation, error) {
 	if !isSafeHost(domain) {
 		return Invocation{}, errors.New("refusing to run dnsx: domain is not a canonical hostname")
 	}
+	if len(words) == 0 {
+		return Invocation{}, errors.New("the word list is empty")
+	}
+	for _, w := range words {
+		if !labelRe.MatchString(w) {
+			return Invocation{}, errors.New("refusing to run dnsx: the word list contains a value that is not a subdomain label")
+		}
+	}
 	wl := filepath.Join(dir, "wordlist.txt")
-	if err := os.WriteFile(wl, []byte(strings.Join(Wordlist, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(wl, []byte(strings.Join(words, "\n")+"\n"), 0o600); err != nil {
 		return Invocation{}, err
 	}
 	args := append(dnsxCommon(cfg), "-a", "-aaaa", "-cname", "-d", domain, "-w", wl)
@@ -155,18 +190,29 @@ func ParseDnsxLine(line []byte) (Finding, bool) {
 	return f, true
 }
 
-// Wordlist is the built-in list of common subdomain labels used by the brute-force tool.
-// It is deliberately short: this is a low-noise check, not an exhaustive dictionary attack.
+// Wordlist is the built-in list of common subdomain labels used by the brute-force tool. It covers
+// the names seen most often in practice; an operator who wants an exhaustive dictionary adds one as
+// the tool's own word list.
 var Wordlist = strings.Fields(`
-www mail webmail smtp imap pop pop3 mx mx1 mx2 ns ns1 ns2 ns3 dns dns1 dns2 ftp sftp ssh vpn remote gateway gw
-api api2 app apps web portal intranet extranet internal admin administrator dashboard panel cpanel manage console
-dev devel develop staging stage test testing qa uat demo sandbox beta alpha preview preprod prod production
-git gitlab github svn jenkins ci cd build deploy registry docker k8s kube grafana prometheus kibana monitor status
-sso auth login id identity accounts account oauth idp ldap secure
-shop store pay payment payments billing checkout cart order orders
-blog news media static assets cdn img images files upload uploads download downloads docs doc wiki help support kb
-m mobile wap chat meet video voip sip conference
-db database mysql postgres sql mongo redis elastic search cache queue mq
-backup old new legacy archive mirror proxy lb edge origin cloud s3 storage
-crm erp hr jira confluence helpdesk ticket tickets service services autodiscover owa exchange lync
+www www1 www2 www3 web web1 web2 web3 site sites home main origin origin-www
+mail mail1 mail2 mail3 webmail email smtp smtp1 smtp2 imap pop pop3 mx mx1 mx2 mx3 relay mta exchange owa autodiscover autoconfig mailgw mailer newsletter lists
+ns ns1 ns2 ns3 ns4 dns dns1 dns2 ntp time whois
+ftp sftp ftps ssh vpn vpn1 vpn2 remote rdp citrix gateway gw gw1 gw2 fw firewall router proxy proxy1 proxy2 lb lb1 lb2 edge edge1 edge2 waf nat bastion jump
+api api1 api2 api3 apis api-dev api-test api-staging api-stage api-prod api-v1 api-v2 rest graphql rpc grpc ws wss socket websocket gateway-api apigw backend back front frontend bff
+app app1 app2 app3 apps application webapp mobile m wap pwa ios android
+portal portal2 intranet extranet internal private corp corporate office staff employee partners partner clients client customer customers members member my me user users profile
+admin admin1 admin2 administrator adm root manage manager management console control panel cpanel whm plesk directadmin webmin dashboard dash backoffice bo cms wp wordpress joomla drupal
+dev dev1 dev2 dev3 devel develop development staging stage stg test test1 test2 test3 testing tst qa qa1 qa2 uat sit demo demo1 demo2 sandbox sbx beta alpha preview pre preprod pre-prod prod production live canary lab labs local
+git gitlab github bitbucket gitea svn repo repos code source ci cd jenkins build builds deploy runner pipeline artifacts artifactory nexus registry docker harbor k8s kube kubernetes rancher openshift argocd helm swarm portainer
+monitor monitoring status health metrics grafana prometheus alertmanager kibana elk logs log logging graylog zabbix nagios sentry jaeger tracing uptime stats statistics analytics matomo piwik
+sso auth auth2 login signin signup register accounts account oauth oauth2 openid idp identity id iam ldap ad adfs keycloak okta cas saml secure security password passwords reset mfa 2fa otp
+shop store market marketplace pay payment payments pg ipg bank banking wallet billing invoice invoices checkout cart order orders sales sale crm erp finance accounting
+blog news press media static static1 static2 assets asset cdn cdn1 cdn2 cdn3 img img1 img2 images image pics photos video videos stream streaming live-stream tv radio podcast files file upload uploads download downloads dl share storage s3 minio bucket data content
+docs doc documentation wiki kb help helpdesk support faq ticket tickets desk service services servicedesk feedback forum forums community academy learn learning lms school edu training
+chat talk meet meeting conference webinar voip sip pbx call tel sms push notify notification notifications messenger bot bots
+db db1 db2 database mysql mariadb postgres postgresql pg-admin pgadmin phpmyadmin pma sql mssql oracle mongo mongodb redis memcached elastic elasticsearch es search solr cache queue mq rabbitmq kafka zookeeper etcd consul vault clickhouse influx cassandra
+backup backups bak old new v1 v2 v3 legacy archive archives mirror temp tmp cloud cloud1 host hosting server server1 server2 srv srv1 srv2 node node1 node2 vps vm dc dc1 dc2 infra ops devops sre it net network
+hr jobs job career careers recruit jira confluence redmine trello slack mattermost rocket zoom teams sharepoint drive nextcloud owncloud calendar cal contacts webdav
+report reports reporting bi tableau superset metabase survey forms form event events booking reserve track tracking map maps geo gis iot device devices sensor
+en fa ar de fr ru tr us uk eu ir asia global intl
 `)

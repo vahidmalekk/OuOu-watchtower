@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,6 +34,18 @@ type TelegramUpdate struct {
 	// Membership is set when the bot's own membership of the chat changed: "member", "administrator",
 	// "kicked" (a person blocked the bot, or a group removed it), "left".
 	Membership string
+	// Callback is set when someone pressed a button under one of the bot's messages.
+	Callback *TelegramCallback
+}
+
+// TelegramCallback is a press on an inline button. Data is what the button carried; it comes back
+// through Telegram and must be validated like any other input.
+type TelegramCallback struct {
+	ID        string
+	MessageID int64
+	Data      string
+	// HasPhoto: the message is a picture with a caption, whose text is edited and limited differently.
+	HasPhoto bool
 }
 
 // TelegramError is an answer from Telegram that is not a success.
@@ -151,6 +164,15 @@ func TelegramGetUpdates(ctx context.Context, s Settings, token string, offset in
 			Chat tgChat `json:"chat"`
 			Text string `json:"text"`
 		} `json:"message"`
+		CallbackQuery *struct {
+			ID      string `json:"id"`
+			Data    string `json:"data"`
+			Message *struct {
+				MessageID int64             `json:"message_id"`
+				Chat      tgChat            `json:"chat"`
+				Photo     []json.RawMessage `json:"photo"`
+			} `json:"message"`
+		} `json:"callback_query"`
 		MyChatMember *struct {
 			Chat          tgChat `json:"chat"`
 			NewChatMember struct {
@@ -158,7 +180,7 @@ func TelegramGetUpdates(ctx context.Context, s Settings, token string, offset in
 			} `json:"new_chat_member"`
 		} `json:"my_chat_member"`
 	}
-	payload := map[string]any{"offset": offset, "limit": 100, "timeout": 0, "allowed_updates": []string{"message", "my_chat_member"}}
+	payload := map[string]any{"offset": offset, "limit": 100, "timeout": 0, "allowed_updates": []string{"message", "my_chat_member", "callback_query"}}
 	if err := telegramCall(ctx, s, token, "getUpdates", payload, &raw); err != nil {
 		return nil, err
 	}
@@ -166,6 +188,13 @@ func TelegramGetUpdates(ctx context.Context, s Settings, token string, offset in
 	for _, u := range raw {
 		up := TelegramUpdate{ID: u.UpdateID}
 		switch {
+		case u.CallbackQuery != nil:
+			// A press on a button under a message that is too old to be edited has no message.
+			cb := &TelegramCallback{ID: cleanText(u.CallbackQuery.ID, 64), Data: cleanText(u.CallbackQuery.Data, 64)}
+			if m := u.CallbackQuery.Message; m != nil {
+				up.Chat, cb.MessageID, cb.HasPhoto = m.Chat.chat(), m.MessageID, len(m.Photo) > 0
+			}
+			up.Callback = cb
 		case u.Message != nil:
 			up.Chat, up.Command = u.Message.Chat.chat(), TelegramCommand(u.Message.Text)
 		case u.MyChatMember != nil:
@@ -179,6 +208,112 @@ func TelegramGetUpdates(ctx context.Context, s Settings, token string, offset in
 		out = append(out, up)
 	}
 	return out, nil
+}
+
+// TelegramEditMessage replaces the text and buttons of a message the bot sent (HTML mode). Telegram
+// answers 400 "message is not modified" when nothing would change; that is not a failure.
+func TelegramEditMessage(ctx context.Context, s Settings, token string, chatID, messageID int64, text string, keyboard map[string]any) error {
+	payload := map[string]any{"chat_id": chatID, "message_id": messageID, "text": text, "parse_mode": "HTML",
+		"disable_web_page_preview": true, "reply_markup": keyboard}
+	err := telegramCall(ctx, s, token, "editMessageText", payload, nil)
+	var te *TelegramError
+	if errors.As(err, &te) && te.Status == 400 && strings.Contains(te.Description, "not modified") {
+		return nil
+	}
+	return err
+}
+
+// TelegramMaxCaption is Telegram's limit for the text under a picture, in characters.
+const TelegramMaxCaption = 1024
+
+// TelegramEditCaption replaces the caption and buttons of a picture the bot sent (HTML mode).
+func TelegramEditCaption(ctx context.Context, s Settings, token string, chatID, messageID int64, caption string, keyboard map[string]any) error {
+	payload := map[string]any{"chat_id": chatID, "message_id": messageID, "caption": caption, "parse_mode": "HTML", "reply_markup": keyboard}
+	err := telegramCall(ctx, s, token, "editMessageCaption", payload, nil)
+	var te *TelegramError
+	if errors.As(err, &te) && te.Status == 400 && strings.Contains(te.Description, "not modified") {
+		return nil
+	}
+	return err
+}
+
+// TelegramReply sends an HTML message as a reply to one of the bot's own messages.
+func TelegramReply(ctx context.Context, s Settings, token string, chatID, replyTo int64, text string) error {
+	payload := map[string]any{"chat_id": chatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true,
+		"reply_parameters": map[string]any{"message_id": replyTo, "allow_sending_without_reply": true}}
+	return telegramCall(ctx, s, token, "sendMessage", payload, nil)
+}
+
+// SendTelegramPhoto sends a JPEG with an HTML caption and optional buttons to one chat. The result
+// and error follow Send: Retry tells whether trying again can help, and the error never contains
+// the token.
+func SendTelegramPhoto(ctx context.Context, s Settings, token, chat string, jpeg []byte, caption string, keyboard map[string]any) (Result, error) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", chat)
+	_ = mw.WriteField("caption", caption)
+	_ = mw.WriteField("parse_mode", "HTML")
+	if keyboard != nil {
+		kb, err := json.Marshal(keyboard)
+		if err != nil {
+			return Result{}, err
+		}
+		_ = mw.WriteField("reply_markup", string(kb))
+	}
+	part, err := mw.CreateFormFile("photo", "screenshot.jpg")
+	if err != nil {
+		return Result{}, err
+	}
+	_, _ = part.Write(jpeg)
+	if err := mw.Close(); err != nil {
+		return Result{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
+	defer cancel()
+	endpoint := strings.TrimRight(s.TelegramAPIBase, "/") + "/bot" + token + "/sendPhoto"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return Result{}, errors.New("the Telegram API address is not valid")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("User-Agent", "Watchtower-Notifier")
+	resp, err := s.Policy.Client(s.Timeout).Do(req)
+	if err != nil {
+		var blocked *BlockedError
+		if errors.As(err, &blocked) {
+			return Result{Retry: false}, blocked
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return Result{Retry: true}, fmt.Errorf("request failed: %s", scrub(err.Error(), token))
+	}
+	defer resp.Body.Close()
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	res := Result{StatusCode: resp.StatusCode}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return res, nil
+	}
+	res.Retry = resp.StatusCode == 429 || resp.StatusCode >= 500
+	msg := fmt.Sprintf("destination answered HTTP %d", resp.StatusCode)
+	var tg struct {
+		Description string `json:"description"`
+	}
+	if json.Unmarshal(snippet, &tg) == nil && tg.Description != "" {
+		msg += ": " + scrub(tg.Description, token)
+	}
+	return res, errors.New(msg)
+}
+
+// TelegramAnswerCallback ends the "loading" state of a pressed button. notice, when not empty, is
+// shown to the person who pressed it as a short pop-up.
+func TelegramAnswerCallback(ctx context.Context, s Settings, token, callbackID, notice string) error {
+	payload := map[string]any{"callback_query_id": callbackID}
+	if notice != "" {
+		payload["text"], payload["show_alert"] = notice, false
+	}
+	return telegramCall(ctx, s, token, "answerCallbackQuery", payload, nil)
 }
 
 // ValidTelegramChatType reports whether t is a chat type Watchtower stores.

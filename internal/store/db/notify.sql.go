@@ -12,6 +12,23 @@ import (
 	"github.com/google/uuid"
 )
 
+const assetCardSent = `-- name: AssetCardSent :one
+SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'asset' AND channel_id = $1 AND asset_id = $2::uuid)
+`
+
+type AssetCardSentParams struct {
+	ChannelID uuid.UUID
+	AssetID   uuid.UUID
+}
+
+// Whether this channel was ever sent a card for the asset: only then may its chat ask for details.
+func (q *Queries) AssetCardSent(ctx context.Context, arg AssetCardSentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, assetCardSent, arg.ChannelID, arg.AssetID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimDelivery = `-- name: ClaimDelivery :one
 UPDATE notification_deliveries
 SET state = 'SENDING', attempt = attempt + 1, lease_until = now() + interval '90 seconds'
@@ -22,7 +39,7 @@ WHERE id = (
     ORDER BY d.next_attempt_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1)
-RETURNING id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at
+RETURNING id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at, asset_id, format
 `
 
 func (q *Queries) ClaimDelivery(ctx context.Context) (NotificationDelivery, error) {
@@ -45,6 +62,8 @@ func (q *Queries) ClaimDelivery(ctx context.Context) (NotificationDelivery, erro
 		&i.ResponseCode,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.AssetID,
+		&i.Format,
 	)
 	return i, err
 }
@@ -144,6 +163,76 @@ func (q *Queries) DeliveryStateCounts(ctx context.Context) (DeliveryStateCountsR
 	return i, err
 }
 
+const getAssetCard = `-- name: GetAssetCard :one
+SELECT a.id, a.value, a.type, a.status, a.scope_status, p.name AS project_name, p.max_intrusiveness,
+       COALESCE(hp.ips, '{}')::text[] AS ips,
+       COALESCE(hp.cdn_checked, false)::bool AS cdn_checked,
+       COALESCE(hp.cdn_name, '')::text AS cdn_name,
+       (hp.http_checked_at IS NOT NULL)::bool AS http_checked,
+       COALESCE(hp.http_up, false)::bool AS http_up,
+       COALESCE(hp.http_status, 0)::int AS http_status,
+       COALESCE(hp.http_title, '')::text AS http_title,
+       COALESCE(hp.http_server, '')::text AS http_server,
+       COALESCE(hp.tech, '{}')::text[] AS tech,
+       COALESCE(hp.ports, '{}')::int[] AS ports,
+       COALESCE(hp.vuln_status, '')::text AS vuln_status,
+       COALESCE(hp.vuln_detail, '')::text AS vuln_detail
+FROM assets a
+JOIN projects p ON p.id = a.project_id
+LEFT JOIN host_profiles hp ON hp.asset_id = a.id
+WHERE a.id = $1
+`
+
+type GetAssetCardRow struct {
+	ID               uuid.UUID
+	Value            string
+	Type             string
+	Status           string
+	ScopeStatus      string
+	ProjectName      string
+	MaxIntrusiveness int32
+	Ips              []string
+	CdnChecked       bool
+	CdnName          string
+	HttpChecked      bool
+	HttpUp           bool
+	HttpStatus       int32
+	HttpTitle        string
+	HttpServer       string
+	Tech             []string
+	Ports            []int32
+	VulnStatus       string
+	VulnDetail       string
+}
+
+// What a Telegram card shows about one host.
+func (q *Queries) GetAssetCard(ctx context.Context, id uuid.UUID) (GetAssetCardRow, error) {
+	row := q.db.QueryRow(ctx, getAssetCard, id)
+	var i GetAssetCardRow
+	err := row.Scan(
+		&i.ID,
+		&i.Value,
+		&i.Type,
+		&i.Status,
+		&i.ScopeStatus,
+		&i.ProjectName,
+		&i.MaxIntrusiveness,
+		&i.Ips,
+		&i.CdnChecked,
+		&i.CdnName,
+		&i.HttpChecked,
+		&i.HttpUp,
+		&i.HttpStatus,
+		&i.HttpTitle,
+		&i.HttpServer,
+		&i.Tech,
+		&i.Ports,
+		&i.VulnStatus,
+		&i.VulnDetail,
+	)
+	return i, err
+}
+
 const getChannel = `-- name: GetChannel :one
 SELECT id, project_id, kind, name, enabled, config, secret, hint, event_types, min_severity, created_by, created_at, updated_at, vuln_min_severity, tg_update_offset, tg_bot_username, tg_polled_at, tg_next_poll_at, tg_poll_error, tg_poll_lease FROM notification_channels WHERE id = $1
 `
@@ -177,7 +266,7 @@ func (q *Queries) GetChannel(ctx context.Context, id uuid.UUID) (NotificationCha
 }
 
 const getDelivery = `-- name: GetDelivery :one
-SELECT id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at FROM notification_deliveries WHERE id = $1
+SELECT id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at, asset_id, format FROM notification_deliveries WHERE id = $1
 `
 
 func (q *Queries) GetDelivery(ctx context.Context, id uuid.UUID) (NotificationDelivery, error) {
@@ -200,8 +289,43 @@ func (q *Queries) GetDelivery(ctx context.Context, id uuid.UUID) (NotificationDe
 		&i.ResponseCode,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.AssetID,
+		&i.Format,
 	)
 	return i, err
+}
+
+const insertAssetDelivery = `-- name: InsertAssetDelivery :execrows
+INSERT INTO notification_deliveries (id, channel_id, project_id, scan_id, kind, event_count, body, asset_id, format, next_attempt_at)
+VALUES ($1, $2, $3, $4, 'asset', 1, $5, $6::uuid, 'html', $7)
+ON CONFLICT (channel_id, scan_id, asset_id) WHERE kind = 'asset' DO NOTHING
+`
+
+type InsertAssetDeliveryParams struct {
+	ID        uuid.UUID
+	ChannelID uuid.UUID
+	ProjectID *uuid.UUID
+	ScanID    *uuid.UUID
+	Body      string
+	AssetID   uuid.UUID
+	SendAt    time.Time
+}
+
+// One Telegram card for one newly found asset. send_at spaces the cards of a scan out, after its digest.
+func (q *Queries) InsertAssetDelivery(ctx context.Context, arg InsertAssetDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAssetDelivery,
+		arg.ID,
+		arg.ChannelID,
+		arg.ProjectID,
+		arg.ScanID,
+		arg.Body,
+		arg.AssetID,
+		arg.SendAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertScanDelivery = `-- name: InsertScanDelivery :execrows
@@ -237,7 +361,7 @@ func (q *Queries) InsertScanDelivery(ctx context.Context, arg InsertScanDelivery
 const insertTestDelivery = `-- name: InsertTestDelivery :one
 INSERT INTO notification_deliveries (id, channel_id, kind, body, max_attempts)
 VALUES ($1, $2, 'test', $3, 1)
-RETURNING id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at
+RETURNING id, channel_id, project_id, scan_id, kind, state, event_count, body, attempt, max_attempts, next_attempt_at, lease_until, last_error, response_code, created_at, delivered_at, asset_id, format
 `
 
 type InsertTestDeliveryParams struct {
@@ -266,8 +390,51 @@ func (q *Queries) InsertTestDelivery(ctx context.Context, arg InsertTestDelivery
 		&i.ResponseCode,
 		&i.CreatedAt,
 		&i.DeliveredAt,
+		&i.AssetID,
+		&i.Format,
 	)
 	return i, err
+}
+
+const listAssetOpenVulnerabilities = `-- name: ListAssetOpenVulnerabilities :many
+SELECT severity, name, template_id, matched_at
+FROM vulnerabilities
+WHERE asset_id = $1 AND status = 'open' AND triage = 'none'
+ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low', 'info']::text[], severity), name, matched_at
+LIMIT 200
+`
+
+type ListAssetOpenVulnerabilitiesRow struct {
+	Severity   string
+	Name       string
+	TemplateID string
+	MatchedAt  string
+}
+
+// Open findings of one host that nobody has decided on, most severe first.
+func (q *Queries) ListAssetOpenVulnerabilities(ctx context.Context, assetID uuid.UUID) ([]ListAssetOpenVulnerabilitiesRow, error) {
+	rows, err := q.db.Query(ctx, listAssetOpenVulnerabilities, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetOpenVulnerabilitiesRow
+	for rows.Next() {
+		var i ListAssetOpenVulnerabilitiesRow
+		if err := rows.Scan(
+			&i.Severity,
+			&i.Name,
+			&i.TemplateID,
+			&i.MatchedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listChannels = `-- name: ListChannels :many
@@ -388,7 +555,7 @@ func (q *Queries) ListChannelsForProject(ctx context.Context, projectID *uuid.UU
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.id, d.channel_id, d.project_id, d.scan_id, d.kind, d.state, d.event_count, d.body, d.attempt, d.max_attempts, d.next_attempt_at, d.lease_until, d.last_error, d.response_code, d.created_at, d.delivered_at, c.name AS channel_name, c.kind AS channel_kind, COALESCE(p.name, '')::text AS project_name
+SELECT d.id, d.channel_id, d.project_id, d.scan_id, d.kind, d.state, d.event_count, d.body, d.attempt, d.max_attempts, d.next_attempt_at, d.lease_until, d.last_error, d.response_code, d.created_at, d.delivered_at, d.asset_id, d.format, c.name AS channel_name, c.kind AS channel_kind, COALESCE(p.name, '')::text AS project_name
 FROM notification_deliveries d
 JOIN notification_channels c ON c.id = d.channel_id
 LEFT JOIN projects p ON p.id = d.project_id
@@ -419,6 +586,8 @@ type ListDeliveriesRow struct {
 	ResponseCode  *int32
 	CreatedAt     time.Time
 	DeliveredAt   *time.Time
+	AssetID       *uuid.UUID
+	Format        string
 	ChannelName   string
 	ChannelKind   string
 	ProjectName   string
@@ -450,6 +619,8 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.ResponseCode,
 			&i.CreatedAt,
 			&i.DeliveredAt,
+			&i.AssetID,
+			&i.Format,
 			&i.ChannelName,
 			&i.ChannelKind,
 			&i.ProjectName,

@@ -34,6 +34,44 @@ INSERT INTO notification_deliveries (id, channel_id, project_id, scan_id, kind, 
 VALUES ($1, $2, $3, $4, 'scan', $5, $6)
 ON CONFLICT (channel_id, scan_id) WHERE kind = 'scan' DO NOTHING;
 
+-- name: InsertAssetDelivery :execrows
+-- One Telegram card for one newly found asset. send_at spaces the cards of a scan out, after its digest.
+INSERT INTO notification_deliveries (id, channel_id, project_id, scan_id, kind, event_count, body, asset_id, format, next_attempt_at)
+VALUES (sqlc.arg(id), sqlc.arg(channel_id), sqlc.arg(project_id), sqlc.arg(scan_id), 'asset', 1, sqlc.arg(body), sqlc.arg(asset_id)::uuid, 'html', sqlc.arg(send_at))
+ON CONFLICT (channel_id, scan_id, asset_id) WHERE kind = 'asset' DO NOTHING;
+
+-- name: AssetCardSent :one
+-- Whether this channel was ever sent a card for the asset: only then may its chat ask for details.
+SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'asset' AND channel_id = sqlc.arg(channel_id) AND asset_id = sqlc.arg(asset_id)::uuid);
+
+-- name: GetAssetCard :one
+-- What a Telegram card shows about one host.
+SELECT a.id, a.value, a.type, a.status, a.scope_status, p.name AS project_name, p.max_intrusiveness,
+       COALESCE(hp.ips, '{}')::text[] AS ips,
+       COALESCE(hp.cdn_checked, false)::bool AS cdn_checked,
+       COALESCE(hp.cdn_name, '')::text AS cdn_name,
+       (hp.http_checked_at IS NOT NULL)::bool AS http_checked,
+       COALESCE(hp.http_up, false)::bool AS http_up,
+       COALESCE(hp.http_status, 0)::int AS http_status,
+       COALESCE(hp.http_title, '')::text AS http_title,
+       COALESCE(hp.http_server, '')::text AS http_server,
+       COALESCE(hp.tech, '{}')::text[] AS tech,
+       COALESCE(hp.ports, '{}')::int[] AS ports,
+       COALESCE(hp.vuln_status, '')::text AS vuln_status,
+       COALESCE(hp.vuln_detail, '')::text AS vuln_detail
+FROM assets a
+JOIN projects p ON p.id = a.project_id
+LEFT JOIN host_profiles hp ON hp.asset_id = a.id
+WHERE a.id = $1;
+
+-- name: ListAssetOpenVulnerabilities :many
+-- Open findings of one host that nobody has decided on, most severe first.
+SELECT severity, name, template_id, matched_at
+FROM vulnerabilities
+WHERE asset_id = $1 AND status = 'open' AND triage = 'none'
+ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low', 'info']::text[], severity), name, matched_at
+LIMIT 200;
+
 -- name: InsertTestDelivery :one
 INSERT INTO notification_deliveries (id, channel_id, kind, body, max_attempts)
 VALUES ($1, $2, 'test', $3, 1)

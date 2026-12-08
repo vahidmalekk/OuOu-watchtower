@@ -232,6 +232,45 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   scratch, stack started from those images, all 8 tools detected, full Go suite passes, one real
   DNS-only scan completed.
 
+- **Telegram: one card per new subdomain with a Details button** (owner request 2026-12-08). Migration
+  `0009` (`notification_deliveries.asset_id`, `format`, kind `asset`). At the end of a scan a Telegram
+  channel (option `asset_cards`, on unless switched off) gets one delivery per `ASSET_DISCOVERED`
+  in-scope host, rendered by `internal/notify/card.go` in Telegram HTML: host, project, IPs, CDN/WAF,
+  HTTP status and title, technologies, ports, open findings by severity. The rest of the scan's events
+  stay in the digest. The inline button carries `d:<asset id>` / `s:<asset id>`; the worker reads
+  `callback_query` updates (the poll now covers every Telegram channel with cards, every 2 s), checks
+  that the chat is a recipient and that this channel was sent a card for that asset, and rewrites the
+  message in place with the host's current open findings (`editMessageText`), then answers the press.
+  - **Verified:** unit tests (escaping of text that comes from scanned hosts, length limit, callback
+    data validation), pipeline test (cards and digest per channel kind, no duplicates), worker test
+    against a stand-in Bot API (card sent with button, expand, fold, four kinds of refused press, no
+    other host's finding disclosed). Deployed; schema 9.
+  - **Telegram route (2026-12-08):** the server cannot reach Telegram (connection refused). It now goes
+    through an SSH tunnel to a second host that can: systemd unit `watchtower-tgtunnel.service` listens
+    on the Docker bridge address (172.17.0.1:8443) and forwards to a TCP relay container on that host's
+    loopback, which passes the stream to `api.telegram.org:443`. `docker-compose.override.yml` (not in
+    Git) points the name `api.telegram.org` at the tunnel for the worker, `.env` sets
+    `WATCHTOWER_TELEGRAM_API_BASE=https://api.telegram.org:8443` and allows 172.17.0.1/32. TLS is
+    verified end to end, so neither the tunnel nor the relay sees the bot token. The tunnel's key can
+    only forward to that one port and cannot run commands. Verified: a real test message was delivered
+    to the owner's group (HTTP 200) and the bot's updates are read without error.
+  - **NOT verified:** a real asset card and its Details button in Telegram (needs a scan that finds a
+    new subdomain after the baseline).
+  - **Limits:** up to about 5 s between press and answer (polling, not a webhook); no link button to
+    the web interface; cards only for new hosts, not for changes to known ones; Mattermost and webhook
+    channels are unchanged.
+
+- **DNS brute force: larger built-in list and the operator's own word list** (owner report 2026-12-08
+  that brute force "is not working ok"). Finding: it worked, but the built-in list had about 160
+  words, and in a wildcard zone every guess that matches the wildcard answer is (correctly) discarded,
+  which showed up only as a "rejected" count. Now: built-in list of about 700 common labels; tool
+  settings `use_builtin` and `custom_words` (up to 30,000 labels such as `dev` or `api.dev`, validated
+  one by one, loadable from a text file in the browser); the step's detail says how many words were
+  tried and how many wildcard matches were discarded; with both lists off the step is skipped with a
+  reason. The tool still takes resolvers, concurrency and rate limit from dnsx.
+  - **Verified:** adapter and pipeline tests; type-check. **Not verified:** a real run with a large
+    custom list; the file picker in a browser.
+
 - **assetfinder: added and removed the same day** (2026-12-08, owner decision). v0.1.1 worked
   (5 names for vulnweb.com) but returned only the domain itself for the owner's real project, hides
   which of its sources fail, is unmaintained since 2020 and overlaps with Subfinder and crt.sh.

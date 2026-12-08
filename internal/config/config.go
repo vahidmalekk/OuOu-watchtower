@@ -56,6 +56,10 @@ type Worker struct {
 	BinDir                 string        `koanf:"bin_dir"`
 	// CrtshURL is where the built-in crt.sh tool sends its queries.
 	CrtshURL               string        `koanf:"crtsh_url"`
+	// WaybackURL is where the built-in Wayback Machine tool sends its queries.
+	WaybackURL             string        `koanf:"wayback_url"`
+	// ScreenshotURL is the address of the screenshot service; empty: no screenshots.
+	ScreenshotURL          string        `koanf:"screenshot_url"`
 	// AllowInternalProbe permits HTTP probing and port scanning of hostnames that resolve to
 	// private, loopback or link-local addresses. Off by default: an external-attack-surface tool
 	// must not be usable to scan the network it runs in.
@@ -190,6 +194,8 @@ var defaults = map[string]any{
 	"worker.shutdown_timeout":          "30s",
 	"worker.bin_dir":                   "/usr/local/bin",
 	"worker.crtsh_url":                 "https://crt.sh",
+	"worker.wayback_url":               "https://web.archive.org",
+	"worker.screenshot_url":            "",
 	"worker.allow_internal_probe":      false,
 	"worker.tool_data_dir":             "/var/lib/watchtower/tools",
 

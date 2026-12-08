@@ -6,7 +6,7 @@ subdomain, a DNS record that moved, a port that opened, a web server that starte
 vulnerability that appeared or was fixed.
 
 It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, naabu, httpx, Nuclei) in an isolated
-worker, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
+worker and a headless browser in a container of its own, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
 
 > **Status: early development.** The discovery, monitoring and vulnerability-assessment workflow works
 > end to end and is covered by tests, but there is no tagged release and it has not been hardened for
@@ -32,12 +32,13 @@ worker, normalises their output into one asset inventory in PostgreSQL, and show
 | Area | What you get |
 |---|---|
 | **Projects and scope** | Authorised domains, hostnames, IP addresses and CIDR ranges, exclusions (also by pattern), a scan interval, and a per-project choice of which tools may run. |
-| **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), OWASP Amass and DNS brute force, with wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
+| **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), the Wayback Machine, OWASP Amass and DNS brute force with a built-in or your own word list, with wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
 | **DNS monitoring** | A, AAAA, CNAME, MX, NS and TXT records, CDN/WAF recognition, and a careful "is it really gone?" check before anything is marked inactive. |
 | **Host profiles** | Open TCP ports (naabu), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`. |
+| **Screenshots** | A picture of every web page that answers, taken by a headless browser in its own container. Shown in a gallery, in each host's details and in Telegram messages. |
 | **Vulnerability assessment** | Nuclei with a template policy (severities, tags, excluded templates), a browsable template catalogue, findings with history, "accept risk" and "false positive" decisions, automatic resolution and reopening, and a per-project report that also says which hosts were *not* checked and why. |
 | **Change events** | New and rediscovered assets, DNS and address changes, ports and services, new and resolved vulnerabilities. A failed or partial scan is never treated as evidence that something disappeared. |
-| **Notifications** | Mattermost, Telegram or a generic webhook: one message per scan, with a separate severity threshold for vulnerabilities. |
+| **Notifications** | Mattermost, Telegram or a generic webhook: one message per scan, with a separate severity threshold for vulnerabilities. On Telegram every new subdomain also arrives as its own message with its IP addresses, CDN, technologies, screenshot and number of findings, and a **Details** button that shows the Nuclei report in place. |
 | **Administration** | Roles (viewer, operator, administrator), API tokens, an audit log, encrypted provider API keys, tool settings validated field by field (there is no free-text "extra arguments" box). |
 
 More screenshots are in [`docs/screenshots/`](docs/screenshots).
@@ -61,6 +62,8 @@ flowchart LR
         wk["worker<br/>scans + notifications"]
         tools["Subfinder · crt.sh · Amass<br/>dnsx · naabu · httpx · Nuclei"]
         wk --- tools
+        shot["screenshot<br/>headless Chromium<br/>behind an address filter"]
+        wk -- "shots network" --> shot
     end
 
     inet(("Internet:<br/>targets, data sources,<br/>chat services"))
@@ -70,14 +73,16 @@ flowchart LR
     api -- "data network" --> db
     wk -- "data network" --> db
     wk -- "egress network" --> inet
+    shot -- "egress network" --> inet
 ```
 
 Things worth knowing about this layout:
 
 - **Only the frontend publishes a port.** PostgreSQL, the API and the worker are reachable only on
   internal Docker networks.
-- **Only the worker has outbound access**, and it is the only place where external tools run. The API
-  never executes a tool.
+- **Only the worker and the screenshot service have outbound access.** The worker is the only place
+  where external tools run; the API never executes a tool. The screenshot service has no route to the
+  database, and every connection its browser makes passes a filter that refuses internal addresses.
 - **PostgreSQL is also the job queue.** The API and the scheduler insert scans; workers claim them with
   row locks and a lease, so a crashed worker's scan is picked up again.
 - **Secrets are generated on first start** into a Docker volume: database passwords, the key that
@@ -90,9 +95,9 @@ passive-only project never sends a packet towards its targets.
 
 | Level | Meaning | Tools |
 |---|---|---|
-| 0 | Passive: third-party data only | Subfinder, crt.sh |
+| 0 | Passive: third-party data only | Subfinder, crt.sh, Wayback Machine |
 | 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass |
-| 2 | Connects to the hosts | naabu (ports), httpx (HTTP) |
+| 2 | Connects to the hosts | naabu (ports), httpx (HTTP), screenshots |
 | 3 | Vulnerability checks | Nuclei |
 
 ```mermaid
@@ -105,6 +110,7 @@ flowchart TD
         direction LR
         sf[Subfinder]
         crt[crt.sh]
+        wb[Wayback Machine]
         am[Amass]
         bf[DNS brute force]
     end
@@ -116,7 +122,8 @@ flowchart TD
     l2 -- no --> diff
     l2 -- yes --> ports[naabu: open ports<br/>hosts behind a CDN are skipped]
     ports --> http[httpx: status, title,<br/>server, technologies]
-    http --> l3{Vulnerability<br/>checks permitted?}
+    http --> shots[Screenshots of the<br/>pages that answered]
+    shots --> l3{Vulnerability<br/>checks permitted?}
     l3 -- no --> diff
     l3 -- yes --> upd[Update Nuclei templates]
     upd --> nuc[Nuclei on in-scope hosts<br/>that answer HTTP,<br/>within the template policy]
@@ -166,8 +173,8 @@ their history.
 
 - A Linux host with a recent Docker Engine and the Compose plugin.
 - **2 CPUs and 4 GB of memory at least; 4 CPUs and 8 GB recommended.** Nuclei alone needs about 500 MB,
-  and Amass about 350 MB.
-- About **10 GB of disk** for the images, build cache and data.
+  Amass about 350 MB, and the screenshot browser up to 1 GB.
+- About **15 GB of disk** for the images, build cache and data.
 - Outbound Internet access from the host: the tools query public data sources and your targets.
 
 ### 1. Get the code and start it

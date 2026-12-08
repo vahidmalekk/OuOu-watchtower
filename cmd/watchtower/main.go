@@ -27,6 +27,8 @@ import (
 	"github.com/watchtower-easm/watchtower/internal/hostmetrics"
 	"github.com/watchtower-easm/watchtower/internal/migrate"
 	"github.com/watchtower-easm/watchtower/internal/obs"
+	"github.com/watchtower-easm/watchtower/internal/shots"
+	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/scheduler"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store"
@@ -67,6 +69,7 @@ func main() {
 			return runWorker(cmd.Context(), configPath)
 		}},
 		initSecretsCmd(),
+		screenshotAgentCmd(),
 		devSinkCmd(),
 	)
 
@@ -267,6 +270,45 @@ func runWorker(ctx context.Context, configPath string) error {
 }
 
 // initSecretsCmd creates missing first-run secrets. Existing files are never overwritten.
+// screenshotAgentCmd runs the screenshot service: a headless browser behind a proxy that only lets it
+// reach permitted addresses. It needs no database and no secrets, and runs in its own container.
+func screenshotAgentCmd() *cobra.Command {
+	return &cobra.Command{Use: "screenshot-agent", Short: "Run the screenshot service (headless browser)", RunE: func(cmd *cobra.Command, _ []string) error {
+		log := obs.NewLogger(os.Stdout, os.Getenv("WATCHTOWER_LOG_LEVEL"), &obs.Redactor{})
+		listen := os.Getenv("WATCHTOWER_SCREENSHOT_LISTEN")
+		if listen == "" {
+			listen = ":8090"
+		}
+		chrome := os.Getenv("WATCHTOWER_SCREENSHOT_BROWSER")
+		if chrome == "" {
+			chrome = "/usr/bin/chromium"
+		}
+		allow, err := notify.ParseAllow(os.Getenv("WATCHTOWER_SCREENSHOT_ALLOW_CIDRS"))
+		if err != nil {
+			return fmt.Errorf("WATCHTOWER_SCREENSHOT_ALLOW_CIDRS: %w", err)
+		}
+		// The same rule as for notifications: public addresses only, plus networks an administrator listed.
+		policy := &notify.Policy{Allow: allow}
+		agent := &shots.Agent{Chrome: chrome, Permit: policy.Permitted, Slots: 2}
+		if err := agent.Start(); err != nil {
+			return err
+		}
+		defer agent.Close()
+		srv := &http.Server{Addr: listen, Handler: agent.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			<-cmd.Context().Done()
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		log.Info("screenshot service started", "listen", listen, "browser", chrome, "allowed_internal_networks", len(allow))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}}
+}
+
 func initSecretsCmd() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{Use: "init-secrets", Short: "Generate missing first-run secrets (never overwrites)", RunE: func(*cobra.Command, []string) error {

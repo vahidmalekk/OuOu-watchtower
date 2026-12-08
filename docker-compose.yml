@@ -186,6 +186,7 @@ services:
       WATCHTOWER_WORKER_ALLOW_INTERNAL_PROBE: ${WATCHTOWER_ALLOW_INTERNAL_PROBE:-false}
       # Persistent data of tools (the Nuclei templates, updated before every vulnerability check).
       WATCHTOWER_WORKER_TOOL_DATA_DIR: /var/lib/watchtower/tools
+      WATCHTOWER_WORKER_SCREENSHOT_URL: http://screenshot:8090
       # Internal networks that notification destinations may live on (e.g. a self-hosted Mattermost).
       WATCHTOWER_NOTIFY_ALLOW_CIDRS: ${WATCHTOWER_NOTIFY_ALLOW_CIDRS:-}
       WATCHTOWER_NOTIFY_TELEGRAM_API_BASE: ${WATCHTOWER_TELEGRAM_API_BASE:-https://api.telegram.org}
@@ -195,7 +196,7 @@ services:
       - tooldata:/var/lib/watchtower/tools
     tmpfs:
       - /tmp:size=${WATCHTOWER_WORKER_TMP_SIZE:-256m},mode=1777
-    networks: [data, egress]
+    networks: [data, egress, shots]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -234,13 +235,52 @@ services:
           cpus: "${WATCHTOWER_FRONTEND_CPUS:-0.5}"
           memory: ${WATCHTOWER_FRONTEND_MEMORY:-64M}
 
+  # Headless browser for screenshots. It has outbound access like the worker but no route to the
+  # database or the API, and every connection the browser makes goes through a proxy inside this
+  # container that refuses internal addresses.
+  screenshot:
+    <<: *hardening
+    image: watchtower-easm/screenshot:${WATCHTOWER_VERSION:-dev}
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.screenshot
+      args:
+        VERSION: ${WATCHTOWER_VERSION:-dev}
+        COMMIT: ${WATCHTOWER_COMMIT:-unknown}
+        GOPROXY: ${WATCHTOWER_GOPROXY:-https://proxy.golang.org,direct}
+        ALPINE_MIRROR: ${WATCHTOWER_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+    command: ["screenshot-agent"]
+    environment:
+      WATCHTOWER_LOG_LEVEL: ${WATCHTOWER_LOG_LEVEL:-info}
+      WATCHTOWER_SCREENSHOT_LISTEN: ":8090"
+      # Internal networks the browser may open, comma-separated CIDRs. Empty: public addresses only.
+      WATCHTOWER_SCREENSHOT_ALLOW_CIDRS: ${WATCHTOWER_SCREENSHOT_ALLOW_CIDRS:-}
+    tmpfs:
+      - /tmp:size=${WATCHTOWER_SCREENSHOT_TMP_SIZE:-512m},mode=1777
+    shm_size: 256mb
+    networks: [shots, egress]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "${WATCHTOWER_SCREENSHOT_CPUS:-1.0}"
+          memory: ${WATCHTOWER_SCREENSHOT_MEMORY:-1024M}
+          pids: ${WATCHTOWER_SCREENSHOT_PIDS:-512}
+
 networks:
   public: {}        # frontend only: needed to publish its port
   edge:
     internal: true  # frontend <-> api
   data:
     internal: true  # api/migrate/worker <-> postgres
-  egress: {}        # worker only: outbound access for discovery tools and notifications
+  egress: {}        # worker and screenshot: outbound access for discovery tools, pictures and notifications
+  shots:
+    internal: true  # worker <-> screenshot
 
 volumes:
   pgdata: {}

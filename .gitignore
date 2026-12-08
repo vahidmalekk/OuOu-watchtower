@@ -22,3 +22,6 @@ tests/lab/dns/zones/
 tests/lab/watchtower/
 .build/
 backups/
+
+# host-specific Compose additions
+docker-compose.override.yml

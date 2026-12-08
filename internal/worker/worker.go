@@ -23,6 +23,7 @@ import (
 	"github.com/watchtower-easm/watchtower/internal/config"
 	"github.com/watchtower-easm/watchtower/internal/discovery"
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/shots"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -127,7 +128,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, box *secretbox.Box, log *slog.Lo
 	w.runner = &discovery.Runner{Pool: pool, Q: w.q, Box: box, Log: w.log, Installed: w.installedSnapshot, WorkerID: w.ID,
 		Cfg: discovery.Config{BinDir: cfg.Worker.BinDir, ToolTimeout: cfg.Worker.ToolTimeout,
 			MaxToolsPerScan: cfg.Worker.MaxToolsPerScan, MaxHostsPerScan: cfg.Worker.MaxHostsPerScan,
-			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL}}
+			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL, WaybackURL: cfg.Worker.WaybackURL, ScreenshotURL: cfg.Worker.ScreenshotURL}}
 	return w, nil
 }
 
@@ -145,6 +146,14 @@ func (w *Worker) installedSnapshot() map[string]tools.Installation {
 func (w *Worker) detectTools(ctx context.Context) {
 	for _, d := range tools.Registry() {
 		inst := tools.Detect(ctx, d, w.cfg.Worker.BinDir)
+		if d.ID == "screenshot" && w.cfg.Worker.ScreenshotURL != "" {
+			// This tool is a service: it is "installed" when its browser answers.
+			if v, err := (shots.Client{BaseURL: w.cfg.Worker.ScreenshotURL}).Version(ctx); err != nil {
+				inst = tools.Installation{Installed: false, Error: err.Error()}
+			} else {
+				inst = tools.Installation{Installed: true, Version: v, Details: map[string]any{}}
+			}
+		}
 		w.mu.Lock()
 		w.installed[d.ID] = inst
 		w.mu.Unlock()

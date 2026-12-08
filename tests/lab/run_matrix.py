@@ -125,7 +125,7 @@ def main():
            any(w["version"] == EXPECTED["nuclei_version"] for w in tl["nuclei"]["workers"]))
     must("PATCH", "/api/v1/tools/dnsx", {"config": {**tl["dnsx"]["config"], "resolvers": ["10.214.88.53"]}})
     # The lab has no route to the Internet, so the tools that only ask Internet services cannot work here.
-    for offline in ("crtsh", "amass"):
+    for offline in ("crtsh", "wayback", "amass"):
         if offline in tl:
             must("PATCH", f"/api/v1/tools/{offline}", {"enabled": False})
     must("PATCH", "/api/v1/tools/naabu", {"config": {**tl["naabu"]["config"], "ports": ["22", "80", "443", "6379", "8080"]}})

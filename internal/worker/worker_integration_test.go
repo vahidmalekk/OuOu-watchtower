@@ -51,6 +51,8 @@ func newEnv(t *testing.T) *env {
 	bin := testdb.FakeTools(t)
 	cfg.Worker.BinDir = bin
 	cfg.Worker.CrtshURL = testdb.FakeCrtsh(t, bin)
+	cfg.Worker.WaybackURL = testdb.FakeWayback(t, bin)
+	cfg.Worker.ScreenshotURL = testdb.FakeScreenshots(t, bin)
 	cfg.Worker.PollInterval = 150 * time.Millisecond
 	cfg.Worker.HeartbeatInterval = 300 * time.Millisecond
 	cfg.Worker.LeaseDuration = 3 * time.Second

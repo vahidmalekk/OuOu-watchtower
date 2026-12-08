@@ -4,7 +4,9 @@ UPDATE notification_channels
 SET tg_poll_lease = now() + interval '60 seconds'
 WHERE id = (
     SELECT c.id FROM notification_channels c
-    WHERE c.kind = 'telegram' AND c.enabled AND c.config ->> 'subscribers' = 'true'
+    WHERE c.kind = 'telegram' AND c.enabled
+      -- updates are needed for subscribers (/start) and for the Details button of asset cards
+      AND (c.config ->> 'subscribers' = 'true' OR COALESCE(c.config ->> 'asset_cards', 'true') <> 'false')
       AND c.tg_next_poll_at <= now()
       AND (c.tg_poll_lease IS NULL OR c.tg_poll_lease < now())
     ORDER BY c.tg_next_poll_at

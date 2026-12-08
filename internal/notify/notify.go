@@ -282,7 +282,15 @@ func Send(ctx context.Context, s Settings, kind, secret string, config map[strin
 	case "telegram":
 		chat, _ := config["chat_id"].(string)
 		endpoint = strings.TrimRight(s.TelegramAPIBase, "/") + "/bot" + secret + "/sendMessage"
-		payload = map[string]any{"chat_id": chat, "text": body, "disable_web_page_preview": true}
+		msg := map[string]any{"chat_id": chat, "text": body, "disable_web_page_preview": true}
+		// Asset cards are HTML with a button; both are set by the worker, never by a user.
+		if mode, _ := config["parse_mode"].(string); mode != "" {
+			msg["parse_mode"] = mode
+		}
+		if kb, ok := config["reply_markup"]; ok && kb != nil {
+			msg["reply_markup"] = kb
+		}
+		payload = msg
 	default:
 		return Result{}, errors.New("unknown channel kind")
 	}

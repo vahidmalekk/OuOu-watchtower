@@ -8,6 +8,7 @@ import { api, type Asset, type AssetDetail, type HostProfile, type Page, type Pr
 import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
 import { useUser } from '../lib/session'
 import { AssessmentSection, FindingDetails, findingState, severityOrder, TriageDialog } from './Vulns'
+import { ScreenshotFigure } from './Screenshots'
 
 const linkCls = 'font-medium text-link underline underline-offset-2'
 
@@ -624,6 +625,17 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
               </ul>
             ),
           )}
+          {d.screenshot && section(
+            'Screenshot',
+            d.screenshot.available ? (
+              <div className="flex flex-col gap-2">
+                <ScreenshotFigure assetId={d.asset.id} host={d.asset.value} takenAt={d.screenshot.taken_at} url={d.screenshot.url} />
+                {d.screenshot.error && <p className="text-[0.8125rem] text-muted">The last attempt to take a new picture failed ({d.screenshot.error}); this is the previous one.</p>}
+              </div>
+            ) : (
+              <p className="text-[0.8125rem] text-muted">No picture yet: {d.screenshot.error || 'the page has not been photographed'}.</p>
+            ),
+          )}
           {(d.asset.type === 'subdomain' || d.asset.type === 'root_domain') && section(
             'Vulnerability assessment',
             <AssessmentSection assessment={d.assessment} findings={d.vulnerabilities} verified={d.asset.verification === 'verified'} />,
@@ -746,7 +758,7 @@ export function AssetsPage() {
           {sel('Status', 'status', [['', 'Active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
           {sel('Verification', 'verification', [['', 'Verified and unverified'], ['verified', 'Verified by DNS'], ['unverified', 'Unverified']])}
           {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded by you'], ['all', 'Any scope']])}
-          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx']])}
+          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx']])}
           {sel('First seen', 'new_within_hours', [['', 'Any time'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']])}
           <SelectField label="Technology or service" value={f.service} onChange={(e) => setF({ service: e.target.value })} hint={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : undefined}>
             <option value="">Any</option>

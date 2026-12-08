@@ -264,6 +264,20 @@ export interface AssetDetail {
   profile?: HostProfile
   assessment?: Assessment
   vulnerabilities: Vulnerability[]
+  screenshot?: { available: boolean; url: string; taken_at: string | null; tried_at: string; error: string }
+}
+
+export interface Screenshot {
+  asset_id: string
+  host: string
+  status: string
+  project_id: string
+  project_name: string
+  url: string
+  taken_at: string | null
+  bytes: number
+  http_status: number
+  http_title: string
 }
 
 export interface Vulnerability {
@@ -391,6 +405,7 @@ export interface Tool {
   license: string
   homepage: string
   builtin?: boolean
+  any_version?: boolean
   disable_effect: string
   shares_config_with?: string
   options: ToolOption[]
@@ -420,7 +435,7 @@ export interface Channel {
   kind: 'mattermost' | 'telegram' | 'webhook'
   name: string
   enabled: boolean
-  config: { chat_id?: string; subscribers?: boolean; auto_approve?: boolean }
+  config: { chat_id?: string; subscribers?: boolean; auto_approve?: boolean; asset_cards?: boolean }
   /** Telegram channels only: the bot and how many chats have started it. */
   telegram: { bot_username: string; polled_at: string | null; poll_error: string; active_subscribers: number; pending_subscribers: number } | null
   secret_hint: string
@@ -438,7 +453,7 @@ export interface Delivery {
   channel_kind: string
   project_name: string
   scan_id: string | null
-  kind: 'scan' | 'test'
+  kind: 'scan' | 'test' | 'asset'
   state: string
   event_count: number
   body: string

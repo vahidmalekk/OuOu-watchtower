@@ -1,6 +1,9 @@
 package testdb
 
 import (
+	"encoding/json"
+	"strings"
+	"sync"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,6 +153,54 @@ func FakeCrtsh(t *testing.T, dir string) string {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// FakeWayback starts a stand-in for the Wayback Machine's index that answers with dir/wayback.txt (an
+// empty list when the file is absent) and, while dir/wayback.fail exists, with HTTP 503.
+func FakeWayback(t *testing.T, dir string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = os.WriteFile(filepath.Join(dir, "wayback.query"), []byte(r.URL.Path+"?"+r.URL.RawQuery), 0o644)
+		if _, err := os.Stat(filepath.Join(dir, "wayback.fail")); err == nil {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		body, _ := os.ReadFile(filepath.Join(dir, "wayback.txt"))
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// FakeScreenshots starts a stand-in for the screenshot service. It answers every order with a tiny
+// JPEG, records the ordered URLs in dir/shots.urls and, for a URL containing "broken", with an error.
+func FakeScreenshots(t *testing.T, dir string) string {
+	t.Helper()
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"browser":"Chromium","version":"158.0.8127.107"}`))
+			return
+		}
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		mu.Lock()
+		f, _ := os.OpenFile(filepath.Join(dir, "shots.urls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		_, _ = f.WriteString(in.URL + "\n")
+		f.Close()
+		mu.Unlock()
+		if strings.Contains(in.URL, "broken") {
+			http.Error(w, "the page did not finish loading in time", http.StatusUnprocessableEntity)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("fake-jpeg "+in.URL)...))
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL

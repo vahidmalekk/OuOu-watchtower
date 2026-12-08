@@ -29,6 +29,7 @@ const (
 	ModulePortScan      = "port-scan"
 	ModuleHTTPProbe     = "http-probe"
 	ModuleVulnScan      = "vuln-scan"
+	ModuleScreenshot    = "screenshot"
 )
 
 // Module describes a discovery module for the API and UI.
@@ -44,6 +45,7 @@ var Modules = []Module{
 	{ModuleDNSResolve, "DNS resolution and monitoring", "Resolves discovered hostnames, collects DNS records, verifies that assets exist and detects changes."},
 	{ModulePortScan, "Port scanning", "Finds open TCP ports on verified hostnames that are not behind a CDN or WAF. Runs only in projects that permit active probing."},
 	{ModuleHTTPProbe, "HTTP probing and technology detection", "Checks which hostnames answer HTTP, with status, title, web server and recognised technologies. Runs only in projects that permit active probing."},
+	{ModuleScreenshot, "Screenshots", "Takes a picture of every web page that answers, for a quick look at what each host serves. Runs only in projects that permit active probing."},
 	{ModuleVulnScan, "Vulnerability checks", "Updates the Nuclei templates, then checks every in-scope hostname that answers HTTP for known vulnerabilities and misconfigurations. Runs only in projects that permit vulnerability checks."},
 }
 
@@ -57,7 +59,7 @@ type Option struct {
 	Min     int    `json:"min,omitempty"`
 	Max     int    `json:"max,omitempty"`
 	Default any    `json:"default"`
-	Item    string `json:"item,omitempty"` // for lists: resolver | source | port | cdnrange | severity | tag | templateid
+	Item    string `json:"item,omitempty"` // for lists: resolver | source | port | cdnrange | severity | tag | templateid | label
 	// Group gathers related options under a heading in the UI ("" = general).
 	Group string   `json:"group,omitempty"`
 	Enum  []string `json:"enum,omitempty"`
@@ -72,6 +74,8 @@ type Descriptor struct {
 	Binary          string   `json:"binary"`
 	// Builtin marks a tool that Watchtower implements itself (no external binary to install).
 	Builtin         bool     `json:"builtin,omitempty"`
+	// AnyVersion marks a tool whose detected version is informational: no version is "the tested one".
+	AnyVersion      bool     `json:"any_version,omitempty"`
 	Intrusiveness   int      `json:"intrusiveness"`
 	SupportsAPIKeys bool     `json:"supports_api_keys"`
 	OutputFormat    string   `json:"output_format"`
@@ -87,7 +91,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, naabuDescriptor, httpxDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, naabuDescriptor, httpxDescriptor, screenshotDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.
@@ -107,6 +111,8 @@ var (
 	severityRe = regexp.MustCompile(`^(info|low|medium|high|critical|unknown)$`)
 	tagRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,49}$`)
 	templateRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
+	// One to four DNS labels ("dev", "api.dev"): what a brute-force word may be.
+	labelRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?){0,3}$`)
 )
 
 // Config is a validated tool configuration.
@@ -214,6 +220,9 @@ func Validate(d Descriptor, raw map[string]any) (Config, map[string]string) {
 				case "tag":
 					s = strings.ToLower(s)
 					re, what = tagRe, "a template tag (letters, digits, dot, dash, underscore)"
+				case "label":
+					s = strings.ToLower(strings.Trim(s, "."))
+					re, what = labelRe, "a subdomain label such as dev or api.dev (letters, digits, dash, underscore)"
 				case "templateid":
 					re, what = templateRe, "a template ID (letters, digits, dot, dash, underscore)"
 				}
@@ -277,6 +286,10 @@ var bareVersionRe = regexp.MustCompile(`(?m)^v([0-9]+\.[0-9]+\.[0-9]+)\s*$`)
 
 // Detect runs the tool's version command. binDir is where tool binaries live.
 func Detect(ctx context.Context, d Descriptor, binDir string) Installation {
+	if d.ID == screenshotDescriptor.ID {
+		// Detected by the worker, which asks the screenshot service (see worker.detectTools).
+		return Installation{Installed: false, Error: "No screenshot service is configured for this worker."}
+	}
 	if d.Builtin {
 		return Installation{Installed: true, Version: d.PinnedVersion, Details: map[string]any{}}
 	}

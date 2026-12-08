@@ -484,7 +484,7 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"PUT /api/v1/projects/{id}": "operator", "DELETE /api/v1/projects/{id}": "admin", "POST /api/v1/projects/{id}/scans": "operator", "POST /api/v1/targets/validate": "viewer",
 		"GET /api/v1/scans": "viewer", "GET /api/v1/scans/{id}": "viewer", "POST /api/v1/scans/{id}/cancel": "operator",
 		"GET /api/v1/vulnerabilities": "viewer", "GET /api/v1/vulnerabilities/{id}": "viewer", "PATCH /api/v1/vulnerabilities/{id}": "operator",
-		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer",
+		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer",
 		"GET /api/v1/tools": "viewer", "PATCH /api/v1/tools/{id}": "admin",
 		"GET /api/v1/credentials": "admin", "PUT /api/v1/credentials/{provider}": "admin", "DELETE /api/v1/credentials/{provider}": "admin",
 		"GET /api/v1/notification-channels": "operator", "POST /api/v1/notification-channels": "operator",
@@ -820,7 +820,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 
 	// --- tools: settings are validated against the schema; there is no way to pass raw arguments ---
 	toolsList := admin.want(200, "GET", "/api/v1/tools", nil).json(t)["items"].([]any)
-	if len(toolsList) != 8 || toolsList[0].(map[string]any)["health"] != "unknown" {
+	if len(toolsList) != 10 || toolsList[0].(map[string]any)["health"] != "unknown" {
 		t.Errorf("tools: %d, first health %v (no worker is running in this test)", len(toolsList), toolsList[0].(map[string]any)["health"])
 	}
 	for _, cfg := range []map[string]any{{"threads": 99999}, {"extra_args": "--output /etc/cron.d/x"}, {"resolvers": []string{"8.8.8.8; id"}}, {"resolvers": []string{"-r"}}, {"rate_limit": "fast"}} {

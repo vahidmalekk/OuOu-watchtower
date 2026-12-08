@@ -93,7 +93,7 @@ func (s *Server) handleListTools(w http.ResponseWriter, r *http.Request, _ *Prin
 			dto.Workers = append(dto.Workers, toolWorkerStatus{WorkerID: st.WorkerID, Installed: st.Installed, Version: st.Version, Error: st.Error, CheckedAt: st.CheckedAt})
 			if st.Installed {
 				installed++
-				if st.Version != d.PinnedVersion {
+				if st.Version != d.PinnedVersion && !d.AnyVersion {
 					mismatch = true
 				}
 			}
@@ -414,6 +414,11 @@ func (s *Server) validateChannel(ctx context.Context, in *channelInput, secretRe
 			if auto, _ := in.Config["auto_approve"].(bool); auto {
 				clean["auto_approve"] = true
 			}
+		}
+		// asset_cards: each new subdomain as its own message with a Details button. On unless the
+		// request switches it off with a literal false.
+		if on, set := in.Config["asset_cards"].(bool); set && !on {
+			clean["asset_cards"] = false
 		}
 	}
 	in.Config = clean

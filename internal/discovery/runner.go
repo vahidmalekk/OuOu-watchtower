@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -33,6 +34,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/scope"
+	"github.com/watchtower-easm/watchtower/internal/shots"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -61,6 +63,10 @@ type Config struct {
 	ToolDataDir string
 	// CrtshURL overrides where crt.sh is reached (tests). Empty: the public service.
 	CrtshURL string
+	// WaybackURL overrides where the Wayback Machine is reached (tests). Empty: the public service.
+	WaybackURL string
+	// ScreenshotURL is the address of the screenshot service. Empty: the step is not run.
+	ScreenshotURL string
 }
 
 // Runner executes scans.
@@ -87,7 +93,7 @@ type plan struct {
 	// counts, when set, replaces the per-line tally for tools whose output lines are not results
 	// one to one (Amass prints relationships, several per hostname).
 	counts func() (findings, rejected int)
-	kind   string // wildcard | subfinder | crtsh | amass | brute | records | liveness
+	kind   string // wildcard | subfinder | crtsh | wayback | amass | brute | records | liveness
 	module string
 	tool   string
 	input  string
@@ -101,6 +107,8 @@ type run struct {
 	project   db.Project
 	scope     *scope.Scope
 	cfg       map[string]tools.Config
+	// bruteCfg is the brute-force tool's own configuration (its word lists); its DNS settings are dnsx's.
+	bruteCfg tools.Config
 	versions  map[string]string
 	keys      map[string][]string
 	secrets   []string
@@ -204,6 +212,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 		x.cfg[d.ID] = tools.ParseStored(sd, global[src].Config)
 		x.versions[d.ID] = installed[d.ID].Version
 	}
+	if bd, ok := tools.Lookup("dnsx-bruteforce"); ok {
+		x.bruteCfg = tools.ParseStored(bd, global[bd.ID].Config)
+	}
 	x.loadCredentials(ctx)
 
 	// Scope may have changed since the assets were stored (a new exclusion, a removed target):
@@ -258,10 +269,12 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 		add("wildcard", dnsx, "wildcard check")
 	}
 	crtsh, _ := tools.Lookup("crtsh")
+	wayback, _ := tools.Lookup("wayback")
 	amass, _ := tools.Lookup("amass")
 	for _, s := range seeds {
 		add("subfinder", sub, s)
 		add("crtsh", crtsh, s)
+		add("wayback", wayback, s)
 		add("amass", amass, s)
 		add("brute", brute, s)
 	}
@@ -272,6 +285,8 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	httpx, _ := tools.Lookup("httpx")
 	add("ports", naabu, "scan open ports")
 	add("http", httpx, "probe HTTP")
+	shot, _ := tools.Lookup("screenshot")
+	add("screenshot", shot, "take screenshots")
 	// Vulnerability checks (level 3): templates are updated first, every time.
 	nuclei, _ := tools.Lookup("nuclei")
 	add("nuclei-update", nuclei, "update templates")
@@ -352,7 +367,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 		}
 	}
 	// Enumeration tools are independent of each other: run them concurrently, bounded.
-	enum := append(append(append(byKind("subfinder"), byKind("crtsh")...), byKind("brute")...), byKind("amass")...)
+	enum := append(append(append(append(byKind("subfinder"), byKind("crtsh")...), byKind("wayback")...), byKind("brute")...), byKind("amass")...)
 	if len(enum) > 0 && ctx.Err() == nil {
 		x.step(ctx, "Enumerating subdomains")
 		sem := make(chan struct{}, max(1, x.Cfg.MaxToolsPerScan))
@@ -374,6 +389,8 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 					x.runSubfinder(ctx, p)
 				case "crtsh":
 					x.runCrtsh(ctx, p)
+				case "wayback":
+					x.runWayback(ctx, p)
 				case "amass":
 					x.runAmass(ctx, p)
 				default:
@@ -416,6 +433,12 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 		if ctx.Err() == nil && p.state == "PENDING" {
 			x.step(ctx, "Probing HTTP and detecting technologies")
 			x.runHTTP(ctx, p)
+		}
+	}
+	for _, p := range byKind("screenshot") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Taking screenshots")
+			x.runScreenshots(ctx, p)
 		}
 	}
 	templatesReady := false
@@ -700,6 +723,53 @@ func (x *run) runAmass(ctx context.Context, p *plan) {
 	})
 }
 
+// runWayback asks the Wayback Machine's index which hostnames under the domain it has archived pages
+// for. Like crt.sh there is no process to run. Only hostnames are kept, never the archived URLs.
+func (x *run) runWayback(ctx context.Context, p *plan) {
+	if err := x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id}); err != nil {
+		x.log.Error("could not mark tool execution started", "error", err.Error())
+	}
+	base := x.Cfg.WaybackURL
+	if base == "" {
+		base = tools.WaybackBaseURL
+	}
+	tctx, cancel := context.WithTimeout(ctx, x.Cfg.ToolTimeout)
+	defer cancel()
+	started := time.Now()
+	var findings, outside int
+	res, err := tools.WaybackQuery(tctx, base, p.input, x.cfg["wayback"], func(host string) {
+		// Archived pages link everywhere; a name outside the domain is not a result of this lookup.
+		if host != p.input && !strings.HasSuffix(host, "."+p.input) {
+			outside++
+			return
+		}
+		if x.ingestHost(ctx, p, host, []string{"web.archive.org"}) {
+			findings++
+		} else {
+			outside++
+		}
+	})
+	state, result := "COMPLETED", tools.Result{}
+	detail := fmt.Sprintf("%d archived URLs read, %d hostnames under the domain", res.URLs, findings)
+	if res.Attempts > 1 {
+		detail += fmt.Sprintf(" (answered on attempt %d)", res.Attempts)
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		state, result, detail = "CANCELLED", tools.Result{ExitCode: -1, Err: err, Cancelled: true}, ""
+	case tctx.Err() != nil:
+		state, result = "TIMED_OUT", tools.Result{ExitCode: -1, Err: err, TimedOut: true}
+		detail = fmt.Sprintf("The Wayback Machine did not answer in time (%d attempt(s)).", res.Attempts)
+	default:
+		state, result = "FAILED", tools.Result{ExitCode: -1, Err: err}
+		detail = fmt.Sprintf("No names from the Wayback Machine after %d attempt(s): %s. The next scan asks again.", res.Attempts, err.Error())
+	}
+	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
+		"findings", findings, "rejected", outside, "duration_ms", time.Since(started).Milliseconds())
+	x.finish(ctx, p, state, result, findings, outside, detail)
+}
+
 // runCrtsh asks crt.sh for the names on every certificate issued under the domain. There is no
 // process to run: the query is made from the worker itself.
 func (x *run) runCrtsh(ctx context.Context, p *plan) {
@@ -745,9 +815,14 @@ func (x *run) runCrtsh(ctx context.Context, p *plan) {
 }
 
 func (x *run) runBrute(ctx context.Context, p *plan) {
+	words := tools.BruteWords(x.bruteCfg)
+	if len(words) == 0 {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Nothing to try: the built-in word list is switched off and your own word list is empty.")
+		return
+	}
 	filtered := 0
-	x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.DnsxBruteInvocation(x.Cfg.BinDir, dir, p.input, x.cfg["dnsx-bruteforce"])
+	x.runToolT(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxBruteInvocation(x.Cfg.BinDir, dir, p.input, x.cfg["dnsx-bruteforce"], words)
 	}, func(line []byte) bool {
 		f, ok := tools.ParseDnsxLine(line)
 		if !ok {
@@ -765,6 +840,15 @@ func (x *run) runBrute(ctx context.Context, p *plan) {
 			return false
 		}
 		return x.ingestHost(ctx, p, h, nil)
+	}, func(state *string, res tools.Result) string {
+		detail := fmt.Sprintf("%d words tried.", len(words))
+		if filtered > 0 {
+			detail += fmt.Sprintf(" %d of the names that resolved only match the domain's wildcard answer (it answers for any name) and were discarded.", filtered)
+		}
+		if strings.Contains(res.Stderr, "failed to resolve") {
+			detail += " Some queries failed; lower the rate limit or raise the attempts in dnsx's settings if names are missing."
+		}
+		return detail
 	})
 	if filtered > 0 {
 		x.mu.Lock()
@@ -1427,13 +1511,178 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		if len(matched) == 0 {
 			continue
 		}
-		body := notify.ScanDigest(project.Name, out.State, time.Now().UTC(), matched, reports)
-		if _, err := q.InsertScanDelivery(ctx, db.InsertScanDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
-			ProjectID: &scan.ProjectID, ScanID: &scan.ID, EventCount: int32(len(matched)), Body: body}); err != nil {
-			return false, err
+		// A Telegram channel announces each new host in a message of its own (a card with a Details
+		// button); everything else, and whatever exceeds the cap, stays in the one digest per scan.
+		chCfg := map[string]any{}
+		_ = json.Unmarshal(ch.Config, &chCfg)
+		digest := matched
+		var cards []notify.AssetCard
+		if notify.CardsEnabled(ch.Kind, chCfg) {
+			carded := map[uuid.UUID]bool{}
+			for i := len(matched) - 1; i >= 0 && len(cards) < notify.MaxCardsPerScan; i-- { // oldest first
+				e := matched[i]
+				if e.Type != "ASSET_DISCOVERED" || e.AssetID == nil || carded[*e.AssetID] {
+					continue
+				}
+				card, ok, err := notify.LoadAssetCard(ctx, q, *e.AssetID)
+				if err != nil {
+					return false, err
+				}
+				if ok {
+					carded[*e.AssetID] = true
+					cards = append(cards, card)
+				}
+			}
+			digest = nil
+			for _, e := range matched {
+				if e.AssetID != nil && carded[*e.AssetID] && (e.Type == "ASSET_DISCOVERED" || e.Type == "VULNERABILITY_FOUND" || e.Type == "ASSET_VERIFIED") {
+					continue // the card says it
+				}
+				digest = append(digest, e)
+			}
+		}
+		now := time.Now().UTC()
+		if len(digest) > 0 {
+			body := notify.ScanDigest(project.Name, out.State, now, digest, reports)
+			if len(cards) > 0 {
+				body += fmt.Sprintf("\n\n%d new subdomain(s) follow as separate messages.", len(cards))
+			}
+			if _, err := q.InsertScanDelivery(ctx, db.InsertScanDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
+				ProjectID: &scan.ProjectID, ScanID: &scan.ID, EventCount: int32(len(digest)), Body: body}); err != nil {
+				return false, err
+			}
+		}
+		for i, card := range cards {
+			// Spaced out so that they arrive in order, after the digest, within Telegram's per-chat pace.
+			if _, err := q.InsertAssetDelivery(ctx, db.InsertAssetDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
+				ProjectID: &scan.ProjectID, ScanID: &scan.ID, Body: card.Text(false, now), AssetID: uuid.MustParse(card.AssetID),
+				SendAt: now.Add(time.Duration(i+1) * 1500 * time.Millisecond)}); err != nil {
+				return false, err
+			}
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+// runScreenshots asks the screenshot service for a picture of every in-scope host that answers HTTP.
+// Hosts without a picture come first, then the oldest pictures; a host whose picture is still fresh is
+// left alone. A page that cannot be photographed keeps its earlier picture and is not a scan failure.
+func (x *run) runScreenshots(ctx context.Context, p *plan) {
+	if err := x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id}); err != nil {
+		x.log.Error("could not mark tool execution started", "error", err.Error())
+	}
+	fail := func(err error) { x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "") }
+	rows, err := x.probeHosts(ctx) // in scope, verified, not on an internal address unless allowed
+	if err != nil {
+		fail(err)
+		return
+	}
+	ages, err := x.Q.ListScreenshotAges(ctx, x.project.ID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	cfg := x.cfg["screenshot"]
+	refresh := time.Duration(cfg.Int("refresh_days")) * 24 * time.Hour
+	last := map[uuid.UUID]time.Time{}
+	for _, a := range ages {
+		// A failed attempt counts too, so that a page that never renders is not retried in every scan.
+		t := a.TriedAt
+		if a.HasImage && a.TakenAt != nil {
+			t = *a.TakenAt
+		}
+		last[a.AssetID] = t
+	}
+	type job struct {
+		row db.ListProbeHostsRow
+		at  time.Time
+	}
+	var jobs []job
+	fresh := 0
+	for _, r := range rows {
+		if r.HttpUp == nil || !*r.HttpUp || r.HttpUrl == "" {
+			continue
+		}
+		at, known := last[r.ID]
+		if known && refresh > 0 && time.Since(at) < refresh {
+			fresh++
+			continue
+		}
+		jobs = append(jobs, job{r, at}) // zero time: never photographed, sorts first
+	}
+	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].at.Before(jobs[j].at) })
+	left := 0
+	if limit := max(1, cfg.Int("max_hosts")); len(jobs) > limit {
+		left = len(jobs) - limit
+		jobs = jobs[:limit]
+	}
+	if len(jobs) == 0 {
+		detail := "No web page to photograph."
+		if fresh > 0 {
+			detail = fmt.Sprintf("Nothing to do: all %d pictures are still fresh.", fresh)
+		}
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, detail)
+		return
+	}
+	client := shots.Client{BaseURL: x.Cfg.ScreenshotURL}
+	timeout := cfg.Int("timeout_seconds")
+	var taken, failed atomic.Int32
+	var firstErr atomic.Value
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	started := time.Now()
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(r db.ListProbeHostsRow) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			sctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+15)*time.Second)
+			defer cancel()
+			img, err := client.Shot(sctx, shots.Request{URL: r.HttpUrl, Width: 1280, Height: 800, TimeoutSeconds: timeout})
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				failed.Add(1)
+				firstErr.CompareAndSwap(nil, r.Value+": "+err.Error())
+				_ = x.Q.SetScreenshotError(ctx, db.SetScreenshotErrorParams{AssetID: r.ID, ProjectID: x.project.ID, Url: r.HttpUrl, Error: truncate(err.Error(), 200)})
+				return
+			}
+			if err := x.Q.UpsertScreenshot(ctx, db.UpsertScreenshotParams{AssetID: r.ID, ProjectID: x.project.ID, Url: r.HttpUrl, Image: img,
+				Bytes: int32(len(img)), ScanID: &x.scan.ID}); err != nil {
+				failed.Add(1)
+				x.log.Error("could not store a screenshot", "error", err.Error())
+				return
+			}
+			taken.Add(1)
+		}(j.row)
+	}
+	wg.Wait()
+	detail := fmt.Sprintf("%d pictures taken", taken.Load())
+	if n := failed.Load(); n > 0 {
+		detail += fmt.Sprintf(", %d pages could not be photographed (first: %s)", n, truncate(fmt.Sprint(firstErr.Load()), 160))
+	}
+	if fresh > 0 {
+		detail += fmt.Sprintf(", %d still fresh", fresh)
+	}
+	if left > 0 {
+		detail += fmt.Sprintf(", %d left for the next scan (limit per scan)", left)
+	}
+	state, res := "COMPLETED", tools.Result{}
+	switch {
+	case ctx.Err() != nil:
+		state, res = "CANCELLED", tools.Result{ExitCode: -1, Err: ctx.Err(), Cancelled: true}
+	case taken.Load() == 0 && failed.Load() > 0:
+		// Not one page could be photographed: the service or its browser is the likely cause.
+		state, res = "FAILED", tools.Result{ExitCode: -1, Err: errors.New("no page could be photographed")}
+	}
+	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
+		"findings", taken.Load(), "rejected", failed.Load(), "duration_ms", time.Since(started).Milliseconds())
+	x.finish(ctx, p, state, res, int(taken.Load()), int(failed.Load()), detail+".")
 }
 
 // ---------- active probing (intrusiveness level 2) ----------

@@ -125,6 +125,18 @@ type HostProfile struct {
 	VulnTemplatesVersion string
 }
 
+type HostScreenshot struct {
+	AssetID   uuid.UUID
+	ProjectID uuid.UUID
+	Url       string
+	Image     []byte
+	Bytes     int32
+	TakenAt   *time.Time
+	ScanID    *uuid.UUID
+	TriedAt   time.Time
+	Error     string
+}
+
 type Identity struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID
@@ -173,6 +185,8 @@ type NotificationDelivery struct {
 	ResponseCode  *int32
 	CreatedAt     time.Time
 	DeliveredAt   *time.Time
+	AssetID       *uuid.UUID
+	Format        string
 }
 
 type NotificationDeliveryRecipient struct {

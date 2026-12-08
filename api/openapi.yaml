@@ -324,6 +324,23 @@ paths:
         - { name: project_id, in: query, schema: { type: string, format: uuid } }
       responses:
         "200": { description: Service names and counts }
+  /assets/{id}/screenshot:
+    get:
+      summary: The picture a headless browser took of the host's web page (JPEG)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: The picture, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+  /screenshots:
+    get:
+      summary: Hosts that have a screenshot, newest first
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: Screenshot list with total }
   /assets/{id}:
     get:
       summary: One asset with sources, relationships, observations and change history

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,17 +111,67 @@ func TestDnsxInvocations(t *testing.T) {
 	if !strings.Contains(strings.Join(nx.Args, " "), "-rcode nxdomain") {
 		t.Error("nxdomain pass lacks -rcode nxdomain")
 	}
-	br, err := DnsxBruteInvocation("/b", dir, "example.com", cfg)
+	br, err := DnsxBruteInvocation("/b", dir, "example.com", cfg, []string{"www", "api.dev", "_dmarc"})
 	if err != nil || !strings.Contains(strings.Join(br.Args, " "), "-d example.com -w "+filepath.Join(dir, "wordlist.txt")) {
 		t.Errorf("brute argv: %v %v", br.Args, err)
 	}
-	if len(Wordlist) < 100 {
+	if wl, _ := os.ReadFile(filepath.Join(dir, "wordlist.txt")); string(wl) != "www\napi.dev\n_dmarc\n" {
+		t.Errorf("word list file: %q", wl)
+	}
+	if _, err := DnsxBruteInvocation("/b", dir, "example.com", cfg, nil); err == nil {
+		t.Error("an empty word list must not start the program")
+	}
+	for _, bad := range []string{"-r 1.1.1.1", "a b", "a/b", "A", "x..y", ".x", "a;id", strings.Repeat("a", 64)} {
+		if _, err := DnsxBruteInvocation("/b", dir, "example.com", cfg, []string{"www", bad}); err == nil {
+			t.Errorf("word %q must be refused", bad)
+		}
+	}
+	if len(Wordlist) < 500 {
 		t.Errorf("wordlist unexpectedly short: %d", len(Wordlist))
 	}
+	seen := map[string]bool{}
 	for _, w := range Wordlist {
-		if !isSafeHost(w) {
+		if !labelRe.MatchString(w) {
 			t.Errorf("wordlist entry %q is not a valid label", w)
 		}
+		if seen[w] {
+			t.Errorf("wordlist entry %q is listed twice", w)
+		}
+		seen[w] = true
+	}
+
+	// The brute-force tool's own settings: built-in list on by default, plus the operator's words.
+	def, errs := Validate(dnsxBruteDescriptor, map[string]any{})
+	if errs != nil || len(BruteWords(def)) != len(Wordlist) {
+		t.Errorf("defaults: %v %d", errs, len(BruteWords(def)))
+	}
+	own, errs := Validate(dnsxBruteDescriptor, map[string]any{"custom_words": []any{" Dev-EU ", "www", "api.dev.", "", "internal_x"}})
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	words := BruteWords(own)
+	if len(words) != len(Wordlist)+3 || words[len(words)-1] != "internal_x" { // "www" is already built in
+		t.Errorf("combined list: %d words, tail %v", len(words), words[len(words)-3:])
+	}
+	only, _ := Validate(dnsxBruteDescriptor, map[string]any{"use_builtin": false, "custom_words": []any{"zeta", "alpha9"}})
+	if got := strings.Join(BruteWords(only), ","); got != "alpha9,zeta" {
+		t.Errorf("own list only: %s", got)
+	}
+	none, _ := Validate(dnsxBruteDescriptor, map[string]any{"use_builtin": false})
+	if len(BruteWords(none)) != 0 {
+		t.Error("both lists off must give no words")
+	}
+	for _, bad := range []string{"a b", "-x", "x-", "http://a", "a,b", "über", "*.dev", "a/b", strings.Repeat("a", 64)} {
+		if _, errs := Validate(dnsxBruteDescriptor, map[string]any{"custom_words": []any{bad}}); errs == nil {
+			t.Errorf("custom word %q must be rejected", bad)
+		}
+	}
+	tooMany := make([]any, MaxCustomWords+1)
+	for i := range tooMany {
+		tooMany[i] = "w" + strconv.Itoa(i)
+	}
+	if _, errs := Validate(dnsxBruteDescriptor, map[string]any{"custom_words": tooMany}); errs == nil {
+		t.Error("a word list over the limit must be rejected")
 	}
 }
 

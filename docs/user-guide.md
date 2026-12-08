@@ -51,6 +51,14 @@ sources return nothing without one.
   - Use a bot that only Watchtower uses, and one channel per bot: Telegram hands a bot's incoming
     messages to one reader only. It can take up to about 10 seconds until someone who pressed Start
     appears in the list.
+  - **One message per new subdomain** (on by default for Telegram): every newly found subdomain arrives
+    as its own message with its IP addresses, whether it is behind a CDN/WAF, HTTP status and title,
+    technologies, open ports and the number of open vulnerabilities by severity. The **🔍 Details**
+    button under it rewrites the same message to add the host's Nuclei findings (severity, name,
+    template, where it matched), read fresh at that moment; **▲ Hide details** folds it again. Other
+    changes still come as one summary per scan. At most 40 such messages per scan; further new hosts
+    are listed in the summary. The button works a few seconds after the press and only in chats that
+    receive the channel. It needs a bot whose messages only Watchtower reads.
 - **Webhook**: any HTTPS endpoint; it receives `{"source":"watchtower","text":"…","sent_at":"…"}`.
 
 Choose whether the channel applies to all projects or one, the minimum severity and the event types, then
@@ -240,5 +248,6 @@ key). Without the master key the stored API keys and notification secrets cannot
 | Every hostname stays *Unverified* | DNS resolution is not permitted (passive-only project), dnsx is disabled, or the configured resolvers do not answer — the scan is then *Partially completed* with a warning |
 | "No hostname resolved … treated as a resolver failure" | The resolvers returned nothing at all. Watchtower refused to mark everything inactive; fix the resolvers |
 | Test notification "blocked by network policy" | The destination resolves to an internal address that is not in `WATCHTOWER_NOTIFY_ALLOW_CIDRS` |
+| DNS brute force finds nothing | Open **Tools → dnsx brute force → Details** and add your own word list (paste it or load a text file). If the scan page says names "only match the domain's wildcard answer", the domain answers for every name and guesses cannot be told apart from real hosts; rely on the passive tools there |
 | crt.sh step failed | crt.sh is a free public service and is often overloaded. The scan continues with the other tools and asks again next time. Raise "Attempts" or the timeout on the Tools page if it happens often |
 | Subfinder finds little | Most valuable sources need API keys (API Credentials page) |

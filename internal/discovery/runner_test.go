@@ -41,8 +41,12 @@ func newHarness(t *testing.T) *harness {
 	box, _ := secretbox.New(bytes.Repeat([]byte{9}, 32))
 	h := &harness{t: t, pool: pool, q: db.New(pool), bin: bin, box: box, logs: &bytes.Buffer{}}
 	installed := map[string]tools.Installation{}
+	shotsURL := testdb.FakeScreenshots(t, bin)
 	for _, d := range tools.Registry() {
 		installed[d.ID] = tools.Detect(context.Background(), d, bin)
+		if d.ID == "screenshot" { // a service, detected by the worker
+			installed[d.ID] = tools.Installation{Installed: true, Version: "158.0.8127.107"}
+		}
 		if !installed[d.ID].Installed {
 			t.Fatalf("fake %s not detected: %+v", d.ID, installed[d.ID])
 		}
@@ -55,7 +59,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.runner = &discovery.Runner{Pool: pool, Q: h.q, Box: box, Log: slog.New(slog.NewJSONHandler(io.MultiWriter(h.logs), nil)),
 		Installed: func() map[string]tools.Installation { return installed },
-		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin)}}
+		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin), WaybackURL: testdb.FakeWayback(t, bin), ScreenshotURL: shotsURL}}
 	return h
 }
 
@@ -501,7 +505,7 @@ func TestPassiveOnlyProjectSendsNoDNSQueries(t *testing.T) {
 		t.Fatalf("state %s %s", s.State, s.Error)
 	}
 	ex := h.execs(s.ID)
-	if len(ex) != 2 || ex["subfinder:quiet.test"].State != "COMPLETED" || ex["crtsh:quiet.test"].State != "COMPLETED" {
+	if len(ex) != 3 || ex["subfinder:quiet.test"].State != "COMPLETED" || ex["crtsh:quiet.test"].State != "COMPLETED" || ex["wayback:quiet.test"].State != "COMPLETED" {
 		t.Errorf("a passive-only project may only run passive tools: %v", ex)
 	}
 	if _, err := os.Stat(filepath.Join(h.bin, "dnsx.argv")); err == nil {
@@ -525,7 +529,7 @@ func TestDisabledToolsAndFailures(t *testing.T) {
 		t.Errorf("disabling one tool must not break the module: state=%s execs=%v", s.State, ex)
 	}
 	// Globally: everything off → the scan fails with a clear reason rather than "completing" with nothing.
-	for _, id := range []string{"subfinder", "crtsh", "amass", "dnsx", "dnsx-bruteforce"} {
+	for _, id := range []string{"subfinder", "crtsh", "wayback", "amass", "dnsx", "dnsx-bruteforce"} {
 		if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: false, Config: []byte("{}"), ID: id}); err != nil {
 			t.Fatal(err)
 		}
@@ -537,7 +541,7 @@ func TestDisabledToolsAndFailures(t *testing.T) {
 	if !contains(h.events(p.ID, &s.ID, false), "SCAN_FAILED") {
 		t.Error("SCAN_FAILED event missing")
 	}
-	for _, id := range []string{"subfinder", "crtsh", "amass", "dnsx", "dnsx-bruteforce"} {
+	for _, id := range []string{"subfinder", "crtsh", "wayback", "amass", "dnsx", "dnsx-bruteforce"} {
 		h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte("{}"), ID: id})
 	}
 	// A tool that crashes: its findings so far are kept, the scan is partial, and it is reported.
@@ -1313,5 +1317,226 @@ func TestAmassFindsSubdomains(t *testing.T) {
 	s = h.scan(p.ID)
 	if ex := h.execs(s.ID)["amass:vulnweb.com"]; s.State != "PARTIALLY_COMPLETED" || ex.State != "FAILED" {
 		t.Errorf("failing amass: scan=%s exec=%+v", s.State, ex)
+	}
+}
+
+func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Cards", 1, 3, []string{"cards.test"}, nil, nil)
+	channel := func(kind, name, config string) uuid.UUID {
+		id := uuid.Must(uuid.NewV7())
+		sealed, _ := h.box.Seal([]byte("https://chat.example.com/hooks/x"), "channel:"+id.String())
+		if _, err := h.q.CreateChannel(ctx, db.CreateChannelParams{ID: id, Kind: kind, Name: name, Enabled: true, Config: []byte(config),
+			Secret: sealed, EventTypes: []string{}, MinSeverity: "low", VulnMinSeverity: "medium"}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	tgCards := channel("telegram", "tg", `{"chat_id":"-1"}`)
+	tgPlain := channel("telegram", "tg-plain", `{"chat_id":"-2","asset_cards":false}`)
+	mm := channel("mattermost", "mm", `{}`)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("cards.test", "a", "192.0.2.1")+rec("www.cards.test", "a", "192.0.2.2"))
+	h.scan(p.ID) // baseline: nothing is announced
+	if n := h.one(`SELECT count(*) FROM notification_deliveries`); n != 0 {
+		t.Fatalf("the baseline queued %d deliveries", n)
+	}
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"api.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+`{"host":"shop.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("cards.test", "a", "192.0.2.1")+rec("www.cards.test", "a", "192.0.2.99")+
+		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	bodies := func(ch uuid.UUID, kind string) []string {
+		rows, err := h.pool.Query(ctx, `SELECT body FROM notification_deliveries WHERE channel_id=$1 AND kind=$2 ORDER BY next_attempt_at, id`, ch, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var b string
+			rows.Scan(&b)
+			out = append(out, b)
+		}
+		return out
+	}
+	cards := bodies(tgCards, "asset")
+	if len(cards) != 2 {
+		t.Fatalf("cards: %d, want one per new subdomain: %v", len(cards), cards)
+	}
+	all := strings.Join(cards, "\n---\n")
+	for _, want := range []string{"🆕 <b>New subdomain</b>", "<code>api.cards.test</code>", "<code>shop.cards.test</code>", "<code>192.0.2.3</code>", "<code>192.0.2.4</code>",
+		"📁 Cards", "Vulnerabilities:</b> not checked in this project"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("cards lack %q:\n%s", want, all)
+		}
+	}
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset' AND format='html' AND asset_id IS NOT NULL AND next_attempt_at > created_at`, tgCards); n != 2 {
+		t.Errorf("cards are HTML, linked to their asset and sent after the digest: %d", n)
+	}
+	// The digest of that channel keeps everything else and does not repeat the new hosts.
+	dg := bodies(tgCards, "scan")
+	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "2 new subdomain(s) follow as separate messages") {
+		t.Errorf("digest of the card channel: %v", dg)
+	}
+	// Channels without cards are unchanged: one digest that lists the new hosts.
+	for name, ch := range map[string]uuid.UUID{"telegram with cards off": tgPlain, "mattermost": mm} {
+		if c := bodies(ch, "asset"); len(c) != 0 {
+			t.Errorf("%s got cards: %v", name, c)
+		}
+		if d := bodies(ch, "scan"); len(d) != 1 || !strings.Contains(d[0], "api.cards.test") || !strings.Contains(d[0], "shop.cards.test") || strings.Contains(d[0], "separate messages") {
+			t.Errorf("%s digest: %v", name, d)
+		}
+	}
+	// Re-processing the scan's result does not queue the cards again.
+	h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 2 {
+		t.Errorf("cards after another scan without new hosts: %d", n)
+	}
+}
+
+func TestBruteForceWordLists(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Brute", 1, 3, []string{"brute.test"}, nil, nil)
+	testdb.Put(t, h.bin, "brute.jsonl", rec("zeta-internal.brute.test", "a", "192.0.2.9"))
+	testdb.Put(t, h.bin, "records.jsonl", rec("brute.test", "a", "192.0.2.1")+rec("zeta-internal.brute.test", "a", "192.0.2.9"))
+	// Default: the built-in list.
+	s := h.scan(p.ID)
+	ex := h.execs(s.ID)["dnsx-bruteforce:brute.test"]
+	if ex.State != "COMPLETED" || ex.Findings != 1 || !strings.Contains(ex.Detail, fmt.Sprintf("%d words tried.", len(tools.Wordlist))) {
+		t.Errorf("built-in list: %+v", ex)
+	}
+	// The operator's own words are added.
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"custom_words": ["zeta-internal", "corp.eu", "www"]}`), ID: "dnsx-bruteforce"}); err != nil {
+		t.Fatal(err)
+	}
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["dnsx-bruteforce:brute.test"]; !strings.Contains(ex.Detail, fmt.Sprintf("%d words tried.", len(tools.Wordlist)+2)) {
+		t.Errorf("built-in plus own words: %q", ex.Detail)
+	}
+	// Only the operator's own words.
+	h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"use_builtin": false, "custom_words": ["zeta-internal", "corp.eu"]}`), ID: "dnsx-bruteforce"})
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["dnsx-bruteforce:brute.test"]; !strings.Contains(ex.Detail, "2 words tried.") {
+		t.Errorf("own words only: %q", ex.Detail)
+	}
+	// Nothing to try: the step is skipped with a reason and the scan still completes.
+	h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"use_builtin": false}`), ID: "dnsx-bruteforce"})
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["dnsx-bruteforce:brute.test"]; s.State != "COMPLETED" || ex.State != "SKIPPED" || !strings.Contains(ex.Detail, "Nothing to try") {
+		t.Errorf("no words: scan=%s exec=%+v", s.State, ex)
+	}
+	// A stored word that is not a label (edited in the database, or from an older version) is dropped.
+	h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"use_builtin": false, "custom_words": ["ok", "-r 1.1.1.1"]}`), ID: "dnsx-bruteforce"})
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["dnsx-bruteforce:brute.test"]; ex.State != "SKIPPED" {
+		t.Errorf("an invalid stored word list must be dropped as a whole, not reach the command line: %+v", ex)
+	}
+}
+
+func TestWaybackFindsSubdomains(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Archive", 0, 1, []string{"arch.test"}, nil, nil) // passive-only: the lookup may run
+	testdb.Put(t, h.bin, "wayback.txt", strings.Join([]string{
+		"http://www.arch.test:80/", "https://www.arch.test/about?x=1", "http://OLD-Shop.arch.test/cart", "https://beta.arch.test.:8443/login",
+		"http://user:pw@intranet.arch.test/", "arch.test/robots.txt", "http://cdn.other-company.test/lib.js", "https://evil.test/?u=http://x.arch.test/",
+		"http://<script>.arch.test/", "http://%20bad.arch.test/", "",
+	}, "\n")+"\n")
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	var names []string
+	for n := range h.assets(p.ID, "subdomain") {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	wantEq(t, "subdomains", names, []string{"beta.arch.test", "intranet.arch.test", "old-shop.arch.test", "www.arch.test"})
+	ex := h.execs(s.ID)["wayback:arch.test"]
+	if ex.State != "COMPLETED" || ex.Findings != 5 || ex.ToolVersion != "built-in" || !strings.Contains(ex.Detail, "11 archived URLs read, 5 hostnames under the domain") {
+		t.Errorf("wayback execution: %+v", ex)
+	}
+	q, _ := os.ReadFile(filepath.Join(h.bin, "wayback.query"))
+	for _, want := range []string{"/cdx/search/cdx?", "url=%2A.arch.test%2F%2A", "fl=original", "collapse=urlkey", "output=txt", "limit=100000"} {
+		if !strings.Contains(string(q), want) {
+			t.Errorf("query %q lacks %q", q, want)
+		}
+	}
+	if n := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.project_id=$1 AND s.tool_id='wayback' AND s.provider='web.archive.org'`, p.ID); n != 5 {
+		t.Errorf("the Wayback Machine recorded as the source of %d assets, want 5", n)
+	}
+	// Archived URLs are not kept anywhere: only the hostnames.
+	if n := h.one(`SELECT count(*) FROM observations WHERE project_id=$1 AND attributes::text LIKE '%cart%'`, p.ID); n != 0 {
+		t.Errorf("an archived URL was stored in %d observations", n)
+	}
+	h.q.UpdateTool(context.Background(), db.UpdateToolParams{Enabled: true, Config: []byte(`{"attempts": 1}`), ID: "wayback"})
+	testdb.Put(t, h.bin, "wayback.fail", "1")
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["wayback:arch.test"]; s.State != "PARTIALLY_COMPLETED" || ex.State != "FAILED" || !strings.Contains(ex.Detail, "HTTP status 503") {
+		t.Errorf("service unavailable: scan=%s exec=%+v", s.State, ex)
+	}
+}
+
+func TestScreenshotsOfWebPages(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Shots", 2, 3, []string{"pics.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", strings.Join([]string{
+		`{"host":"www.pics.test","input":"pics.test","sources":["crtsh"]}`, `{"host":"broken.pics.test","input":"pics.test","sources":["crtsh"]}`,
+		`{"host":"mail.pics.test","input":"pics.test","sources":["crtsh"]}`, `{"host":"intra.pics.test","input":"pics.test","sources":["crtsh"]}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("pics.test", "a", "203.0.113.1")+rec("www.pics.test", "a", "203.0.113.2")+rec("broken.pics.test", "a", "203.0.113.3")+
+		rec("mail.pics.test", "a", "203.0.113.4")+rec("intra.pics.test", "a", "10.1.2.3"))
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"pics.test","url":"https://pics.test","status_code":200,"title":"Pics","failed":false}`,
+		`{"input":"www.pics.test","url":"https://www.pics.test","status_code":200,"title":"Pics","failed":false}`,
+		`{"input":"broken.pics.test","url":"http://broken.pics.test","status_code":500,"title":"","failed":false}`,
+		`{"input":"mail.pics.test","failed":true}`,
+	}, "\n")+"\n")
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	ex := h.execs(s.ID)["screenshot:take screenshots"]
+	if ex.State != "COMPLETED" || ex.Findings != 2 || ex.Rejected != 1 || ex.ToolVersion != "158.0.8127.107" ||
+		!strings.Contains(ex.Detail, "2 pictures taken, 1 pages could not be photographed (first: broken.pics.test: the page did not finish loading in time)") {
+		t.Errorf("screenshot execution: %+v", ex)
+	}
+	urls, _ := os.ReadFile(filepath.Join(h.bin, "shots.urls"))
+	got := strings.Fields(string(urls))
+	sort.Strings(got)
+	// Only pages that answered: not the host without a web server, and never the internal address.
+	wantEq(t, "photographed URLs", got, []string{"http://broken.pics.test", "https://pics.test", "https://www.pics.test"})
+	if n := h.one(`SELECT count(*) FROM host_screenshots WHERE project_id=$1 AND image IS NOT NULL AND bytes > 0 AND taken_at IS NOT NULL AND error = ''`, p.ID); n != 2 {
+		t.Errorf("stored pictures: %d, want 2", n)
+	}
+	if n := h.one(`SELECT count(*) FROM host_screenshots s JOIN assets a ON a.id=s.asset_id WHERE a.value='broken.pics.test' AND s.image IS NULL AND s.error LIKE '%did not finish%'`); n != 1 {
+		t.Errorf("the failed page records why: %d", n)
+	}
+	// The next scan leaves fresh pictures alone and does not retry the page that just failed.
+	os.Remove(filepath.Join(h.bin, "shots.urls"))
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["screenshot:take screenshots"]; ex.State != "COMPLETED" || ex.Findings != 0 || !strings.Contains(ex.Detail, "all 3 pictures are still fresh") {
+		t.Errorf("second scan: %+v", ex)
+	}
+	if _, err := os.Stat(filepath.Join(h.bin, "shots.urls")); err == nil {
+		t.Error("a fresh picture was taken again")
+	}
+	// With refresh set to 0 every scan takes new pictures; a per-scan limit holds the rest back.
+	h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"refresh_days": 0, "max_hosts": 2}`), ID: "screenshot"})
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["screenshot:take screenshots"]; ex.Findings+ex.Rejected != 2 || !strings.Contains(ex.Detail, "1 left for the next scan") {
+		t.Errorf("limit per scan: %+v", ex)
+	}
+	// A project that only permits DNS never photographs anything.
+	p1 := h.project("NoShots", 1, 3, []string{"dnsonly.test"}, nil, nil)
+	s = h.scan(p1.ID)
+	if _, planned := h.execs(s.ID)["screenshot:take screenshots"]; planned {
+		t.Error("screenshots were planned in a project without active probing")
 	}
 }

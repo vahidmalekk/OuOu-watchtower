@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,11 @@ type fakeTelegram struct {
 	next     int64
 	updates  []map[string]any
 	sent     []tgSent
+	cards    []map[string]any // sendMessage calls that carried buttons
+	edits    []map[string]any // editMessageText calls
+	answers  []map[string]any // answerCallbackQuery calls
+	photos   []map[string]any // sendPhoto calls
+	captions []map[string]any // editMessageCaption calls
 	blocked  map[string]bool // chats that blocked the bot: 403
 	failOnce map[string]bool // chats whose next message fails with 502
 	offsets  []int64
@@ -102,8 +108,41 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(502)
 		default:
 			f.sent = append(f.sent, tgSent{token, in.ChatID, in.Text})
+			raw := map[string]any{}
+			json.Unmarshal(body, &raw)
+			if raw["reply_markup"] != nil {
+				f.cards = append(f.cards, raw)
+			}
 			fmt.Fprint(w, `{"ok":true,"result":{}}`)
 		}
+	case "sendPhoto":
+		// Multipart: the fields are read back so that a test can see caption, buttons and picture.
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		raw := map[string]any{"chat_id": r.FormValue("chat_id"), "caption": r.FormValue("caption"), "parse_mode": r.FormValue("parse_mode"), "reply_markup": r.FormValue("reply_markup")}
+		if file, _, err := r.FormFile("photo"); err == nil {
+			b, _ := io.ReadAll(file)
+			raw["photo"] = string(b)
+		}
+		f.photos = append(f.photos, raw)
+		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	case "editMessageCaption":
+		raw := map[string]any{}
+		json.Unmarshal(body, &raw)
+		f.captions = append(f.captions, raw)
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
+	case "editMessageText", "answerCallbackQuery":
+		raw := map[string]any{}
+		json.Unmarshal(body, &raw)
+		if method == "editMessageText" {
+			f.edits = append(f.edits, raw)
+		} else {
+			f.answers = append(f.answers, raw)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	default:
 		w.WriteHeader(404)
 	}
@@ -169,8 +208,8 @@ func TestTelegramSubscribersAreCollectedApprovedAndNotified(t *testing.T) {
 
 	// Channel A: a fixed chat plus subscribers who need approval.
 	a := channel("A", tokenA, `{"chat_id":"-100500","subscribers":true}`)
-	// A channel that does not take subscribers is never polled.
-	plain := channel("plain", "333333333:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", `{"chat_id":"-7"}`)
+	// A channel that takes no subscribers and sends no cards has no use for the bot's updates: never polled.
+	plain := channel("plain", "333333333:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", `{"chat_id":"-7","asset_cards":false}`)
 	e.start()
 
 	tg.text(111, "private", "ada", "Ada", "/start")
@@ -192,7 +231,7 @@ func TestTelegramSubscribersAreCollectedApprovedAndNotified(t *testing.T) {
 		t.Errorf("poll state: username=%q offset=%d error=%q", ch.TgBotUsername, ch.TgUpdateOffset, ch.TgPollError)
 	}
 	if p, _ := e.q.GetChannel(ctx, plain); p.TgPolledAt != nil {
-		t.Error("a channel without subscribers was polled")
+		t.Error("a channel without subscribers and without cards was polled")
 	}
 
 	// Nobody is approved yet: only the configured chat receives.
@@ -301,5 +340,246 @@ func TestTelegramSubscribersAreCollectedApprovedAndNotified(t *testing.T) {
 		if strings.Contains(e.logs.String(), secret) {
 			t.Error("a bot token appeared in the worker log")
 		}
+	}
+}
+
+func TestTelegramAssetCardsAndTheirDetailsButton(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	old := telegramPollEvery
+	telegramPollEvery = 200 * time.Millisecond
+	defer func() { telegramPollEvery = old }()
+	const token = "111111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	tg := &fakeTelegram{blocked: map[string]bool{}, failOnce: map[string]bool{}, first: token}
+	srv := httptest.NewServer(tg)
+	defer srv.Close()
+	e.cfg.Notify.TelegramAPIBase = srv.URL
+
+	chID := uuid.Must(uuid.NewV7())
+	sealed, _ := e.box.Seal([]byte(token), "channel:"+chID.String())
+	if _, err := e.q.CreateChannel(ctx, db.CreateChannelParams{ID: chID, Kind: "telegram", Name: "cards", Enabled: true, Config: []byte(`{"chat_id":"-100500"}`),
+		Secret: sealed, EventTypes: []string{}, MinSeverity: "info", VulnMinSeverity: "medium"}); err != nil {
+		t.Fatal(err)
+	}
+	project := e.project("cards")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE projects SET max_intrusiveness = 3 WHERE id = $1`, project)
+	host, other := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for id, name := range map[uuid.UUID]string{host: "api.w.test", other: "secret.w.test"} {
+		exec(`INSERT INTO assets (id, project_id, type, value, root_domain, verification, scope_status) VALUES ($1,$2,'subdomain',$3,'w.test','verified','in_scope')`, id, project, name)
+	}
+	exec(`INSERT INTO host_profiles (asset_id, project_id, ips, cdn_checked, cdn_name, http_checked_at, http_up, http_status, http_title, tech, ports, vuln_status)
+		VALUES ($1,$2,'{192.0.2.7}',true,'cloudflare',now(),true,200,'Hello <b>',  '{nginx}', '{443}', 'checked')`, host, project)
+	exec(`INSERT INTO vulnerabilities (id, project_id, asset_id, template_id, matched_at, name, severity, endpoint)
+		VALUES ($1,$2,$3,'git-config','https://api.w.test/.git/config','Git config exposed','medium','https://api.w.test')`, uuid.Must(uuid.NewV7()), project, host)
+	exec(`INSERT INTO vulnerabilities (id, project_id, asset_id, template_id, matched_at, name, severity, endpoint)
+		VALUES ($1,$2,$3,'top-secret','https://secret.w.test/x','Other host finding','critical','https://secret.w.test')`, uuid.Must(uuid.NewV7()), project, other)
+
+	// The card as the scan would queue it.
+	card := `🆕 <b>New subdomain</b>` + "\n" + `<code>api.w.test</code>`
+	if n, err := e.q.InsertAssetDelivery(ctx, db.InsertAssetDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: chID, ProjectID: &project,
+		Body: card, AssetID: host, SendAt: time.Now()}); err != nil || n != 1 {
+		t.Fatalf("queue card: %v %d", err, n)
+	}
+	_, stop := e.start()
+	defer stop() // before the poll interval is restored above
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			tg.mu.Lock()
+			ok := cond()
+			tg.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s\nlogs: %s", what, e.logs.String())
+	}
+	waitFor("the card to be sent", func() bool { return len(tg.cards) == 1 })
+	tg.mu.Lock()
+	sent := tg.cards[0]
+	tg.mu.Unlock()
+	kb, _ := json.Marshal(sent["reply_markup"])
+	if sent["parse_mode"] != "HTML" || sent["chat_id"] != "-100500" || sent["text"] != card || !strings.Contains(string(kb), `"callback_data":"d:`+host.String()+`"`) || !strings.Contains(string(kb), "Details") {
+		t.Errorf("card as sent: %v", sent)
+	}
+
+	press := func(id string, chat int64, data string) {
+		tg.push(map[string]any{"callback_query": map[string]any{"id": id, "data": data,
+			"message": map[string]any{"message_id": int64(77), "chat": map[string]any{"id": chat, "type": "supergroup", "title": "SecOps"}}}})
+	}
+	// Details: the message is rewritten in place with the host's findings and a button to fold it again.
+	press("cb1", -100500, "d:"+host.String())
+	waitFor("the details", func() bool { return len(tg.edits) == 1 && len(tg.answers) == 1 })
+	tg.mu.Lock()
+	edit, answer := tg.edits[0], tg.answers[0]
+	tg.mu.Unlock()
+	text, _ := edit["text"].(string)
+	kb, _ = json.Marshal(edit["reply_markup"])
+	for _, want := range []string{"<code>api.w.test</code>", "192.0.2.7", "yes, cloudflare", "HTTP 200 · Hello &lt;b&gt;", "Vulnerabilities:</b> 1 (1 medium)",
+		"Nuclei report", "🟠 <b>MEDIUM</b> · Git config exposed", "<code>git-config</code>", "https://api.w.test/.git/config"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("details lack %q:\n%s", want, text)
+		}
+	}
+	if edit["message_id"] != float64(77) || edit["chat_id"] != float64(-100500) || edit["parse_mode"] != "HTML" || !strings.Contains(string(kb), `"s:`+host.String()+`"`) {
+		t.Errorf("edit call: %v", edit)
+	}
+	if strings.Contains(text, "Other host finding") || strings.Contains(text, "secret.w.test") {
+		t.Errorf("details of one host must not show another host:\n%s", text)
+	}
+	if answer["callback_query_id"] != "cb1" || answer["text"] != nil {
+		t.Errorf("answer: %v", answer)
+	}
+	// Hide: back to the short form.
+	press("cb2", -100500, "s:"+host.String())
+	waitFor("the short form", func() bool { return len(tg.edits) == 2 })
+	tg.mu.Lock()
+	text, _ = tg.edits[1]["text"].(string)
+	kb, _ = json.Marshal(tg.edits[1]["reply_markup"])
+	tg.mu.Unlock()
+	if strings.Contains(text, "Nuclei report") || !strings.Contains(text, "api.w.test") || !strings.Contains(string(kb), `"d:`+host.String()+`"`) {
+		t.Errorf("folded card: %s %s", text, kb)
+	}
+
+	// Refused, each with a neutral answer and no edit: another chat, a host this channel never got a
+	// card for, and data that is not a card action.
+	press("cb3", 4242, "d:"+host.String())
+	press("cb4", -100500, "d:"+other.String())
+	press("cb5", -100500, "d:not-an-id")
+	press("cb6", -100500, "d:"+uuid.Must(uuid.NewV7()).String())
+	waitFor("the refusals", func() bool { return len(tg.answers) == 6 })
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	if len(tg.edits) != 2 {
+		t.Errorf("a refused press edited a message: %d edits", len(tg.edits))
+	}
+	for _, a := range tg.answers[2:] {
+		if a["text"] != "These details are no longer available." {
+			t.Errorf("refusal answer: %v", a)
+		}
+	}
+	for _, m := range append(append([]map[string]any{}, tg.edits...), tg.answers...) {
+		if raw, _ := json.Marshal(m); strings.Contains(string(raw), "top-secret") || strings.Contains(string(raw), "Other host finding") {
+			t.Errorf("another host's finding was disclosed: %s", raw)
+		}
+	}
+	if strings.Contains(e.logs.String(), token) {
+		t.Error("the bot token appeared in the worker log")
+	}
+}
+
+func TestTelegramCardCarriesTheScreenshot(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	old := telegramPollEvery
+	telegramPollEvery = 200 * time.Millisecond
+	defer func() { telegramPollEvery = old }()
+	const token = "111111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	tg := &fakeTelegram{blocked: map[string]bool{}, failOnce: map[string]bool{}, first: token}
+	srv := httptest.NewServer(tg)
+	defer srv.Close()
+	e.cfg.Notify.TelegramAPIBase = srv.URL
+	chID := uuid.Must(uuid.NewV7())
+	sealed, _ := e.box.Seal([]byte(token), "channel:"+chID.String())
+	if _, err := e.q.CreateChannel(ctx, db.CreateChannelParams{ID: chID, Kind: "telegram", Name: "pics", Enabled: true, Config: []byte(`{"chat_id":"-100500"}`),
+		Secret: sealed, EventTypes: []string{}, MinSeverity: "info", VulnMinSeverity: "medium"}); err != nil {
+		t.Fatal(err)
+	}
+	project := e.project("pics")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE projects SET max_intrusiveness = 3 WHERE id = $1`, project)
+	withPic, noPic := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for id, name := range map[uuid.UUID]string{withPic: "shop.w.test", noPic: "plain.w.test"} {
+		exec(`INSERT INTO assets (id, project_id, type, value, root_domain, verification, scope_status) VALUES ($1,$2,'subdomain',$3,'w.test','verified','in_scope')`, id, project, name)
+		exec(`INSERT INTO host_profiles (asset_id, project_id, ips, http_checked_at, http_up, http_status, vuln_status) VALUES ($1,$2,'{192.0.2.7}',now(),true,200,'checked')`, id, project)
+	}
+	picture := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("jpeg-bytes-of-shop")...)
+	exec(`INSERT INTO host_screenshots (asset_id, project_id, url, image, bytes, taken_at) VALUES ($1,$2,'https://shop.w.test',$3,$4,now())`, withPic, project, picture, len(picture))
+	for i := 0; i < 14; i++ { // enough findings that the report cannot fit under a picture
+		exec(`INSERT INTO vulnerabilities (id, project_id, asset_id, template_id, matched_at, name, severity, endpoint) VALUES ($1,$2,$3,$4,$5,$6,'medium','https://shop.w.test')`,
+			uuid.Must(uuid.NewV7()), project, withPic, fmt.Sprintf("template-%02d", i), fmt.Sprintf("https://shop.w.test/path/%02d/some/long/location", i), fmt.Sprintf("Finding number %02d with a long name", i))
+	}
+	queue := func(asset uuid.UUID, body string) {
+		if n, err := e.q.InsertAssetDelivery(ctx, db.InsertAssetDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: chID, ProjectID: &project, Body: body, AssetID: asset, SendAt: time.Now()}); err != nil || n != 1 {
+			t.Fatalf("queue card: %v %d", err, n)
+		}
+	}
+	queue(withPic, "🆕 <b>New subdomain</b>\n<code>shop.w.test</code>")
+	queue(noPic, "🆕 <b>New subdomain</b>\n<code>plain.w.test</code>")
+	_, stop := e.start()
+	defer stop()
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			tg.mu.Lock()
+			ok := cond()
+			tg.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for: %s\nlogs: %s", what, e.logs.String())
+	}
+	// The host with a picture arrives as a photo with the card as its caption; the other as text.
+	waitFor("both cards", func() bool { return len(tg.photos) == 1 && len(tg.cards) == 1 })
+	tg.mu.Lock()
+	photo, text := tg.photos[0], tg.cards[0]
+	tg.mu.Unlock()
+	if photo["photo"] != string(picture) || photo["chat_id"] != "-100500" || photo["parse_mode"] != "HTML" || !strings.Contains(photo["caption"].(string), "shop.w.test") ||
+		!strings.Contains(photo["reply_markup"].(string), `"callback_data":"d:`+withPic.String()+`"`) {
+		t.Errorf("photo card: %v", photo)
+	}
+	if !strings.Contains(text["text"].(string), "plain.w.test") {
+		t.Errorf("text card: %v", text)
+	}
+	press := func(id string, asset uuid.UUID, action string, withPhoto bool) {
+		msg := map[string]any{"message_id": int64(91), "chat": map[string]any{"id": int64(-100500), "type": "supergroup", "title": "SecOps"}}
+		if withPhoto {
+			msg["photo"] = []any{map[string]any{"file_id": "x", "width": 1280, "height": 800}}
+		}
+		tg.push(map[string]any{"callback_query": map[string]any{"id": id, "data": action + ":" + asset.String(), "message": msg}})
+	}
+	// A photo card whose report is too long for a caption: the report comes as a reply to the card.
+	press("p1", withPic, "d", true)
+	waitFor("the report as a reply", func() bool { return len(tg.answers) == 1 })
+	tg.mu.Lock()
+	var reply string
+	for _, s := range tg.sent {
+		if strings.Contains(s.text, "Nuclei report") {
+			reply = s.text
+		}
+	}
+	nCaptions, nEdits := len(tg.captions), len(tg.edits)
+	tg.mu.Unlock()
+	if !strings.Contains(reply, "Finding number 00") || nCaptions != 0 || nEdits != 0 {
+		t.Errorf("long report on a photo card: reply=%q captions=%d edits=%d", reply, nCaptions, nEdits)
+	}
+	// A photo card whose text fits: the caption is rewritten in place (here: folding back).
+	press("p2", withPic, "s", true)
+	waitFor("the caption edit", func() bool { return len(tg.captions) == 1 && len(tg.answers) == 2 })
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	cap0 := tg.captions[0]
+	kb, _ := json.Marshal(cap0["reply_markup"])
+	if c, _ := cap0["caption"].(string); !strings.Contains(c, "shop.w.test") || strings.Contains(c, "Nuclei report") || cap0["message_id"] != float64(91) || !strings.Contains(string(kb), `"d:`+withPic.String()+`"`) {
+		t.Errorf("caption edit: %v", cap0)
+	}
+	if len(tg.edits) != 0 {
+		t.Errorf("a picture's text must be edited as a caption, not as message text: %d", len(tg.edits))
 	}
 }

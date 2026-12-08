@@ -81,7 +81,7 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
           <DataList
             items={[
               { term: 'Health', value: <><StatusBadge status={tool.health} label={tool.health === 'ok' ? 'Installed' : undefined} /><span className="mt-0.5 block text-muted">{tool.health_text}</span></> },
-              tool.builtin ? { term: 'Version', value: 'Built into Watchtower — nothing to install' } : { term: 'Version', value: versions.length ? versions.map((v) => `v${v}`).join(', ') + (versions.every((v) => v === tool.pinned_version) ? ' (as tested)' : ` — adapter tested with v${tool.pinned_version}`) : `not detected — adapter tested with v${tool.pinned_version}`, mono: true },
+              tool.any_version ? { term: 'Browser', value: versions.length ? `Chromium ${versions.join(', ')}, in the screenshot service` : 'The screenshot service does not answer', mono: true } : tool.builtin ? { term: 'Version', value: 'Built into Watchtower — nothing to install' } : { term: 'Version', value: versions.length ? versions.map((v) => `v${v}`).join(', ') + (versions.every((v) => v === tool.pinned_version) ? ' (as tested)' : ` — adapter tested with v${tool.pinned_version}`) : `not detected — adapter tested with v${tool.pinned_version}`, mono: true },
               { term: 'Output', value: tool.output_format },
               { term: 'Runs', value: tool.stats ? `${tool.stats.runs} total · ${tool.stats.succeeded} succeeded · ${tool.stats.failed} failed` : 'Never run', mono: true },
               ...(tool.stats ? [
@@ -106,9 +106,10 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
           )}
         </div>
         <div>
-          {tool.shares_config_with ? (
-            <p className="text-[0.8125rem] text-muted">This tool runs the same program as <span className="font-mono">{tool.shares_config_with}</span> and uses its settings (resolvers, concurrency, rate limit).</p>
-          ) : (
+          {tool.shares_config_with && (
+            <p className="mb-4 text-[0.8125rem] text-muted">This tool runs the same program as <span className="font-mono">{tool.shares_config_with}</span> and uses its settings (resolvers, concurrency, rate limit).</p>
+          )}
+          {tool.options.length === 0 ? null : (
             <form noValidate onSubmit={(e: FormEvent) => { e.preventDefault(); save.mutate() }} className="flex flex-col gap-4">
               <h3 className="text-[0.8125rem] font-semibold">Settings</h3>
               {Object.keys(errs).length === 0 && <FormError error={save.error} />}
@@ -116,7 +117,32 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
                 o.type === 'bool' ? (
                   <CheckField key={o.key} label={o.label} description={o.help} disabled={!admin} checked={Boolean(cfg[o.key])} onChange={(e) => setCfg({ ...cfg, [o.key]: e.target.checked })} />
                 ) : o.type === 'list' ? (
-                  <TextAreaField key={o.key} label={o.label} hint={o.help} mono rows={3} disabled={!admin} value={String(cfg[o.key])} onChange={(e) => setCfg({ ...cfg, [o.key]: e.target.value })} error={errs[o.key]} />
+                  <div key={o.key} className="flex flex-col gap-2">
+                    <TextAreaField label={o.label} hint={o.item === 'label' ? `${o.help} ${String(cfg[o.key]).split(/[\n,]+/).filter((x) => x.trim()).length} of at most ${o.max} words.` : o.help} mono rows={o.item === 'label' ? 8 : 3} disabled={!admin} value={String(cfg[o.key])} onChange={(e) => setCfg({ ...cfg, [o.key]: e.target.value })} error={errs[o.key]} />
+                    {o.item === 'label' && admin && (
+                      <label className="text-[0.8125rem] text-muted">
+                        <span className="mr-2">Or load a text file (one word per line):</span>
+                        <input
+                          type="file"
+                          accept=".txt,text/plain"
+                          className="text-[0.8125rem]"
+                          aria-label={`Load ${o.label.toLowerCase()} from a text file`}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0]
+                            e.target.value = ''
+                            if (!file) return
+                            if (file.size > 2_000_000) { toast('error', 'That file is larger than 2 MB. Use a shorter word list.'); return }
+                            void file.text().then((text) => {
+                              // Comments and blank lines are common in word lists; duplicates are dropped.
+                              const words = [...new Set(text.split(/\r?\n/).map((w) => w.trim().toLowerCase()).filter((w) => w && !w.startsWith('#')))]
+                              setCfg((c) => ({ ...c, [o.key]: words.join('\n') }))
+                              toast('success', `${words.length} words loaded from ${file.name}. Press Save settings to keep them.`)
+                            })
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
                 ) : (
                   <TextField key={o.key} label={o.label} hint={`${o.help} Between ${o.min ?? 0} and ${o.max}.`} type="number" min={o.min ?? 0} max={o.max} disabled={!admin} value={String(cfg[o.key])} onChange={(e) => setCfg({ ...cfg, [o.key]: e.target.value })} error={errs[o.key]} />
                 ),
@@ -306,8 +332,8 @@ export function CredentialsPage() {
 
 /* ---------- notifications ---------- */
 
-type ChannelForm = { kind: Channel['kind']; name: string; secret: string; chat_id: string; subscribers: boolean; approve: boolean; project_id: string; min_severity: string; vuln_min_severity: string; event_types: string[]; enabled: boolean }
-const blank: ChannelForm = { kind: 'mattermost', name: '', secret: '', chat_id: '', subscribers: false, approve: true, project_id: '', min_severity: 'low', vuln_min_severity: 'medium', event_types: [], enabled: true }
+type ChannelForm = { kind: Channel['kind']; name: string; secret: string; chat_id: string; subscribers: boolean; approve: boolean; cards: boolean; project_id: string; min_severity: string; vuln_min_severity: string; event_types: string[]; enabled: boolean }
+const blank: ChannelForm = { kind: 'mattermost', name: '', secret: '', chat_id: '', subscribers: false, approve: true, cards: true, project_id: '', min_severity: 'low', vuln_min_severity: 'medium', event_types: [], enabled: true }
 
 function TestResult({ deliveryId, onDone }: { deliveryId: string; onDone: () => void }) {
   const q = useQuery({
@@ -473,12 +499,12 @@ export function NotificationsPage() {
   }
   const open = (c: Channel | 'new') => {
     save.reset()
-    setForm(c === 'new' ? blank : { kind: c.kind, name: c.name, secret: '', chat_id: c.config.chat_id ?? '', subscribers: !!c.config.subscribers, approve: !c.config.auto_approve, project_id: c.project_id ?? '', min_severity: c.min_severity, vuln_min_severity: c.vuln_min_severity, event_types: c.event_types, enabled: c.enabled })
+    setForm(c === 'new' ? blank : { kind: c.kind, name: c.name, secret: '', chat_id: c.config.chat_id ?? '', subscribers: !!c.config.subscribers, approve: !c.config.auto_approve, cards: c.config.asset_cards !== false, project_id: c.project_id ?? '', min_severity: c.min_severity, vuln_min_severity: c.vuln_min_severity, event_types: c.event_types, enabled: c.enabled })
     setEditing(c)
   }
   const save = useMutation({
     mutationFn: () => {
-      const payload = { kind: form.kind, name: form.name.trim(), secret: form.secret, config: form.kind === 'telegram' ? { chat_id: form.chat_id.trim(), subscribers: form.subscribers, auto_approve: form.subscribers && !form.approve } : {}, project_id: form.project_id || null, min_severity: form.min_severity, vuln_min_severity: form.vuln_min_severity, event_types: form.event_types, enabled: form.enabled }
+      const payload = { kind: form.kind, name: form.name.trim(), secret: form.secret, config: form.kind === 'telegram' ? { chat_id: form.chat_id.trim(), subscribers: form.subscribers, auto_approve: form.subscribers && !form.approve, asset_cards: form.cards } : {}, project_id: form.project_id || null, min_severity: form.min_severity, vuln_min_severity: form.vuln_min_severity, event_types: form.event_types, enabled: form.enabled }
       return editing === 'new' ? api('POST', '/notification-channels', payload) : api('PUT', `/notification-channels/${(editing as Channel).id}`, payload)
     },
     onSuccess: () => {
@@ -610,7 +636,7 @@ export function NotificationsPage() {
                     <tr key={d.id}>
                       <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{utc(d.created_at)}</td>
                       <td className={td}>{d.channel_name} <Tag>{d.channel_kind}</Tag></td>
-                      <td className={td}>{d.kind === 'test' ? 'Test message' : `${d.event_count} change${d.event_count === 1 ? '' : 's'} in ${d.project_name}`}</td>
+                      <td className={td}>{d.kind === 'test' ? 'Test message' : d.kind === 'asset' ? `New subdomain in ${d.project_name}` : `${d.event_count} change${d.event_count === 1 ? '' : 's'} in ${d.project_name}`}</td>
                       <td className={td}>
                         <StatusBadge status={d.state} label={d.state === 'FAILED' ? 'Failed — will retry' : undefined} />
                         {d.recipients_delivered + d.recipients_failed > 0 && <span className="num mt-1 block text-[0.75rem] text-muted">{d.recipients_delivered} of {d.recipients_delivered + d.recipients_failed} recipients</span>}
@@ -653,6 +679,9 @@ export function NotificationsPage() {
             hint={editing === 'new' ? (form.kind === 'telegram' ? 'The token @BotFather gave you. Stored encrypted; never shown again.' : 'Must start with https://. Stored encrypted; never shown again.') : 'Leave empty to keep the stored value.'}
           />
           {form.kind === 'telegram' && <TextField label="Chat ID" mono value={form.chat_id} onChange={(e) => setForm({ ...form, chat_id: e.target.value })} error={errs.chat_id} hint={form.subscribers ? 'Optional: a chat or group that always receives, besides the people who start the bot. Numeric (may start with -) or @channelname.' : 'Numeric ID of the chat or group (may start with -), or @channelname. The bot must be a member.'} />}
+          {form.kind === 'telegram' && (
+            <CheckField checked={form.cards} onChange={(e) => setForm({ ...form, cards: e.target.checked })} label="Send every new subdomain as its own message" description="Each new subdomain arrives separately with its IP addresses, CDN, technologies and number of vulnerabilities, and a 🔍 Details button that shows the Nuclei findings in the same message. Other changes still come as one summary per scan. The button needs a bot that only Watchtower uses." />
+          )}
           {form.kind === 'telegram' && (
             <fieldset>
               <legend className="mb-2 text-[0.8125rem] font-medium">People who start the bot</legend>

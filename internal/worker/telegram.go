@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/watchtower-easm/watchtower/internal/notify"
@@ -20,11 +22,13 @@ import (
 // records who sent /start; an operator sees and manages the list in the web interface.
 
 // telegramPollEvery is the pause between two reads of one bot's updates (a variable so tests can shorten it).
-var telegramPollEvery = 5 * time.Second
+var telegramPollEvery = 2 * time.Second
 
 const (
 	// telegramMaxPending bounds the approval queue: anyone on Telegram can write to a bot.
 	telegramMaxPending = 500
+	// telegramMaxPresses bounds the button presses answered in one pass over the updates.
+	telegramMaxPresses = 30
 	// telegramMaxReplies bounds the answers sent in one pass over the updates.
 	telegramMaxReplies = 25
 	// telegramSendBudget is how long one delivery attempt may spend on its recipients; the rest are
@@ -38,7 +42,11 @@ type telegramOptions struct {
 	ChatID      string `json:"chat_id"`
 	Subscribers bool   `json:"subscribers"`
 	AutoApprove bool   `json:"auto_approve"`
+	// AssetCards: each new host as its own message with a Details button. On unless switched off.
+	AssetCards *bool `json:"asset_cards"`
 }
+
+func (o telegramOptions) cards() bool { return o.AssetCards == nil || *o.AssetCards }
 
 func telegramConfig(raw []byte) telegramOptions {
 	var o telegramOptions
@@ -122,7 +130,27 @@ func (w *Worker) pollTelegramOne(ctx context.Context) bool {
 	}
 	opts := telegramConfig(ch.Config)
 	replies := 0
+	presses := 0
 	for _, u := range updates {
+		if u.Callback != nil {
+			// A press on a card's button. It is answered at most once: a failure is logged and the
+			// update is confirmed anyway, because a press that is minutes old is of no use.
+			if presses < telegramMaxPresses {
+				presses++
+				w.handleCardPress(ctx, log, ch, opts, string(token), u)
+			}
+			if u.ID >= offset {
+				offset = u.ID + 1
+			}
+			continue
+		}
+		if !opts.Subscribers {
+			// This bot's updates are read only for its cards' buttons: messages are not acted on.
+			if u.ID >= offset {
+				offset = u.ID + 1
+			}
+			continue
+		}
 		// A database error stops the pass before this update is confirmed, so it is read again.
 		reply, err := w.handleTelegramUpdate(bg, ch, opts, u)
 		if err != nil {
@@ -144,6 +172,78 @@ func (w *Worker) pollTelegramOne(ctx context.Context) bool {
 	}
 	finish("", telegramPollEvery)
 	return true
+}
+
+// handleCardPress answers a press on the button under an asset card by rewriting that message in
+// place: the short form, or the short form followed by the host's current Nuclei findings.
+//
+// The press comes from Telegram and is treated as untrusted: the chat must be a recipient of this
+// channel, the button's data must be exactly an action and an asset ID, and the asset must be one this
+// channel was sent a card for. Anything else is answered with a neutral notice and discloses nothing.
+func (w *Worker) handleCardPress(ctx context.Context, log *slog.Logger, ch db.NotificationChannel, opts telegramOptions, token string, u notify.TelegramUpdate) {
+	cb := u.Callback
+	answer := func(notice string) {
+		if err := notify.TelegramAnswerCallback(ctx, w.notifyCf, token, cb.ID, notice); err != nil {
+			log.Info("telegram button press not answered", "error", err.Error())
+		}
+	}
+	const gone = "These details are no longer available."
+	if cb.ID == "" {
+		return
+	}
+	if !opts.cards() || cb.MessageID == 0 || u.Chat.ID == 0 {
+		answer(gone)
+		return
+	}
+	chatID := strconv.FormatInt(u.Chat.ID, 10)
+	allowed := opts.ChatID == chatID ||
+		(strings.HasPrefix(opts.ChatID, "@") && u.Chat.Username != "" && strings.EqualFold(opts.ChatID[1:], u.Chat.Username))
+	if !allowed && opts.Subscribers {
+		if sub, err := w.q.GetTelegramSubscriber(ctx, db.GetTelegramSubscriberParams{ChannelID: ch.ID, ChatID: u.Chat.ID}); err == nil && sub.Status == "active" {
+			allowed = true
+		}
+	}
+	action, rawID, ok := notify.ParseCardCallback(cb.Data)
+	if !allowed || !ok {
+		if !allowed {
+			log.Warn("telegram button pressed in a chat that is not a recipient", "telegram_chat_id", u.Chat.ID)
+		}
+		answer(gone)
+		return
+	}
+	assetID, err := uuid.Parse(rawID)
+	if err != nil {
+		answer(gone)
+		return
+	}
+	if sent, err := w.q.AssetCardSent(ctx, db.AssetCardSentParams{ChannelID: ch.ID, AssetID: assetID}); err != nil || !sent {
+		answer(gone)
+		return
+	}
+	card, ok, err := notify.LoadAssetCard(ctx, w.q, assetID)
+	if err != nil || !ok {
+		answer("This host is no longer in the inventory.")
+		return
+	}
+	expanded := action == notify.CardActionDetails
+	text := card.Text(expanded, time.Now())
+	switch {
+	case !cb.HasPhoto:
+		err = notify.TelegramEditMessage(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(expanded))
+	case len([]rune(text)) <= notify.TelegramMaxCaption:
+		// A card with a screenshot: the text under the picture is rewritten in place.
+		err = notify.TelegramEditCaption(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(expanded))
+	default:
+		// The report does not fit under a picture (1024 characters): it is sent as a reply to the card,
+		// and the card keeps its Details button.
+		err = notify.TelegramReply(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text)
+	}
+	if err != nil {
+		log.Info("telegram card not updated", "error", err.Error())
+		answer("The details could not be shown. Try again in a moment.")
+		return
+	}
+	answer("")
 }
 
 // handleTelegramUpdate applies one update to the subscriber list and returns the answer to send, if any.
@@ -296,6 +396,13 @@ func (w *Worker) sendTelegram(ctx context.Context, log *slog.Logger, d db.Notifi
 			log.Error("could not record a delivery recipient", "error", err.Error())
 		}
 	}
+	// The host's screenshot, sent with an asset card when its text fits a picture's caption.
+	var photo []byte
+	if d.Kind == "asset" && d.AssetID != nil && len([]rune(d.Body)) <= notify.TelegramMaxCaption {
+		if shot, err := w.q.GetScreenshot(ctx, *d.AssetID); err == nil {
+			photo = shot.Image
+		}
+	}
 	started := time.Now()
 	delivered, failed, waiting := 0, 0, 0
 	var firstProblem string
@@ -309,7 +416,28 @@ func (w *Worker) sendTelegram(ctx context.Context, log *slog.Logger, d db.Notifi
 			waiting = len(recipients) - i - countDone(recipients[i:], done)
 			break
 		}
-		res, err := notify.Send(ctx, w.notifyCf, "telegram", token, map[string]any{"chat_id": r.chat}, d.Body)
+		msg := map[string]any{"chat_id": r.chat}
+		var res notify.Result
+		var err error
+		if d.Kind == "asset" && d.AssetID != nil {
+			// An asset card: HTML, with the Details button, and the host's screenshot when there is one
+			// and the text fits under a picture.
+			kb := notify.AssetCard{AssetID: d.AssetID.String()}.Keyboard(false)
+			msg["parse_mode"] = "HTML"
+			msg["reply_markup"] = kb
+			if len(photo) > 0 {
+				res, err = notify.SendTelegramPhoto(ctx, w.notifyCf, token, r.chat, photo, d.Body, kb)
+				if err != nil && res.StatusCode == 400 {
+					// Telegram refused the picture (too large, unreadable): the text alone still goes out.
+					log.Info("telegram refused the screenshot; sending the text only", "error", err.Error())
+					res, err = notify.Send(ctx, w.notifyCf, "telegram", token, msg, d.Body)
+				}
+			} else {
+				res, err = notify.Send(ctx, w.notifyCf, "telegram", token, msg, d.Body)
+			}
+		} else {
+			res, err = notify.Send(ctx, w.notifyCf, "telegram", token, msg, d.Body)
+		}
 		if res.StatusCode != 0 {
 			lastCode = res.StatusCode
 		}

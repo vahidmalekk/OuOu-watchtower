@@ -628,6 +628,13 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request, _ *Princ
 		s.internalError(w, r, "load host profile", err)
 		return
 	}
+	// Whether a picture of the host's web page exists (the image itself has its own address).
+	if si, err := s.q.GetScreenshotInfo(ctx, id); err == nil {
+		out["screenshot"] = map[string]any{"available": si.HasImage, "url": si.Url, "taken_at": si.TakenAt, "tried_at": si.TriedAt, "error": si.Error}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		s.internalError(w, r, "load screenshot info", err)
+		return
+	}
 	vulns, err := s.q.ListVulnerabilities(ctx, db.ListVulnerabilitiesParams{AssetID: &id, RowLimit: 200})
 	if err != nil {
 		s.internalError(w, r, "load vulnerabilities", err)

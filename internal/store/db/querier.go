@@ -12,6 +12,8 @@ import (
 )
 
 type Querier interface {
+	// Whether this channel was ever sent a card for the asset: only then may its chat ask for details.
+	AssetCardSent(ctx context.Context, arg AssetCardSentParams) (bool, error)
 	AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error)
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
@@ -29,6 +31,7 @@ type Querier interface {
 	CountPolicyTemplates(ctx context.Context, arg CountPolicyTemplatesParams) (int32, error)
 	CountProjects(ctx context.Context) (CountProjectsRow, error)
 	CountRecentEvents(ctx context.Context) (int32, error)
+	CountScreenshots(ctx context.Context, arg CountScreenshotsParams) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
 	CreateChannel(ctx context.Context, arg CreateChannelParams) (NotificationChannel, error)
@@ -58,12 +61,16 @@ type Querier interface {
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (Session, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (GetAssetRow, error)
 	GetAssetByKey(ctx context.Context, arg GetAssetByKeyParams) (Asset, error)
+	// What a Telegram card shows about one host.
+	GetAssetCard(ctx context.Context, id uuid.UUID) (GetAssetCardRow, error)
 	GetChannel(ctx context.Context, id uuid.UUID) (NotificationChannel, error)
 	GetDelivery(ctx context.Context, id uuid.UUID) (NotificationDelivery, error)
 	GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostProfile, error)
 	GetNucleiState(ctx context.Context) (NucleiState, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	GetScan(ctx context.Context, id uuid.UUID) (GetScanRow, error)
+	GetScreenshot(ctx context.Context, assetID uuid.UUID) (GetScreenshotRow, error)
+	GetScreenshotInfo(ctx context.Context, assetID uuid.UUID) (GetScreenshotInfoRow, error)
 	GetTelegramSubscriber(ctx context.Context, arg GetTelegramSubscriberParams) (TelegramSubscriber, error)
 	GetTool(ctx context.Context, id string) (Tool, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
@@ -73,6 +80,8 @@ type Querier interface {
 	HeartbeatWorker(ctx context.Context, arg HeartbeatWorkerParams) error
 	IncrementAssetMiss(ctx context.Context, id uuid.UUID) (int32, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
+	// One Telegram card for one newly found asset. send_at spaces the cards of a scan out, after its digest.
+	InsertAssetDelivery(ctx context.Context, arg InsertAssetDeliveryParams) (int64, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	InsertEvent(ctx context.Context, arg InsertEventParams) (int64, error)
 	InsertExclusion(ctx context.Context, arg InsertExclusionParams) error
@@ -91,6 +100,8 @@ type Querier interface {
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
 	ListAssetObservations(ctx context.Context, assetID uuid.UUID) ([]ListAssetObservationsRow, error)
+	// Open findings of one host that nobody has decided on, most severe first.
+	ListAssetOpenVulnerabilities(ctx context.Context, assetID uuid.UUID) ([]ListAssetOpenVulnerabilitiesRow, error)
 	ListAssetRelations(ctx context.Context, assetID uuid.UUID) ([]ListAssetRelationsRow, error)
 	ListAssetSources(ctx context.Context, assetID uuid.UUID) ([]AssetSource, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
@@ -117,6 +128,9 @@ type Querier interface {
 	// What a scan reported, for the notification digest.
 	ListScanVulnerabilities(ctx context.Context, scanID uuid.UUID) ([]ListScanVulnerabilitiesRow, error)
 	ListScans(ctx context.Context, arg ListScansParams) ([]ListScansRow, error)
+	ListScreenshotAges(ctx context.Context, projectID uuid.UUID) ([]ListScreenshotAgesRow, error)
+	// The gallery: hosts that have a picture, newest first.
+	ListScreenshots(ctx context.Context, arg ListScreenshotsParams) ([]ListScreenshotsRow, error)
 	ListServiceFacets(ctx context.Context, projectID *uuid.UUID) ([]ListServiceFacetsRow, error)
 	ListTargets(ctx context.Context, projectID uuid.UUID) ([]Target, error)
 	ListTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
@@ -168,6 +182,8 @@ type Querier interface {
 	SetProjectNextScan(ctx context.Context, arg SetProjectNextScanParams) error
 	SetProjectVulnPolicy(ctx context.Context, arg SetProjectVulnPolicyParams) error
 	SetScanStep(ctx context.Context, arg SetScanStepParams) error
+	// A failed attempt: the earlier picture, if any, stays.
+	SetScreenshotError(ctx context.Context, arg SetScreenshotErrorParams) error
 	SetTelegramSubscriberStatus(ctx context.Context, arg SetTelegramSubscriberStatusParams) (TelegramSubscriber, error)
 	SetUserLock(ctx context.Context, arg SetUserLockParams) error
 	SetVulnerabilityTriage(ctx context.Context, arg SetVulnerabilityTriageParams) (int64, error)
@@ -195,6 +211,7 @@ type Querier interface {
 	UpsertDeliveryRecipient(ctx context.Context, arg UpsertDeliveryRecipientParams) error
 	UpsertHostAddresses(ctx context.Context, arg UpsertHostAddressesParams) error
 	UpsertRelationship(ctx context.Context, arg UpsertRelationshipParams) error
+	UpsertScreenshot(ctx context.Context, arg UpsertScreenshotParams) error
 	UpsertToolStatus(ctx context.Context, arg UpsertToolStatusParams) error
 	UpsertVulnerability(ctx context.Context, arg UpsertVulnerabilityParams) (UpsertVulnerabilityRow, error)
 	UpsertWorker(ctx context.Context, arg UpsertWorkerParams) error
