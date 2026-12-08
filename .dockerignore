@@ -1,0 +1,12 @@
+.git
+.github
+docs
+**/node_modules
+web/dist
+web/e2e/screenshots
+web/e2e/.results
+web/test-results
+*.md
+.env
+.env.*
+secrets

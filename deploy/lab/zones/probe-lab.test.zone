@@ -1,0 +1,10 @@
+$ORIGIN probe-lab.test.
+$TTL 30
+; Hosts that point at real listeners inside the closed lab network, used to test HTTP probing,
+; port scanning and technology detection. Nothing here is reachable from, or reaches, the internet.
+@    IN SOA ns1.probe-lab.test. hostmaster.probe-lab.test. ( 2026120701 30 30 600 30 )
+@    IN NS  ns1
+ns1  IN A   10.213.77.53
+web  IN A   10.213.77.90   ; nginx on ports 80 and 8080
+db   IN A   10.213.77.91   ; a plain TCP listener on port 5432 (no real database)
+dead IN A   10.213.77.99   ; nothing listens here

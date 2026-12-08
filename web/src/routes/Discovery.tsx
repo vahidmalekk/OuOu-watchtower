@@ -1,0 +1,873 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useParams } from '@tanstack/react-router'
+import { Boxes, Cloud, Download, History, Radar, Search, Server, ShieldCheck } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ScanProgress } from '../components/ScanProgress'
+import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextField, cx, td, th, useToast } from '../components/ui'
+import { api, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
+import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
+import { useUser } from '../lib/session'
+import { AssessmentSection, FindingDetails, findingState, severityOrder, TriageDialog } from './Vulns'
+
+const linkCls = 'font-medium text-link underline underline-offset-2'
+
+/** Filters live in the URL so a filtered view can be bookmarked and shared. */
+function useUrlFilters<T extends Record<string, string>>(defaults: T): [T, (patch: Partial<T>) => void] {
+  const read = (): T => {
+    const sp = new URLSearchParams(window.location.search)
+    const out = { ...defaults }
+    for (const k of Object.keys(defaults)) if (sp.has(k)) (out as Record<string, string>)[k] = sp.get(k) ?? ''
+    return out
+  }
+  const [state, setState] = useState<T>(read)
+  const update = (patch: Partial<T>) => {
+    const next = { ...state, ...patch }
+    setState(next)
+    const sp = new URLSearchParams()
+    for (const [k, v] of Object.entries(next)) if (v) sp.set(k, v)
+    const qs = sp.toString()
+    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname)
+  }
+  return [state, update]
+}
+
+function query(filters: Record<string, string>, extra: Record<string, string> = {}) {
+  const sp = new URLSearchParams()
+  // scope=all is the page's way of saying "no scope filter"; the API simply gets no scope parameter.
+  for (const [k, v] of Object.entries({ ...filters, ...extra })) if (v && !(k === 'scope' && v === 'all')) sp.set(k, v)
+  return sp.toString()
+}
+
+function useProjects() {
+  return useQuery({ queryKey: ['projects'], queryFn: () => api<Page<Project>>('GET', '/projects'), staleTime: 30_000 })
+}
+
+function ProjectSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const projects = useProjects()
+  return (
+    <SelectField label="Project" value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">All projects</option>
+      {projects.data?.items.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </SelectField>
+  )
+}
+
+function LoadMore({ shown, total, noun, hasNext, busy, onMore }: { shown: number; total?: number; noun: string; hasNext: boolean; busy: boolean; onMore: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[0.8125rem] text-muted">
+      <p role="status">
+        Showing {shown}
+        {total !== undefined ? ` of ${total}` : ''} {noun}
+        {!hasNext && total === undefined ? ' — end of list' : ''}
+      </p>
+      {hasNext && (
+        <Button size="sm" onClick={onMore} busy={busy}>
+          Load more
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/* ---------- scans ---------- */
+
+export function ScansPage() {
+  const [f, setF] = useUrlFilters({ project_id: '' })
+  const q = useInfiniteQuery({
+    queryKey: ['scans', 'list', f],
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => api<Page<Scan>>('GET', `/scans?${query(f, { limit: '50', before: pageParam })}`),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: 4000,
+  })
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const now = Date.now()
+  return (
+    <>
+      <PageHeader title="Scans" description="Every discovery run: queued, running and finished." />
+      <Card flush>
+        <div className="max-w-xs p-4">
+          <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
+        </div>
+        {q.isPending ? (
+          <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+        ) : q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon={Radar} title="No scans yet">Start one from a project page, or give a project a schedule.</EmptyState>
+        ) : (
+          <>
+            <TableRegion label="Scans">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr>
+                    <th scope="col" className={th}>Started (UTC)</th>
+                    <th scope="col" className={th}>Project</th>
+                    <th scope="col" className={th}>State</th>
+                    <th scope="col" className={th}>Progress</th>
+                    <th scope="col" className={th}>Took</th>
+                    <th scope="col" className={th}>Trigger</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((s) => (
+                    <tr key={s.id} className="hover:bg-raised">
+                      <td className={td + ' num font-mono'}>
+                        <Link to="/scans/$id" params={{ id: s.id }} className={linkCls}>{utc(s.started_at ?? s.created_at)}</Link>
+                      </td>
+                      <td className={td}>
+                        <Link to="/projects/$id" params={{ id: s.project_id }} className={linkCls}>{s.project_name}</Link>
+                      </td>
+                      <td className={td}><StatusBadge status={s.state} /></td>
+                      <td className={td + ' min-w-40'}>
+                        <progress className="wt-progress" max={100} value={s.progress} aria-label={`Progress of scan started ${utc(s.started_at ?? s.created_at)}`} aria-valuetext={`${s.progress}%, ${s.tools_done} of ${s.tools_total} tool runs`} />
+                        <span className="num mt-1 block font-mono text-[0.75rem] text-muted">{s.tools_done}/{s.tools_total} tool runs</span>
+                      </td>
+                      <td className={td + ' num font-mono text-muted'}>{elapsed(s.started_at, s.finished_at, now)}</td>
+                      <td className={td + ' text-muted'}>{s.trigger}{s.is_baseline ? ' · first scan' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableRegion>
+            <LoadMore shown={rows.length} noun="scans" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+          </>
+        )}
+      </Card>
+    </>
+  )
+}
+
+export function ScanDetailPage() {
+  const { id } = useParams({ strict: false }) as { id: string }
+  const user = useUser()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [log, setLog] = useState<ToolExecution | null>(null)
+  const q = useQuery({
+    queryKey: ['scan', id],
+    queryFn: () => api<{ scan: Scan; tool_executions: ToolExecution[]; server_time: string }>('GET', `/scans/${id}`),
+    refetchInterval: (query) => (['QUEUED', 'RUNNING'].includes(query.state.data?.scan.state ?? '') ? 1500 : false),
+  })
+  const events = useQuery({ queryKey: ['events', 'scan', id, q.data?.scan.state], queryFn: () => api<Page<WatchEvent>>('GET', `/events?scan_id=${id}&limit=100`), enabled: Boolean(q.data) })
+  const cancel = useMutation({
+    mutationFn: () => api('POST', `/scans/${id}/cancel`),
+    onSuccess: () => {
+      toast('success', 'Cancellation requested. Running tools are being stopped.')
+      void qc.invalidateQueries({ queryKey: ['scan', id] })
+    },
+    onError: (e) => toast('error', e.message),
+  })
+  // Announce the end of the scan to assistive technology without repeating every poll.
+  const [announce, setAnnounce] = useState('')
+  const state = q.data?.scan.state
+  useEffect(() => {
+    if (state && !['QUEUED', 'RUNNING'].includes(state)) setAnnounce(`Scan ${state.toLowerCase().replace(/_/g, ' ')}.`)
+  }, [state])
+
+  if (q.error && !q.data) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+  if (!q.data) {
+    return (
+      <>
+        <PageHeader title="Scan" />
+        <Card><Skeleton className="h-32 w-full" /></Card>
+      </>
+    )
+  }
+  const { scan, tool_executions: execs } = q.data
+  const now = new Date(q.data.server_time).getTime()
+  const active = scan.state === 'QUEUED' || scan.state === 'RUNNING'
+  const warnings = scan.stats.warnings ?? []
+  // The list shows changes to the attack surface; bookkeeping events are left out.
+  const changeEvents = (events.data?.items ?? []).filter((e) => e.type !== 'ASSET_VERIFIED' && e.type !== 'SCAN_COMPLETED')
+  return (
+    <>
+      <PageHeader
+        title={`Scan of ${scan.project_name}`}
+        description={<>Started {utc(scan.started_at ?? scan.created_at)} UTC · {scan.trigger === 'schedule' ? 'scheduled' : 'started manually'}{scan.is_baseline ? ' · first (baseline) scan' : ''}{scan.attempt > 1 ? ` · attempt ${scan.attempt}` : ''}</>}
+        actions={active && ['admin', 'operator'].includes(user.role) && <Button variant="danger" busy={cancel.isPending} disabled={scan.cancel_requested} onClick={() => cancel.mutate()}>{scan.cancel_requested ? 'Cancelling…' : 'Cancel scan'}</Button>}
+      />
+      <p role="status" className="sr-only">{announce}</p>
+      <div className="flex flex-col gap-6">
+        <Card>
+          <ScanProgress scan={scan} now={now} linkTo={false} />
+          {scan.error && <div className="mt-4"><Alert tone={scan.state === 'CANCELLED' ? 'info' : 'error'} title={scan.error} /></div>}
+          {warnings.length > 0 && (
+            <div className="mt-4">
+              <Alert tone="warning" title={`${warnings.length} warning${warnings.length === 1 ? '' : 's'}`}>
+                <ul className="list-disc pl-4">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+              </Alert>
+            </div>
+          )}
+          {scan.is_baseline && !active && <p className="mt-4 text-[0.8125rem] text-muted">This was the project&rsquo;s first scan: what it found is the baseline. Notifications are sent for changes found by later scans.</p>}
+          <p className="mt-4 text-[0.8125rem]">
+            <Link to="/projects/$id" params={{ id: scan.project_id }} className={linkCls}>Go to project</Link>
+            <span className="mx-2 text-muted">·</span>
+            <a href={`/assets?project_id=${scan.project_id}`} className={linkCls}>View its assets</a>
+          </p>
+        </Card>
+
+        <Card title="Tool runs" description="Each tool Watchtower ran in this scan, in order" flush>
+          {execs.length === 0 ? (
+            <EmptyState icon={Radar} title={active ? 'Planning tool runs…' : 'No tool was run'} />
+          ) : (
+            <TableRegion label="Tool runs">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr>
+                    <th scope="col" className={th}>#</th>
+                    <th scope="col" className={th}>Tool</th>
+                    <th scope="col" className={th}>Input</th>
+                    <th scope="col" className={th}>State</th>
+                    <th scope="col" className={th}>Took</th>
+                    <th scope="col" className={th}>Accepted</th>
+                    <th scope="col" className={th}>Rejected</th>
+                    <th scope="col" className={th}><span className="sr-only">Details</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {execs.map((e) => (
+                    <tr key={e.id}>
+                      <td className={td + ' num font-mono text-muted'}>{e.seq}</td>
+                      <td className={td}>
+                        <span className="font-mono font-medium">{e.tool_id}</span>
+                        <span className="block text-[0.75rem] text-muted">{e.module_id}{e.tool_version && e.tool_version !== 'built-in' ? ` · v${e.tool_version}` : ''}</span>
+                      </td>
+                      <td className={td + ' font-mono text-muted'}>{e.input}</td>
+                      <td className={td}>
+                        <StatusBadge status={e.state} />
+                        {(e.detail || e.error) && <span className="mt-1 block max-w-xs text-[0.75rem] text-muted">{e.detail || e.error}</span>}
+                      </td>
+                      <td className={td + ' num font-mono text-muted'}>{elapsed(e.started_at, e.finished_at, now)}</td>
+                      <td className={td + ' num font-mono'}>{e.findings}</td>
+                      <td className={td + ' num font-mono text-muted'}>{e.rejected}</td>
+                      <td className={td + ' text-right'}>
+                        {(e.stderr_tail || e.error) && (
+                          <Button size="sm" variant="ghost" onClick={() => setLog(e)} aria-label={`Output of ${e.tool_id} for ${e.input}`}>Output</Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableRegion>
+          )}
+          <p className="border-t border-border px-4 py-3 text-[0.75rem] text-muted">“Rejected” counts output lines that were malformed, duplicates outside the requested domain, or wildcard matches. They are never silently dropped.</p>
+        </Card>
+
+        <Card title="Changes found by this scan" flush>
+          {events.isPending ? (
+            <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+          ) : changeEvents.length === 0 ? (
+            <EmptyState icon={History} title={active ? 'Nothing yet' : 'No changes'}>{active ? 'Changes appear here as the scan stores its results.' : 'This scan found nothing new and nothing different.'}</EmptyState>
+          ) : (
+            <EventTable events={changeEvents} showProject={false} />
+          )}
+        </Card>
+      </div>
+      <Dialog open={log !== null} onClose={() => setLog(null)} title={log ? `${log.tool_id} — ${log.input}` : ''} footer={<Button onClick={() => setLog(null)}>Close</Button>}>
+        {log && (
+          <div className="flex flex-col gap-3">
+            <DataList items={[{ term: 'State', value: <StatusBadge status={log.state} /> }, { term: 'Exit code', value: log.exit_code ?? '—', mono: true }, { term: 'Error', value: log.error || '—' }]} />
+            <div>
+              <h3 className="mb-1.5 text-[0.8125rem] font-medium text-muted">Last lines of the tool&rsquo;s error output (secrets removed)</h3>
+              <pre tabIndex={0} className="max-h-72 overflow-auto rounded-md border border-border bg-bg p-3 font-mono text-[0.75rem] whitespace-pre-wrap text-text">{log.stderr_tail || '(empty)'}</pre>
+            </div>
+          </div>
+        )}
+      </Dialog>
+    </>
+  )
+}
+
+/* ---------- events ---------- */
+
+function EventTable({ events, showProject }: { events: WatchEvent[]; showProject: boolean }) {
+  return (
+    <TableRegion label="Events">
+      <table className="w-full border-collapse">
+        <thead>
+          <tr>
+            <th scope="col" className={th}>Time (UTC)</th>
+            {showProject && <th scope="col" className={th}>Project</th>}
+            <th scope="col" className={th}>Event</th>
+            <th scope="col" className={th}>Severity</th>
+            <th scope="col" className={th}>What happened</th>
+          </tr>
+        </thead>
+        <tbody>
+          {events.map((e) => (
+            <tr key={e.id} className="hover:bg-raised">
+              <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{utc(e.occurred_at)}</td>
+              {showProject && <td className={td}><Link to="/projects/$id" params={{ id: e.project_id }} className={linkCls}>{e.project_name}</Link></td>}
+              <td className={td + ' whitespace-nowrap'}>
+                {eventLabels[e.type] ?? e.type}
+                {e.baseline && <span className="ml-2"><Tag>baseline</Tag></span>}
+              </td>
+              <td className={td}><SeverityBadge severity={e.severity} /></td>
+              <td className={td}>
+                {e.summary}
+                {e.scan_id && showProject && (
+                  <Link to="/scans/$id" params={{ id: e.scan_id }} className={cx(linkCls, 'ml-2 text-[0.75rem]')}>scan<span className="sr-only"> that found this</span></Link>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableRegion>
+  )
+}
+
+export function EventsPage() {
+  const [f, setF] = useUrlFilters({ project_id: '', type: '' })
+  const q = useInfiniteQuery({
+    queryKey: ['events', 'list', f],
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => api<Page<WatchEvent>>('GET', `/events?${query(f, { limit: '50', before: pageParam })}`),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: 10_000,
+  })
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  return (
+    <>
+      <PageHeader title="Events" description="Every change Watchtower detected, newest first. Events from a project's first scan are marked baseline." />
+      <Card flush>
+        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:max-w-2xl">
+          <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
+          <SelectField label="Event type" value={f.type} onChange={(e) => setF({ type: e.target.value })}>
+            <option value="">All types</option>
+            {Object.entries(eventLabels).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </SelectField>
+        </div>
+        {q.isPending ? (
+          <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+        ) : q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon={History} title="No events match">Events are created when a scan finds something new or different.</EmptyState>
+        ) : (
+          <>
+            <EventTable events={rows} showProject />
+            <LoadMore shown={rows.length} noun="events" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+          </>
+        )}
+      </Card>
+    </>
+  )
+}
+
+/* ---------- vulnerabilities ---------- */
+
+
+function VulnRow({ v, showProject, onTriage }: { v: Vulnerability; showProject: boolean; onTriage?: (v: Vulnerability) => void }) {
+  const st = findingState(v)
+  return (
+    <tr>
+      <td className={td}><SeverityBadge severity={v.severity} /></td>
+      <th scope="row" className={td + ' min-w-64 text-left font-normal'}>
+        <details>
+          <summary className="cursor-pointer font-medium">{v.name}</summary>
+          <FindingDetails v={v} />
+        </details>
+        <span className="mt-0.5 block font-mono text-[0.75rem] text-muted">{v.template_id}{v.matcher ? ` · ${v.matcher}` : ''}</span>
+      </th>
+      <td className={td}>
+        <span className="font-mono whitespace-nowrap">{v.host}</span>
+        {showProject && <span className="block text-[0.75rem] text-muted">{v.project_name}</span>}
+      </td>
+      <td className={td + ' max-w-96 min-w-56'}><span className="font-mono text-[0.75rem] break-all">{v.matched_at}</span></td>
+      <td className={td}>
+        <StatusBadge status={st.status} label={st.label} />
+        {onTriage && v.status === 'open' && <Button size="sm" className="mt-1.5" onClick={() => onTriage(v)} aria-label={`Decide about ${v.name} on ${v.host}`}>{v.triage === 'none' ? 'Decide' : 'Change'}</Button>}
+      </td>
+      <td className={td + ' num whitespace-nowrap'}>{utc(v.first_seen_at)}</td>
+      <td className={td + ' num whitespace-nowrap'}>{utc(v.last_seen_at)}</td>
+    </tr>
+  )
+}
+
+export function VulnerabilitiesPage() {
+  const [f, setF] = useUrlFilters({ project_id: '', severity: '', status: 'open', triage: '', q: '' })
+  const [triaging, setTriaging] = useState<Vulnerability | null>(null)
+  const viewer = useUser().role === 'viewer'
+  const [search, setSearch] = useState(f.q)
+  useEffect(() => {
+    const t = setTimeout(() => { if (search !== f.q) setF({ q: search }) }, 300)
+    return () => clearTimeout(t)
+  }, [search]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { status, ...rest } = f
+  const q = useQuery({
+    queryKey: ['vulnerabilities', f],
+    queryFn: () => api<VulnerabilityList>('GET', `/vulnerabilities?${query(rest, status === 'all' ? {} : { status })}`),
+    refetchInterval: 10_000,
+  })
+  const rows = q.data?.items ?? []
+  const open = q.data?.open_by_severity ?? {}
+  return (
+    <>
+      <PageHeader
+        title="Vulnerabilities"
+        description="What the vulnerability check (Nuclei) found on in-scope hostnames, most severe first. A finding is marked “no longer found” after several completed checks in a row stop reporting it. The check runs only in projects that permit vulnerability checks."
+      />
+      <Card flush>
+        <dl className="flex flex-wrap gap-x-6 gap-y-2 border-b border-border p-4 text-[0.8125rem]">
+          {severityOrder.map((s) => (
+            <div key={s} className="flex items-baseline gap-2">
+              <dt><SeverityBadge severity={s} /></dt>
+              <dd className="num font-semibold">{open[s] ?? 0} <span className="font-normal text-muted">open</span></dd>
+            </div>
+          ))}
+        </dl>
+        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5">
+          <TextField label="Search" placeholder="Name, template or host" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
+          <SelectField label="Severity" value={f.severity} onChange={(e) => setF({ severity: e.target.value })}>
+            <option value="">All severities</option>
+            {severityOrder.map((s) => <option key={s} value={s}>{s}</option>)}
+          </SelectField>
+          <SelectField label="Status" value={f.status} onChange={(e) => setF({ status: e.target.value })}>
+            <option value="open">Open</option>
+            <option value="resolved">No longer found</option>
+            <option value="all">All</option>
+          </SelectField>
+          <SelectField label="Decision" value={f.triage} onChange={(e) => setF({ triage: e.target.value })}>
+            <option value="">Any</option>
+            <option value="none">Undecided</option>
+            <option value="accepted_risk">Accepted risk</option>
+            <option value="false_positive">False positive</option>
+          </SelectField>
+        </div>
+        {q.isPending ? (
+          <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+        ) : q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon={ShieldCheck} title="No vulnerabilities match">
+            Findings appear here after a scan of a project that permits vulnerability checks. Set that under “What may this project do?” when you edit a project.
+          </EmptyState>
+        ) : (
+          <>
+            <TableRegion label="Vulnerabilities">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr>
+                    <th scope="col" className={th}>Severity</th>
+                    <th scope="col" className={th}>Finding</th>
+                    <th scope="col" className={th}>Host</th>
+                    <th scope="col" className={th}>Where</th>
+                    <th scope="col" className={th}>Status</th>
+                    <th scope="col" className={th}>First seen (UTC)</th>
+                    <th scope="col" className={th}>Last seen (UTC)</th>
+                  </tr>
+                </thead>
+                <tbody>{rows.map((v) => <VulnRow key={v.id} v={v} showProject={!f.project_id} onTriage={viewer ? undefined : setTriaging} />)}</tbody>
+              </table>
+            </TableRegion>
+            {q.data?.truncated && <p className="p-4 text-[0.8125rem] text-muted">Showing the first {rows.length} findings. Narrow the filters to see the rest.</p>}
+            <TriageDialog v={triaging} onClose={() => setTriaging(null)} />
+          </>
+        )}
+      </Card>
+    </>
+  )
+}
+
+/* ---------- assets ---------- */
+
+/** Where a hostname points and whether a CDN or WAF sits in front of it. */
+function AddressCell({ p }: { p: HostProfile | null }) {
+  if (!p || p.ips.length === 0) return <span className="text-muted">—</span>
+  return (
+    <span className="block">
+      <span className="num block font-mono text-text">
+        {p.ips.slice(0, 3).join(', ')}
+        {p.ips.length > 3 ? ` +${p.ips.length - 3}` : ''}
+      </span>
+      {p.cdn_checked &&
+        (p.cdn_name ? (
+          <span className="mt-1 inline-flex items-center gap-1.5 text-[0.75rem] text-warning">
+            <Cloud aria-hidden className="size-3.5" />
+            Behind {p.cdn_name} (CDN/WAF)
+          </span>
+        ) : (
+          <span className="mt-1 inline-flex items-center gap-1.5 text-[0.75rem] text-muted">
+            <Server aria-hidden className="size-3.5" />
+            Direct — no CDN detected
+          </span>
+        ))}
+    </span>
+  )
+}
+
+function HttpCell({ p }: { p: HostProfile | null }) {
+  if (!p || !p.http_checked_at) return <span className="text-muted">Not checked</span>
+  if (!p.http_up) return <StatusBadge status="down" label="No HTTP response" />
+  const tone = p.http_status >= 500 ? 'failure' : p.http_status >= 400 ? 'denied' : 'success'
+  return (
+    <span className="block">
+      <StatusBadge status={tone} label={`Up · HTTP ${p.http_status}`} />
+      {p.http_title && <span className="mt-0.5 block max-w-52 truncate text-[0.75rem] text-muted" title={p.http_title}>{p.http_title}</span>}
+    </span>
+  )
+}
+
+function PortsCell({ p }: { p: HostProfile | null }) {
+  if (!p) return <span className="text-muted">—</span>
+  if (p.ports_skipped) return <span className="text-[0.75rem] text-muted">Not scanned: {p.ports_skipped}</span>
+  if (!p.ports_checked_at) return <span className="text-muted">Not scanned</span>
+  if (p.ports.length === 0) return <span className="text-muted">None open</span>
+  return <span className="num font-mono text-text">{p.ports.join(', ')}</span>
+}
+
+function HostProfileSection({ p }: { p: HostProfile }) {
+  return (
+    <DataList
+      items={[
+        { term: 'IP addresses', value: p.ips.join(', ') || '—', mono: true },
+        { term: 'CDN / WAF', value: !p.cdn_checked ? 'Not checked' : p.cdn_name ? `Behind ${p.cdn_name}` : 'None detected — the addresses are the real ones' },
+        {
+          term: 'HTTP',
+          value: !p.http_checked_at ? (
+            'Not checked (the project does not permit HTTP probing, or no scan has run since it was enabled)'
+          ) : !p.http_up ? (
+            <StatusBadge status="down" label="No HTTP response" />
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {(p.http_endpoints?.length ? p.http_endpoints : [{ url: p.http_url, status: p.http_status, title: p.http_title, server: p.http_server, tech: [] }]).map((e) => (
+                <li key={e.url}>
+                  <span className="font-mono break-all">{e.url}</span> <span className="num font-mono">→ {e.status}</span>
+                  {e.title && <span className="text-muted"> “{e.title}”</span>}
+                  {e.server && <span className="text-muted"> · {e.server}</span>}
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+        {
+          term: 'Open ports',
+          value: p.ports_skipped ? (
+            `Not scanned: ${p.ports_skipped}`
+          ) : !p.ports_checked_at ? (
+            'Not scanned'
+          ) : p.ports.length === 0 ? (
+            'None of the scanned ports is open'
+          ) : (
+            <ul className="flex flex-wrap gap-1.5">
+              {p.ports.map((port) => (
+                <li key={port}>
+                  <Tag>
+                    {port}
+                    {portService[port] ? ` ${portService[port]}?` : ''}
+                  </Tag>
+                </li>
+              ))}
+            </ul>
+          ),
+        },
+        { term: 'Technologies', value: p.tech.length ? <span className="flex flex-wrap gap-1.5">{p.tech.map((t) => <Tag key={t}>{t}</Tag>)}</span> : p.http_checked_at ? 'None recognised' : '—' },
+      ]}
+    />
+  )
+}
+
+function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose: () => void; onOpen: (id: string) => void }) {
+  const q = useQuery({ queryKey: ['asset', id], queryFn: () => api<AssetDetail>('GET', `/assets/${id}`), enabled: id !== null })
+  const d = q.data
+  const section = (title: string, children: ReactNode) => (
+    <section>
+      <h3 className="mb-1.5 text-[0.8125rem] font-semibold">{title}</h3>
+      {children}
+    </section>
+  )
+  return (
+    <Dialog open={id !== null} onClose={onClose} title={d ? d.asset.value : 'Asset'} footer={<Button onClick={onClose}>Close</Button>}>
+      {q.error ? (
+        <ErrorState error={q.error} />
+      ) : !d ? (
+        <Skeleton className="h-40 w-full" />
+      ) : (
+        <div className="flex flex-col gap-5">
+          <DataList
+            items={[
+              { term: 'Type', value: assetTypeLabels[d.asset.type] ?? d.asset.type },
+              { term: 'Project', value: d.asset.project_name },
+              { term: 'Status', value: <StatusBadge status={d.asset.status} /> },
+              { term: 'Verification', value: <StatusBadge status={d.asset.verification} /> },
+              { term: 'Scope', value: <StatusBadge status={d.asset.scope_status} /> },
+              { term: 'First seen', value: `${utc(d.asset.first_seen_at)} UTC`, mono: true },
+              { term: 'Last seen', value: `${utc(d.asset.last_seen_at)} UTC`, mono: true },
+              { term: 'Last verified', value: d.asset.last_verified_at ? `${utc(d.asset.last_verified_at)} UTC` : 'never', mono: true },
+              ...(d.asset.missed_checks > 0 ? [{ term: 'Missed checks', value: String(d.asset.missed_checks), mono: true }] : []),
+              ...(d.asset.attributes.wildcard_match ? [{ term: 'Note', value: 'Resolves to its zone’s wildcard answer. It is kept because an outside source (certificate logs or passive DNS) reported the name; guessed names that only match the wildcard are discarded.' }] : []),
+              ...(d.asset.attributes.wildcard_dns ? [{ term: 'Note', value: 'This zone answers for any name (wildcard DNS).' }] : []),
+            ]}
+          />
+          {d.profile && section('Host profile', <><HostProfileSection p={d.profile} /><p className="mt-2 text-[0.75rem] text-muted">A service name with a question mark is the usual service for that port number, not a verified identification.</p></>)}
+          {section(
+            `Found by (${d.sources.length})`,
+            d.sources.length === 0 ? <p className="text-[0.8125rem] text-muted">Added as a project target.</p> : (
+              <ul className="flex flex-col gap-1 text-[0.8125rem]">
+                {d.sources.map((s) => (
+                  <li key={s.tool + s.provider} className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-mono font-medium">{s.tool}</span>
+                    {s.provider && <Tag>{s.provider}</Tag>}
+                    <span className="num font-mono text-[0.75rem] text-muted">first {utc(s.first_seen_at)} · last {utc(s.last_seen_at)} · seen {s.observation_count}×</span>
+                  </li>
+                ))}
+              </ul>
+            ),
+          )}
+          {(d.asset.type === 'subdomain' || d.asset.type === 'root_domain') && section(
+            'Vulnerability assessment',
+            <AssessmentSection assessment={d.assessment} findings={d.vulnerabilities} verified={d.asset.verification === 'verified'} />,
+          )}
+          {d.relations.length > 0 && section(
+            `Related assets (${d.relations.length})`,
+            <ul className="flex flex-col gap-1 text-[0.8125rem]">
+              {d.relations.map((r) => (
+                <li key={r.direction + r.relation + r.id} className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-muted">{r.direction === 'outgoing' ? r.relation.replace(/_/g, ' ') : `${r.relation.replace(/_/g, ' ')} (from)`}</span>
+                  <button type="button" onClick={() => onOpen(r.id)} className={cx(linkCls, 'font-mono break-all text-left')}>{r.value}</button>
+                  {r.status === 'inactive' && <StatusBadge status="inactive" />}
+                  {r.scope_status !== 'in_scope' && <StatusBadge status={r.scope_status} />}
+                </li>
+              ))}
+            </ul>,
+          )}
+          {d.events.length > 0 && section(
+            'Change history',
+            <ul className="flex flex-col gap-1 text-[0.8125rem]">
+              {d.events.map((e) => (
+                <li key={e.id}>
+                  <span className="num font-mono text-[0.75rem] text-muted">{utc(e.occurred_at)}</span> {e.summary}
+                </li>
+              ))}
+            </ul>,
+          )}
+          {section(
+            `Observations (latest ${d.observations.length})`,
+            d.observations.length === 0 ? <p className="text-[0.8125rem] text-muted">None recorded.</p> : (
+              <ul className="flex flex-col gap-1 text-[0.8125rem]">
+                {d.observations.map((o) => (
+                  <li key={o.id} className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="num font-mono text-[0.75rem] text-muted">{utc(o.observed_at)}</span>
+                    <span className="font-mono">{o.tool}</span>
+                    {o.provider && <span className="text-muted">{o.provider}</span>}
+                    <Link to="/scans/$id" params={{ id: o.scan_id }} className={cx(linkCls, 'text-[0.75rem]')}>scan</Link>
+                  </li>
+                ))}
+              </ul>
+            ),
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+export function AssetsPage() {
+  const [f, setF] = useUrlFilters({ q: '', project_id: '', type: 'subdomain', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' })
+  const facets = useQuery({ queryKey: ['asset-services', f.project_id], queryFn: () => api<{ items: { name: string; hosts: number }[] }>('GET', `/assets/services${f.project_id ? `?project_id=${f.project_id}` : ''}`), refetchInterval: 30_000 })
+  const [port, setPort] = useState(f.port)
+  const [code, setCode] = useState(f.http_status)
+  const [search, setSearch] = useState(f.q)
+  const [open, setOpen] = useState<string | null>(null)
+  const user = useUser()
+  const canOperate = user.role !== 'viewer'
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [promoting, setPromoting] = useState<Asset | null>(null)
+  const promote = useMutation({
+    mutationFn: (a: Asset) => api<{ target: string; scan_started: boolean }>('POST', `/assets/${a.id}/promote`),
+    onSuccess: (res) => {
+      toast('success', res.scan_started ? `${res.target} added to the scope. A scan of its project has started.` : `${res.target} added to the scope. A scan of its project is already running; the name is covered by it or by the next one.`)
+      setPromoting(null)
+      void qc.invalidateQueries({ queryKey: ['assets'] })
+    },
+    onError: (e) => toast('error', e.message),
+  })
+  // Debounce typing so each keystroke does not hit the API.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (search !== f.q) setF({ q: search })
+      const cleanPort = /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? port : ''
+      if (cleanPort !== f.port) setF({ port: cleanPort })
+      const cleanCode = /^[0-9xX|()[\]^$.*+?{},\\d-]{1,60}$/.test(code.trim()) ? code.trim() : ''
+      if (cleanCode !== f.http_status) setF({ http_status: cleanCode })
+    }, 300)
+    return () => window.clearTimeout(t)
+  })
+  const q = useInfiniteQuery({
+    queryKey: ['assets', f],
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => api<Page<Asset>>('GET', `/assets?${query(f, { limit: '50', before: pageParam })}`),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: 15_000,
+  })
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const total = q.data?.pages[0]?.total
+  const sel = (label: string, key: keyof typeof f, options: [string, string][]) => (
+    <SelectField label={label} value={f[key]} onChange={(e) => setF({ [key]: e.target.value } as Partial<typeof f>)}>
+      {options.map(([v, l]) => (
+        <option key={v} value={v}>{l}</option>
+      ))}
+    </SelectField>
+  )
+  const active = Object.entries(f).filter(([k, v]) => v && !(k === 'type' && v === 'subdomain') && !(k === 'scope' && v === 'in_scope')).length
+  // DNS records get their own column (type and value) instead of being squeezed into the asset name.
+  const showRecord = f.type === 'dns_record' || (f.type === '' && rows.some((a) => a.type === 'dns_record'))
+  const showHost = f.type === '' || f.type === 'subdomain' || f.type === 'root_domain'
+  return (
+    <>
+      <PageHeader
+        title="Assets"
+        description="Everything discovery has found. Assets are never deleted when they disappear; they become inactive."
+        actions={
+          <a href={`/api/v1/assets/export?${query(f)}`} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-border-strong bg-surface px-4 text-sm font-medium hover:bg-raised">
+            <Download aria-hidden className="size-4" />
+            Export CSV
+          </a>
+        }
+      />
+      <Card flush>
+        <form role="search" aria-label="Filter assets" onSubmit={(e) => e.preventDefault()} className="grid gap-4 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2">
+            <TextField label="Search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Part of a hostname or record, or an exact IP address" mono />
+          </div>
+          <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
+          {sel('Type', 'type', [['', 'All types'], ['subdomain', 'Subdomains'], ['root_domain', 'Root domains'], ['dns_record', 'DNS records'], ['ip_address', 'IP addresses']])}
+          {sel('Status', 'status', [['', 'Active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
+          {sel('Verification', 'verification', [['', 'Verified and unverified'], ['verified', 'Verified by DNS'], ['unverified', 'Unverified']])}
+          {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded by you'], ['all', 'Any scope']])}
+          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx']])}
+          {sel('First seen', 'new_within_hours', [['', 'Any time'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']])}
+          <SelectField label="Technology or service" value={f.service} onChange={(e) => setF({ service: e.target.value })} hint={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : undefined}>
+            <option value="">Any</option>
+            {f.service && !facets.data?.items.some((x) => x.name === f.service) && <option value={f.service}>{f.service}</option>}
+            {facets.data?.items.map((x) => (
+              <option key={x.name} value={x.name}>
+                {x.name} ({x.hosts})
+              </option>
+            ))}
+          </SelectField>
+          {sel('Hosting', 'cdn', [['', 'Any'], ['no', 'Direct — real IP address'], ['yes', 'Behind a CDN or WAF']])}
+          {sel('HTTP', 'http', [['', 'Any'], ['up', 'Up — answers HTTP'], ['down', 'Down — no HTTP response']])}
+          <TextField label="HTTP status code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. 200, 5xx or 30[12]" hint="A code (404), a class (4xx), or a regular expression over the three digits: 30[12], 200|404, 4.. , 5\d\d." mono />
+          <TextField label="Open port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="e.g. 5432" mono />
+          <div className="flex items-end">
+            <Button disabled={active === 0} onClick={() => { setSearch(''); setPort(''); setCode(''); setF({ q: '', project_id: '', type: 'subdomain', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' }) }}>
+              Reset filters
+            </Button>
+          </div>
+        </form>
+        {q.isPending ? (
+          <div className="flex flex-col gap-2.5 p-4" role="status" aria-label="Loading assets">
+            {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-5 w-full" />)}
+          </div>
+        ) : q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon={active ? Search : Boxes} title={active ? 'No assets match these filters' : 'No in-scope assets yet'}>
+            {active ? 'Change or reset the filters above.' : 'Assets appear here after a project has been scanned. Third-party names your hosts point to are under Scope → Out of scope.'}
+          </EmptyState>
+        ) : (
+          <>
+            <TableRegion label="Assets">
+              <table className="w-full border-collapse">
+                <caption className="sr-only">Assets matching the filters, newest first</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" className={th}>{f.type === 'dns_record' ? 'Hostname' : 'Asset'}</th>
+                    {showRecord && <th scope="col" className={th}>DNS record</th>}
+                    {showHost && <th scope="col" className={th}>IP address</th>}
+                    {showHost && <th scope="col" className={th}>HTTP</th>}
+                    {showHost && <th scope="col" className={th}>Open ports</th>}
+                    {f.type === '' && <th scope="col" className={th}>Type</th>}
+                    <th scope="col" className={th}>Status</th>
+                    <th scope="col" className={th}>Verification</th>
+                    <th scope="col" className={th}>Scope</th>
+                    <th scope="col" className={th}><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((a) => (
+                    <tr key={a.id} className="hover:bg-raised">
+                      <th scope="row" className={td + ' min-w-64 text-left font-normal'}>
+                        <button type="button" onClick={() => setOpen(a.id)} aria-label={a.value} className={cx(linkCls, 'font-mono [overflow-wrap:anywhere] text-left')}>
+                          {a.type === 'dns_record' && typeof a.attributes.host === 'string' ? a.attributes.host : a.value}
+                        </button>
+                        {!f.project_id && <span className="block text-[0.75rem] text-muted">{a.project_name}</span>}
+                      </th>
+                      {showRecord && (
+                        <td className={td + ' max-w-md'}>
+                          {a.type === 'dns_record' ? (
+                            <span className="flex items-start gap-2">
+                              <Tag>{String(a.attributes.type ?? '')}</Tag>
+                              <span className="min-w-0 font-mono break-all text-text">{String(a.attributes.data ?? '')}</span>
+                            </span>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                      )}
+                      {showHost && a.scope_status !== 'in_scope' && (
+                        <td colSpan={3} className={td + ' text-[0.75rem] text-muted'}>
+                          {a.scope_status === 'excluded'
+                            ? 'Excluded by this project: not resolved, probed or scanned.'
+                            : 'A third-party name one of your hosts points to. Not resolved, probed or scanned unless you add it to the scope.'}
+                        </td>
+                      )}
+                      {showHost && a.scope_status === 'in_scope' && <td className={td + ' whitespace-nowrap'}><AddressCell p={a.profile} /></td>}
+                      {showHost && a.scope_status === 'in_scope' && <td className={td}><HttpCell p={a.profile} /></td>}
+                      {showHost && a.scope_status === 'in_scope' && <td className={td + ' max-w-44'}><PortsCell p={a.profile} /></td>}
+                      {f.type === '' && <td className={td + ' whitespace-nowrap'}>{assetTypeLabels[a.type] ?? a.type}</td>}
+                      <td className={td}><StatusBadge status={a.status} /></td>
+                      <td className={td}><StatusBadge status={a.verification} /></td>
+                      <td className={td}><StatusBadge status={a.scope_status} /></td>
+                      <td className={td + ' text-right whitespace-nowrap'}>
+                        {canOperate && a.scope_status === 'out_of_scope' && (a.type === 'subdomain' || a.type === 'root_domain') && (
+                          <Button size="sm" icon={Radar} onClick={() => setPromoting(a)} aria-label={`Add ${a.value} to the scope and scan it`}>
+                            Scan this
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableRegion>
+            <LoadMore shown={rows.length} total={total} noun="assets" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+          </>
+        )}
+      </Card>
+      <AssetDetailDialog id={open} onClose={() => setOpen(null)} onOpen={setOpen} />
+      <Dialog
+        open={promoting !== null}
+        onClose={() => setPromoting(null)}
+        title="Add to the scope and scan?"
+        footer={
+          <>
+            <Button onClick={() => setPromoting(null)}>Cancel</Button>
+            <Button variant="primary" busy={promote.isPending} onClick={() => promoting && promote.mutate(promoting)}>
+              I am authorized — add and scan
+            </Button>
+          </>
+        }
+      >
+        <p>
+          <strong className="font-mono font-semibold break-all">{promoting?.value}</strong> will become a target of the project <strong className="font-semibold">{promoting?.project_name}</strong> (this name only, not names beneath it), and a scan of that project starts.
+        </p>
+        <p className="mt-2 text-[0.8125rem] text-muted">
+          Watchtower found this name because one of your hosts points to it; it may belong to another company (a hosting, e-mail or CDN provider). Once it is in scope it is resolved and, if the project permits active probing, its web pages are requested and its ports are scanned. Only continue if it is yours or you have permission to test it. The change is recorded in the audit log, and you can remove the target again under Projects → Edit.
+        </p>
+      </Dialog>
+    </>
+  )
+}

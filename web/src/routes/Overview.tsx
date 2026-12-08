@@ -1,0 +1,386 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { CalendarClock, Cpu, Database, HardDrive, History, MemoryStick, Radar, Server, type LucideIcon } from 'lucide-react'
+import { useState } from 'react'
+import { ScanProgress } from '../components/ScanProgress'
+import { Button, Card, DataList, EmptyState, ErrorState, PageHeader, SeverityBadge, Skeleton, Stat, StatusBadge, TableRegion, cx, td, th } from '../components/ui'
+import { api, type Dashboard, type HostUsage, type SystemStatus } from '../lib/api'
+import { duration, elapsed, eventLabels, fromNow, size, utc, utcTime } from '../lib/format'
+
+const componentIcon: Record<string, LucideIcon> = { api: Server, database: Database, scheduler: CalendarClock, workers: Cpu }
+const linkCls = 'font-medium text-link underline underline-offset-2'
+
+/** One resource of the server: a percentage with a bar, the figures behind it, and a worded warning when it is high. */
+function ResourceTile({ id, icon: Icon, label, percent, valueText, detail, warning }: { id: string; icon: LucideIcon; label: string; percent: number | null; valueText: string; detail: string; warning?: string | false }) {
+  return (
+    <div className="h-full rounded-lg border border-border bg-surface p-4">
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={id} className="flex items-center gap-2 text-[0.8125rem] text-muted">
+          <Icon aria-hidden className="size-4" />
+          {label}
+        </label>
+        {warning && <StatusBadge status="degraded" label={warning} />}
+      </div>
+      <p className="num mt-1 font-mono text-2xl font-semibold tracking-tight text-text">{percent === null ? '—' : `${Math.round(percent)}%`}</p>
+      <progress id={id} className="wt-progress mt-2" max={100} value={percent ?? 0} aria-valuetext={valueText} />
+      <p className="num mt-2 text-[0.75rem] text-muted">{detail}</p>
+    </div>
+  )
+}
+
+const unread = 'Could not be read on this server'
+
+/** Processor, memory, storage and disk activity of the server, as its kernel reports them. */
+function ServerResources({ host }: { host: HostUsage | undefined }) {
+  const { cpu, memory: mem, storage: st, disk_io: io } = host ?? { cpu: null, memory: null, storage: null, disk_io: null }
+  const waiting = host && host.available && host.interval_seconds === 0 ? 'Measuring…' : unread
+  return (
+    <section aria-labelledby="resources-heading">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h2 id="resources-heading" className="text-sm font-semibold">Server resources</h2>
+        <p className="text-[0.75rem] text-muted">
+          The whole server that runs Watchtower, not only Watchtower itself
+          {host?.sampled_at && <> · measured <span className="num font-mono">{utcTime(host.sampled_at)} UTC</span></>}
+        </p>
+      </div>
+      {!host ? (
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }, (_, i) => (
+            <li key={i} className="rounded-lg border border-border bg-surface p-4">
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="mt-3 h-7 w-16" />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <li>
+            <ResourceTile
+              id="res-cpu"
+              icon={Cpu}
+              label="CPU"
+              percent={cpu ? cpu.used_percent : null}
+              valueText={cpu ? `${Math.round(cpu.used_percent)} percent of ${cpu.cores} processors in use` : waiting}
+              detail={cpu ? `${cpu.cores} processor${cpu.cores === 1 ? '' : 's'} · load ${cpu.load_1m.toFixed(2)} (1 min), ${cpu.load_5m.toFixed(2)} (5 min)` : waiting}
+              warning={cpu !== null && cpu.used_percent >= 90 && 'High'}
+            />
+          </li>
+          <li>
+            <ResourceTile
+              id="res-memory"
+              icon={MemoryStick}
+              label="Memory"
+              percent={mem ? mem.used_percent : null}
+              valueText={mem ? `${size(mem.used_bytes)} of ${size(mem.total_bytes)} in use` : unread}
+              detail={mem ? `${size(mem.used_bytes)} of ${size(mem.total_bytes)} in use · ${size(mem.available_bytes)} available${mem.swap_total_bytes ? ` · swap ${size(mem.swap_used_bytes)} of ${size(mem.swap_total_bytes)}` : ''}` : unread}
+              warning={mem !== null && mem.used_percent >= 90 && 'High'}
+            />
+          </li>
+          <li>
+            <ResourceTile
+              id="res-storage"
+              icon={HardDrive}
+              label="Storage"
+              percent={st ? st.used_percent : null}
+              valueText={st ? `${size(st.used_bytes)} of ${size(st.total_bytes)} used, ${size(st.available_bytes)} free` : unread}
+              detail={st ? `${size(st.used_bytes)} of ${size(st.total_bytes)} used · ${size(st.available_bytes)} free` : unread}
+              warning={st !== null && st.used_percent >= 90 && 'Almost full'}
+            />
+          </li>
+          <li>
+            <ResourceTile
+              id="res-io"
+              icon={Database}
+              label="Disk I/O"
+              percent={io ? io.busy_percent : null}
+              valueText={io ? `Disk busy ${Math.round(io.busy_percent)} percent of the time; reading ${size(io.read_bytes_per_second)} and writing ${size(io.write_bytes_per_second)} per second` : waiting}
+              detail={io ? `busy time of ${io.devices.join(', ')} · read ${size(io.read_bytes_per_second)}/s · write ${size(io.write_bytes_per_second)}/s${cpu ? ` · CPU waiting for disk ${cpu.iowait_percent.toFixed(1)}%` : ''}` : waiting}
+              warning={io !== null && io.busy_percent >= 90 && 'Saturated'}
+            />
+          </li>
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/** Last scan, next scan and live progress — all read from the scan queue, nothing estimated. */
+function DiscoveryActivity({ d, now }: { d: Dashboard; now: number }) {
+  const { active_scans: active, last_scan: last, next_scan_at: next } = d.discovery
+  return (
+    <Card title="Discovery activity" description="Running scans, the last finished scan and the next scheduled one">
+      <div className="flex flex-col gap-5">
+        {active.length > 0 ? (
+          <ul className="flex flex-col gap-5">
+            {active.map((s) => (
+              <li key={s.id}>
+                <ScanProgress scan={s} now={now} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-3 text-[0.8125rem]">
+              <label htmlFor="scan-progress" className="flex items-center gap-2 text-muted">
+                <Radar aria-hidden className="size-4" />
+                Current scan progress
+              </label>
+              <span className="num font-mono text-muted">no scan running</span>
+            </div>
+            <progress id="scan-progress" className="wt-progress" max={100} value={0} aria-valuetext="No scan is running" />
+          </div>
+        )}
+        <div className="grid gap-5 border-t border-border pt-4 sm:grid-cols-2">
+          <div>
+            <p className="flex items-center gap-2 text-[0.8125rem] text-muted">
+              <History aria-hidden className="size-4" />
+              Last scan
+            </p>
+            {last ? (
+              <div className="mt-1">
+                <Link to="/scans/$id" params={{ id: last.id }} className={linkCls}>
+                  {last.project_name}
+                </Link>
+                <span className="num ml-2 font-mono text-[0.8125rem]">{utc(last.finished_at)} UTC</span>
+                <span className="mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem] text-muted">
+                  <StatusBadge status={last.state} /> took {elapsed(last.started_at, last.finished_at, now)}
+                </span>
+              </div>
+            ) : (
+              <p className="mt-1 font-medium text-text">No scans have run yet</p>
+            )}
+          </div>
+          <div>
+            <p className="flex items-center gap-2 text-[0.8125rem] text-muted">
+              <CalendarClock aria-hidden className="size-4" />
+              Next scheduled scan
+            </p>
+            {next ? (
+              <p className="mt-1 font-medium text-text">
+                <span className="num font-mono">{utc(next)} UTC</span> <span className="text-[0.8125rem] font-normal text-muted">({fromNow(next, now)})</span>
+              </p>
+            ) : (
+              <p className="mt-1 font-medium text-text">Nothing is scheduled</p>
+            )}
+          </div>
+        </div>
+        {d.projects.total === 0 && (
+          <p className="text-[0.8125rem] text-muted">
+            <Link to="/projects/new" className={linkCls}>Create a project</Link> to start discovering assets.
+          </p>
+        )}
+      </div>
+    </Card>
+  )
+}
+
+/** A small bar chart drawn with SVG attributes (no inline styles), with a table alternative. */
+function GrowthChart({ points }: { points: Dashboard['asset_growth'] }) {
+  const [table, setTable] = useState(false)
+  const max = Math.max(1, ...points.map((p) => p.total))
+  const total = points.reduce((a, p) => a + p.total, 0)
+  const w = 560
+  const h = 140
+  const bw = points.length ? Math.min(40, (w - 8) / points.length - 4) : 0
+  return (
+    <Card title="New subdomains per day" description="First-seen dates over the last 30 days" actions={points.length > 0 && <Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
+      {points.length === 0 ? (
+        <EmptyState icon={Radar} title="No subdomains discovered yet" />
+      ) : table ? (
+        <TableRegion label="New subdomains per day">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th scope="col" className={th}>Day (UTC)</th>
+                <th scope="col" className={th}>New subdomains</th>
+              </tr>
+            </thead>
+            <tbody>
+              {points.map((p) => (
+                <tr key={p.day}>
+                  <td className={td + ' num font-mono'}>{p.day}</td>
+                  <td className={td + ' num font-mono'}>{p.total}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableRegion>
+      ) : (
+        <figure>
+          <svg viewBox={`0 0 ${w} ${h + 22}`} role="img" aria-label={`${total} subdomains first seen in the last 30 days, on ${points.length} day${points.length === 1 ? '' : 's'}; the busiest day had ${max}.`} className="h-auto w-full text-accent">
+            <line x1="0" y1={h} x2={w} y2={h} stroke="var(--border-strong)" strokeWidth="1" />
+            {points.map((p, i) => {
+              const bh = Math.max(2, (p.total / max) * (h - 18))
+              const x = 4 + i * ((w - 8) / points.length) + ((w - 8) / points.length - bw) / 2
+              return (
+                <g key={p.day}>
+                  <rect x={x} y={h - bh} width={bw} height={bh} rx="2" fill="currentColor" />
+                  <text x={x + bw / 2} y={h - bh - 5} textAnchor="middle" fontSize="11" fill="var(--text)" fontFamily="var(--font-mono)">{p.total}</text>
+                  {(points.length <= 10 || i === 0 || i === points.length - 1) && (
+                    <text x={x + bw / 2} y={h + 15} textAnchor="middle" fontSize="10" fill="var(--text-muted)" fontFamily="var(--font-mono)">{p.day.slice(5)}</text>
+                  )}
+                </g>
+              )
+            })}
+          </svg>
+          <figcaption className="mt-1 text-[0.75rem] text-muted">{total} in total. The first scan of a project counts as that day&rsquo;s discoveries.</figcaption>
+        </figure>
+      )}
+    </Card>
+  )
+}
+
+export function OverviewPage() {
+  const status = useQuery({ queryKey: ['system-status'], queryFn: () => api<SystemStatus>('GET', '/system/status'), refetchInterval: 5000 })
+  const dash = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('GET', '/dashboard'), refetchInterval: (q) => ((q.state.data?.discovery.active_scans.length ?? 0) > 0 ? 2000 : 10_000) })
+  const s = status.data
+  const d = dash.data
+  const now = d ? new Date(d.server_time).getTime() : Date.now()
+  const srcMax = Math.max(1, ...(d?.sources ?? []).map((x) => x.assets))
+  return (
+    <>
+      <PageHeader title="Overview" description="Attack surface and platform health at a glance." actions={d && <p className="num font-mono text-[0.75rem] text-muted">Updated {utcTime(d.server_time)} UTC</p>} />
+      {dash.error && !d ? (
+        <ErrorState error={dash.error} onRetry={() => void dash.refetch()} />
+      ) : (
+        <div className="flex flex-col gap-6">
+          <section aria-labelledby="numbers-heading">
+            <h2 id="numbers-heading" className="sr-only">Key numbers</h2>
+            <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {d ? (
+                [
+                  { label: 'Projects', value: d.projects.total, hint: `${d.projects.active} active`, href: '/projects' },
+                  { label: 'Hostnames', value: d.assets.hostnames ?? 0, hint: `${d.assets.verified_hostnames ?? 0} verified by DNS · ${d.assets.inactive_hostnames ?? 0} inactive`, href: '/assets?type=subdomain' },
+                  { label: 'New subdomains, last 24 h', value: d.assets.new_subdomains_24h ?? 0, hint: `${d.changes_24h} changes detected in total`, href: '/assets?type=subdomain&new_within_hours=24' },
+                  { label: 'Scans', value: `${d.scans.running} running`, hint: `${d.scans.queued} queued · ${d.scans.completed_24h} finished and ${d.scans.failed_24h} failed in 24 h`, href: '/scans' },
+                ].map((x) => (
+                  <li key={x.label}>
+                    <Stat label={x.label} value={x.value} hint={x.hint}>
+                      <a href={x.href} className={cx(linkCls, 'mt-2 inline-block text-[0.8125rem]')}>View<span className="sr-only"> {x.label.toLowerCase()}</span></a>
+                    </Stat>
+                  </li>
+                ))
+              ) : (
+                Array.from({ length: 4 }, (_, i) => (
+                  <li key={i} className="rounded-lg border border-border bg-surface p-4">
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="mt-3 h-7 w-16" />
+                  </li>
+                ))
+              )}
+            </ul>
+          </section>
+
+          {!status.error && <ServerResources host={s?.host} />}
+
+          <div className="grid items-start gap-6 xl:grid-cols-[3fr_2fr]">
+            {d ? <DiscoveryActivity d={d} now={now} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
+            <section aria-labelledby="components-heading" className="rounded-lg border border-border bg-surface">
+              <header className="border-b border-border px-4 py-3">
+                <h2 id="components-heading" className="text-sm font-semibold">Platform health</h2>
+              </header>
+              <ul className="divide-y divide-border">
+                {s
+                  ? s.components.map((c) => {
+                      const Icon = componentIcon[c.id] ?? Server
+                      return (
+                        <li key={c.id} className="flex items-start justify-between gap-4 px-4 py-2.5">
+                          <span className="flex min-w-0 items-start gap-2.5">
+                            <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted" />
+                            <span className="min-w-0">
+                              <span className="block text-[0.8125rem] font-medium">{c.name}</span>
+                              <span className="block text-[0.75rem] text-muted">{c.detail}</span>
+                            </span>
+                          </span>
+                          <StatusBadge status={c.status} />
+                        </li>
+                      )
+                    })
+                  : Array.from({ length: 4 }, (_, i) => <li key={i} className="px-4 py-3"><Skeleton className="h-4 w-full" /></li>)}
+                {d && (
+                  <>
+                    <li className="flex items-start justify-between gap-4 px-4 py-2.5">
+                      <span className="text-[0.8125rem]"><span className="block font-medium">Tools</span><span className="block text-[0.75rem] text-muted">{d.tools.installed} installed on running workers{d.tools.missing ? `, ${d.tools.missing} missing` : ''}</span></span>
+                      <StatusBadge status={d.tools.missing ? 'missing' : d.tools.installed ? 'ok' : 'unknown'} label={d.tools.missing ? 'Tool missing' : d.tools.installed ? 'Operational' : undefined} />
+                    </li>
+                    <li className="flex items-start justify-between gap-4 px-4 py-2.5">
+                      <span className="text-[0.8125rem]"><span className="block font-medium">Notifications</span><span className="block text-[0.75rem] text-muted">{d.notifications.delivered_24h} delivered and {d.notifications.failed_24h} failed in 24 h · {d.notifications.pending} waiting</span></span>
+                      <StatusBadge status={d.notifications.failed_24h ? 'degraded' : 'ok'} label={d.notifications.failed_24h ? 'Failures' : 'Operational'} />
+                    </li>
+                  </>
+                )}
+              </ul>
+            </section>
+          </div>
+
+          <div className="grid items-start gap-6 xl:grid-cols-[3fr_2fr]">
+            {d ? <GrowthChart points={d.asset_growth} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
+            <Card title="Discovery sources" description="How many subdomains each tool has found">
+              {!d ? (
+                <Skeleton className="h-20 w-full" />
+              ) : d.sources.length === 0 ? (
+                <EmptyState icon={Radar} title="No sources yet" />
+              ) : (
+                <ul className="flex flex-col gap-3">
+                  {d.sources.map((x) => (
+                    <li key={x.tool}>
+                      <div className="mb-1 flex justify-between gap-3 text-[0.8125rem]">
+                        <label htmlFor={`src-${x.tool}`} className="font-mono">{x.tool}</label>
+                        <span className="num font-mono text-muted">{x.assets}</span>
+                      </div>
+                      <progress id={`src-${x.tool}`} className="wt-progress" max={srcMax} value={x.assets} aria-valuetext={`${x.assets} subdomains`} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+
+          <Card title="Recent changes" flush actions={<Link to="/events" className={cx(linkCls, 'text-[0.8125rem]')}>All events</Link>}>
+            {!d ? (
+              <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+            ) : d.recent_events.length === 0 ? (
+              <EmptyState icon={History} title="No changes recorded yet">New subdomains, DNS changes and inactive assets appear here after scans.</EmptyState>
+            ) : (
+              <TableRegion label="Recent changes">
+                <table className="w-full border-collapse">
+                  <thead>
+                    <tr>
+                      <th scope="col" className={th}>Time (UTC)</th>
+                      <th scope="col" className={th}>Project</th>
+                      <th scope="col" className={th}>Event</th>
+                      <th scope="col" className={th}>Severity</th>
+                      <th scope="col" className={th}>What happened</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.recent_events.map((e) => (
+                      <tr key={e.id}>
+                        <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{utc(e.occurred_at)}</td>
+                        <td className={td}><Link to="/projects/$id" params={{ id: e.project_id }} className={linkCls}>{e.project_name}</Link></td>
+                        <td className={td + ' whitespace-nowrap'}>{eventLabels[e.type] ?? e.type}</td>
+                        <td className={td}><SeverityBadge severity={e.severity} /></td>
+                        <td className={td}>{e.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableRegion>
+            )}
+          </Card>
+
+          {s && (
+            <Card title="Instance">
+              <DataList items={[
+                { term: 'Version', value: `${s.version} (${s.commit})`, mono: true },
+                { term: 'Uptime', value: duration(s.uptime_seconds), mono: true },
+                { term: 'Database', value: `schema v${s.database.schema_version}, ${s.database.latency_ms} ms, ${s.database.pool.in_use}/${s.database.pool.max} connections in use`, mono: true },
+                { term: 'Workers', value: d ? `${d.workers.alive} running, ${d.workers.slots_used}/${d.workers.slots_total} scan slots in use` : '—', mono: true },
+              ]} />
+            </Card>
+          )}
+        </div>
+      )}
+    </>
+  )
+}

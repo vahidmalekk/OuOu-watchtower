@@ -1,0 +1,86 @@
+# No "# syntax=" line: it would make every build fetch a build frontend from Docker Hub, which some
+# hosts cannot reach. The frontend built into Docker (BuildKit) supports everything used here.
+# Watchtower worker image: the watchtower binary plus the reconnaissance tools it runs.
+#
+# Tools are compiled from source at pinned versions. `go install module@version` downloads through
+# the Go module proxy and verifies every module against the public checksum database
+# (sum.golang.org), so a tampered or re-tagged release fails the build.
+# GOPROXY can be pointed at a mirror on hosts that cannot reach proxy.golang.org. Modules are still
+# verified against the public checksum database (the mirror only relays its signed answers).
+FROM golang:1.27.4-alpine AS tools
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=$GOPROXY
+ARG SUBFINDER_VERSION=v2.17.0
+ARG DNSX_VERSION=v1.3.1
+ARG HTTPX_VERSION=v1.13.1
+ARG AMASS_VERSION=v4.2.0
+ENV CGO_ENABLED=0 GOBIN=/out GOFLAGS=-p=2
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go install -trimpath -ldflags="-s -w" github.com/projectdiscovery/subfinder/v2/cmd/subfinder@${SUBFINDER_VERSION}
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go install -trimpath -ldflags="-s -w" github.com/projectdiscovery/dnsx/cmd/dnsx@${DNSX_VERSION}
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go install -trimpath -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@${HTTPX_VERSION}
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    GOFLAGS=-p=1 go install -trimpath -ldflags="-s -w" github.com/owasp-amass/amass/v4/cmd/amass@${AMASS_VERSION}
+
+# naabu links libpcap (cgo). It is linked statically so that the runtime image needs no shared
+# libraries. Watchtower only uses naabu's TCP connect scan, which needs no raw sockets and no
+# extra container capabilities.
+FROM golang:1.27.4-alpine AS naabu
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=$GOPROXY
+ARG NAABU_VERSION=v2.8.0
+# ALPINE_MIRROR can be pointed at another Alpine mirror on hosts that cannot reach the default one.
+# apk verifies every package's signature with the keys in the base image, whichever mirror serves it.
+ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
+RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|" /etc/apk/repositories && \
+    apk add --no-cache build-base libpcap-dev linux-headers
+ENV CGO_ENABLED=1 GOBIN=/out GOFLAGS=-p=2
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build-cgo \
+    go install -trimpath -ldflags="-s -w -linkmode external -extldflags -static" github.com/projectdiscovery/naabu/v2/cmd/naabu@${NAABU_VERSION}
+
+# Nuclei is taken from the official release archive instead of being compiled here: its build needs
+# more memory than a small build host has. The archive is pinned by SHA-256 (values from the
+# release's published checksum file), so a changed or re-tagged release fails the build.
+FROM golang:1.27.4-alpine AS nuclei
+ARG NUCLEI_VERSION=3.11.1
+ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+ARG NUCLEI_SHA256_ARM64=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) sum="$NUCLEI_SHA256_AMD64" ;; arm64) sum="$NUCLEI_SHA256_ARM64" ;; *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac; \
+    wget -q -O /tmp/nuclei.zip "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip"; \
+    echo "$sum  /tmp/nuclei.zip" | sha256sum -c -; \
+    mkdir -p /out/tooldata; unzip -q /tmp/nuclei.zip nuclei -d /out; chmod 755 /out/nuclei; rm /tmp/nuclei.zip
+
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=$GOPROXY
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY migrations ./migrations
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT" -o /out/watchtower ./cmd/watchtower
+
+FROM gcr.io/distroless/static-debian12:nonroot
+LABEL org.opencontainers.image.title="Watchtower EASM worker" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="Includes Subfinder, dnsx, httpx, naabu and Nuclei (MIT, ProjectDiscovery) and Amass (Apache-2.0, OWASP)"
+COPY --from=tools /out/subfinder /out/dnsx /out/httpx /out/amass /usr/local/bin/
+COPY --from=naabu /out/naabu /usr/local/bin/
+COPY --from=nuclei /out/nuclei /usr/local/bin/
+# Mount point for the persistent tool data volume (Nuclei templates), writable by the worker user.
+COPY --from=nuclei --chown=65532:65532 /out/tooldata /var/lib/watchtower/tools
+COPY --from=build /out/watchtower /usr/local/bin/watchtower
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/watchtower"]
+CMD ["worker"]

@@ -1,0 +1,169 @@
+-- name: GetAssetByKey :one
+SELECT * FROM assets WHERE project_id = $1 AND type = $2 AND value = $3;
+
+-- name: InsertAsset :one
+INSERT INTO assets (id, project_id, type, value, root_domain, scope_status, first_scan_id, attributes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (project_id, type, value) DO UPDATE SET last_seen_at = now()
+RETURNING *;
+
+-- name: TouchAsset :exec
+UPDATE assets SET last_seen_at = now(), scope_status = sqlc.arg(scope_status) WHERE id = sqlc.arg(id);
+
+-- name: SetAssetAttributes :exec
+UPDATE assets SET attributes = sqlc.arg(attributes) WHERE id = sqlc.arg(id);
+
+-- name: MarkAssetVerified :exec
+UPDATE assets SET verification = 'verified', last_verified_at = now(), missed_checks = 0 WHERE id = $1;
+
+-- name: ReactivateAsset :exec
+UPDATE assets SET status = 'active', generation = generation + 1, missed_checks = 0, last_seen_at = now() WHERE id = $1;
+
+-- name: IncrementAssetMiss :one
+UPDATE assets SET missed_checks = missed_checks + 1 WHERE id = $1 RETURNING missed_checks;
+
+-- name: DeactivateAsset :exec
+UPDATE assets SET status = 'inactive', generation = generation + 1 WHERE id = $1;
+
+-- name: UpsertAssetSource :exec
+INSERT INTO asset_sources (asset_id, tool_id, provider) VALUES ($1, $2, $3)
+ON CONFLICT (asset_id, tool_id, provider)
+DO UPDATE SET last_seen_at = now(), observation_count = asset_sources.observation_count + 1;
+
+-- name: UpsertRelationship :exec
+INSERT INTO asset_relationships (from_asset_id, to_asset_id, type) VALUES ($1, $2, $3)
+ON CONFLICT (from_asset_id, to_asset_id, type) DO UPDATE SET last_seen_at = now();
+
+-- name: InsertObservation :exec
+INSERT INTO observations (id, project_id, scan_id, tool_execution_id, asset_id, tool_id, provider, attributes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+
+-- name: ListResolvableHosts :many
+SELECT id, type, value, root_domain, status, verification, missed_checks, generation, attributes
+FROM assets
+WHERE project_id = $1 AND type IN ('root_domain', 'subdomain') AND scope_status = 'in_scope'
+ORDER BY value;
+
+-- name: ListDNSRecordsForHost :many
+SELECT * FROM assets
+WHERE project_id = sqlc.arg(project_id) AND type = 'dns_record' AND attributes ->> 'host' = sqlc.arg(host)::text;
+
+-- name: ListAssets :many
+SELECT a.*, p.name AS project_name,
+       COALESCE((SELECT array_agg(DISTINCT s.tool_id ORDER BY s.tool_id) FROM asset_sources s WHERE s.asset_id = a.id), '{}')::text[] AS tools,
+       (hp.asset_id IS NOT NULL)::boolean AS has_profile,
+       COALESCE(hp.ips, '{}')::text[] AS ips,
+       COALESCE(hp.cdn_checked, false)::boolean AS cdn_checked,
+       COALESCE(hp.cdn_name, '')::text AS cdn_name,
+       hp.http_checked_at AS http_checked_at,
+       COALESCE(hp.http_up, false)::boolean AS http_up,
+       COALESCE(hp.http_status, 0)::int AS http_status,
+       COALESCE(hp.http_url, '')::text AS http_url,
+       COALESCE(hp.http_title, '')::text AS http_title,
+       COALESCE(hp.http_server, '')::text AS http_server,
+       hp.ports_checked_at AS ports_checked_at,
+       COALESCE(hp.ports_skipped, '')::text AS ports_skipped,
+       COALESCE(hp.ports, '{}')::int[] AS ports,
+       COALESCE(hp.tech, '{}')::text[] AS tech,
+       COALESCE(hp.services, '{}')::text[] AS services
+FROM assets a JOIN projects p ON p.id = a.project_id LEFT JOIN host_profiles hp ON hp.asset_id = a.id
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(status)::text IS NULL OR a.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(scope_status)::text IS NULL OR a.scope_status = sqlc.narg(scope_status)::text)
+  AND (sqlc.narg(verification)::text IS NULL OR a.verification = sqlc.narg(verification)::text)
+  AND (sqlc.narg(search)::text IS NULL OR a.value ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR sqlc.narg(search)::text = ANY (hp.ips))
+  AND (sqlc.narg(tool)::text IS NULL OR EXISTS (SELECT 1 FROM asset_sources s WHERE s.asset_id = a.id AND s.tool_id = sqlc.narg(tool)::text))
+  AND (sqlc.narg(seen_since)::timestamptz IS NULL OR a.first_seen_at >= sqlc.narg(seen_since)::timestamptz)
+  AND (sqlc.narg(service)::text IS NULL OR sqlc.narg(service)::text = ANY (hp.services))
+  AND (sqlc.narg(port)::int IS NULL OR sqlc.narg(port)::int = ANY (hp.ports))
+  AND (sqlc.narg(cdn)::boolean IS NULL OR (hp.cdn_checked AND (hp.cdn_name <> '') = sqlc.narg(cdn)::boolean))
+  AND (sqlc.narg(http_up)::boolean IS NULL OR hp.http_up = sqlc.narg(http_up)::boolean)
+  AND (sqlc.narg(http_status_re)::text IS NULL OR (hp.http_up AND hp.http_status::text ~ sqlc.narg(http_status_re)::text))
+  AND (sqlc.narg(before)::uuid IS NULL OR a.id < sqlc.narg(before)::uuid)
+ORDER BY a.id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: CountAssets :one
+SELECT count(*) FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(status)::text IS NULL OR a.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(scope_status)::text IS NULL OR a.scope_status = sqlc.narg(scope_status)::text)
+  AND (sqlc.narg(verification)::text IS NULL OR a.verification = sqlc.narg(verification)::text)
+  AND (sqlc.narg(search)::text IS NULL OR a.value ILIKE '%' || sqlc.narg(search)::text || '%'
+       OR sqlc.narg(search)::text = ANY (hp.ips))
+  AND (sqlc.narg(tool)::text IS NULL OR EXISTS (SELECT 1 FROM asset_sources s WHERE s.asset_id = a.id AND s.tool_id = sqlc.narg(tool)::text))
+  AND (sqlc.narg(seen_since)::timestamptz IS NULL OR a.first_seen_at >= sqlc.narg(seen_since)::timestamptz)
+  AND (sqlc.narg(service)::text IS NULL OR sqlc.narg(service)::text = ANY (hp.services))
+  AND (sqlc.narg(port)::int IS NULL OR sqlc.narg(port)::int = ANY (hp.ports))
+  AND (sqlc.narg(cdn)::boolean IS NULL OR (hp.cdn_checked AND (hp.cdn_name <> '') = sqlc.narg(cdn)::boolean))
+  AND (sqlc.narg(http_up)::boolean IS NULL OR hp.http_up = sqlc.narg(http_up)::boolean)
+  AND (sqlc.narg(http_status_re)::text IS NULL OR (hp.http_up AND hp.http_status::text ~ sqlc.narg(http_status_re)::text));
+
+-- name: GetAsset :one
+SELECT a.*, p.name AS project_name FROM assets a JOIN projects p ON p.id = a.project_id WHERE a.id = $1;
+
+-- name: ListAssetSources :many
+SELECT * FROM asset_sources WHERE asset_id = $1 ORDER BY first_seen_at, tool_id, provider;
+
+-- name: ListAssetRelations :many
+SELECT r.type AS relation, 'outgoing'::text AS direction, a.id, a.type, a.value, a.status, a.scope_status, r.first_seen_at, r.last_seen_at
+FROM asset_relationships r JOIN assets a ON a.id = r.to_asset_id
+WHERE r.from_asset_id = sqlc.arg(asset_id)
+UNION ALL
+SELECT r.type AS relation, 'incoming'::text AS direction, a.id, a.type, a.value, a.status, a.scope_status, r.first_seen_at, r.last_seen_at
+FROM asset_relationships r JOIN assets a ON a.id = r.from_asset_id
+WHERE r.to_asset_id = sqlc.arg(asset_id)
+ORDER BY 5
+LIMIT 200;
+
+-- name: ListAssetObservations :many
+SELECT id, scan_id, tool_id, provider, observed_at, attributes FROM observations
+WHERE asset_id = $1 ORDER BY id DESC LIMIT 50;
+
+-- name: AssetSummary :many
+SELECT type, status, verification, scope_status, count(*)::int AS total
+FROM assets
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR project_id = sqlc.narg(project_id)::uuid)
+GROUP BY type, status, verification, scope_status;
+
+-- name: AssetGrowth :many
+SELECT date_trunc('day', first_seen_at)::timestamptz AS day, count(*)::int AS total
+FROM assets
+WHERE type = 'subdomain' AND first_seen_at > now() - interval '30 days'
+  AND (sqlc.narg(project_id)::uuid IS NULL OR project_id = sqlc.narg(project_id)::uuid)
+GROUP BY 1 ORDER BY 1;
+
+-- name: SourceDistribution :many
+SELECT s.tool_id, count(DISTINCT s.asset_id)::int AS assets
+FROM asset_sources s JOIN assets a ON a.id = s.asset_id
+WHERE a.type = 'subdomain' AND (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
+GROUP BY s.tool_id ORDER BY 2 DESC;
+
+-- name: InsertEvent :execrows
+INSERT INTO events (id, project_id, type, severity, asset_id, scan_id, summary, previous, current, source, baseline, dedup_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+ON CONFLICT (project_id, dedup_key) DO NOTHING;
+
+-- name: ListEvents :many
+SELECT e.*, p.name AS project_name, COALESCE(a.value, '')::text AS asset_value, COALESCE(a.type, '')::text AS asset_type
+FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN assets a ON a.id = e.asset_id
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(type)::text IS NULL OR e.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(scan_id)::uuid IS NULL OR e.scan_id = sqlc.narg(scan_id)::uuid)
+  AND (sqlc.narg(asset_id)::uuid IS NULL OR e.asset_id = sqlc.narg(asset_id)::uuid)
+  AND (sqlc.narg(before)::uuid IS NULL OR e.id < sqlc.narg(before)::uuid)
+ORDER BY e.id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: CountRecentEvents :one
+SELECT count(*)::int FROM events WHERE occurred_at > now() - interval '24 hours' AND baseline = false AND type NOT LIKE 'SCAN_%';
+
+-- name: ListHostScopes :many
+SELECT id, value, scope_status FROM assets
+WHERE project_id = $1 AND type IN ('root_domain', 'subdomain');
+
+-- name: SetAssetScope :exec
+UPDATE assets SET scope_status = sqlc.arg(scope_status) WHERE id = sqlc.arg(id);

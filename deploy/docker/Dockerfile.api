@@ -1,0 +1,33 @@
+# No "# syntax=" line: it would make every build fetch a build frontend from Docker Hub, which some
+# hosts cannot reach. The frontend built into Docker (BuildKit) supports everything used here.
+# Watchtower API image (also used for the init and migrate one-shot services).
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
+# GOPROXY can be pointed at a mirror on hosts that cannot reach proxy.golang.org. Modules are still
+# verified against the public checksum database (the mirror only relays its signed answers).
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=$GOPROXY
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY migrations ./migrations
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT" -o /out/watchtower ./cmd/watchtower
+# Pre-created so a fresh named volume mounted here is owned by the non-root user.
+RUN mkdir -p /out/secrets
+
+FROM gcr.io/distroless/static-debian12:nonroot
+LABEL org.opencontainers.image.title="Watchtower EASM API" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /out/watchtower /usr/local/bin/watchtower
+COPY --from=build --chown=65532:65532 /out/secrets /var/lib/watchtower/secrets
+USER 65532:65532
+EXPOSE 8080 9090
+ENTRYPOINT ["/usr/local/bin/watchtower"]
+CMD ["server"]

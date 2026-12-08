@@ -1,0 +1,16 @@
+$ORIGIN acme-lab.test.
+$TTL 30
+; Second state of the lab zone: "staging" is new, "api" moved to another address, "vpn" is gone.
+@    IN SOA ns1.acme-lab.test. hostmaster.acme-lab.test. ( 2026120702 30 30 600 30 )
+@    IN NS  ns1
+@    IN A   192.0.2.10
+@    IN MX  10 mail
+@    IN TXT "v=spf1 -all"
+ns1  IN A   192.0.2.53
+www  IN A   192.0.2.10
+www  IN AAAA 2001:db8::10
+api  IN A   192.0.2.99
+mail IN A   192.0.2.25
+dev  IN CNAME www
+staging IN A 192.0.2.40
+review-fix-search IN A 192.0.2.77

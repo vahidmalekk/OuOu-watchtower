@@ -1,0 +1,107 @@
+# Closed test lab, layered on top of docker-compose.yml by scripts/e2e.sh (never used in production):
+#   - labdns: an authoritative DNS server for two made-up zones on documentation-only addresses
+#   - sink:   records the notifications the worker sends
+# Nothing here talks to the internet, and nothing on the internet is scanned.
+services:
+  labdns:
+    image: coredns/coredns:1.12.0
+    command: ["-conf", "/Corefile"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./deploy/lab/Corefile:/Corefile:ro
+      - ./deploy/lab/zones:/zones:ro
+    networks:
+      lab:
+        ipv4_address: 10.213.77.53
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+
+  sink:
+    image: watchtower-easm/api:${WATCHTOWER_VERSION:-dev}
+    pull_policy: never
+    command: ["devsink", "--listen", ":9000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${E2E_SINK_PORT:-28081}:9000"
+    networks:
+      lab:
+        ipv4_address: 10.213.77.80
+      public: {}
+    depends_on:
+      api:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+
+  # A web server (ports 80 and 8080) and a bare listener on the PostgreSQL port, for the HTTP-probing
+  # and port-scanning tests.
+  labweb:
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - ./deploy/lab/labweb.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      lab:
+        ipv4_address: 10.213.77.90
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+
+  labdb:
+    image: watchtower-easm/api:${WATCHTOWER_VERSION:-dev}
+    pull_policy: never
+    command: ["devsink", "--listen", ":5432"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      lab:
+        ipv4_address: 10.213.77.91
+    depends_on:
+      api:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+
+  worker:
+    environment:
+      # The lab's sink lives on a private network and speaks plain HTTP; both must be allowed
+      # explicitly, exactly as an administrator would for a self-hosted Mattermost.
+      WATCHTOWER_NOTIFY_ALLOW_CIDRS: 10.213.77.0/24
+      WATCHTOWER_NOTIFY_ALLOW_HTTP: "true"
+      WATCHTOWER_NOTIFY_TELEGRAM_API_BASE: http://10.213.77.80:9000/telegram
+      WATCHTOWER_WORKER_POLL_INTERVAL: 1s
+      # The lab's probe targets live on a private network; probing internal addresses is refused by default.
+      WATCHTOWER_WORKER_ALLOW_INTERNAL_PROBE: "true"
+    networks: [data, egress, lab]
+
+  api:
+    environment:
+      WATCHTOWER_NOTIFY_ALLOW_HTTP: "true"
+      WATCHTOWER_SCHEDULER_INTERVAL: 2s
+
+networks:
+  lab:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.77.0/24

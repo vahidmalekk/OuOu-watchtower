@@ -1,0 +1,323 @@
+# Watchtower
+
+Open-source **External Attack Surface Management**. Watchtower keeps an inventory of what an
+organisation exposes to the Internet, re-checks it on a schedule, and tells you what changed: a new
+subdomain, a DNS record that moved, a port that opened, a web server that started answering, a known
+vulnerability that appeared or was fixed.
+
+It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, naabu, httpx, Nuclei) in an isolated
+worker, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
+
+> **Status: early development.** The discovery, monitoring and vulnerability-assessment workflow works
+> end to end and is covered by tests, but there is no tagged release and it has not been hardened for
+> production. What is and is not verified is written down in [`docs/PROGRESS.md`](docs/PROGRESS.md).
+
+> **Only use Watchtower against assets you own or have written permission to assess.**
+
+![Project vulnerability assessment report](docs/screenshots/70-project-vulnerability-report.png)
+
+## Contents
+
+- [What it does](#what-it-does)
+- [How it works](#how-it-works)
+- [Set it up](#set-it-up)
+- [First steps in the interface](#first-steps-in-the-interface)
+- [Operating it](#operating-it)
+- [Development and tests](#development-and-tests)
+- [Documentation](#documentation)
+- [Limits](#limits)
+
+## What it does
+
+| Area | What you get |
+|---|---|
+| **Projects and scope** | Authorised domains, hostnames, IP addresses and CIDR ranges, exclusions (also by pattern), a scan interval, and a per-project choice of which tools may run. |
+| **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), OWASP Amass and DNS brute force, with wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
+| **DNS monitoring** | A, AAAA, CNAME, MX, NS and TXT records, CDN/WAF recognition, and a careful "is it really gone?" check before anything is marked inactive. |
+| **Host profiles** | Open TCP ports (naabu), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`. |
+| **Vulnerability assessment** | Nuclei with a template policy (severities, tags, excluded templates), a browsable template catalogue, findings with history, "accept risk" and "false positive" decisions, automatic resolution and reopening, and a per-project report that also says which hosts were *not* checked and why. |
+| **Change events** | New and rediscovered assets, DNS and address changes, ports and services, new and resolved vulnerabilities. A failed or partial scan is never treated as evidence that something disappeared. |
+| **Notifications** | Mattermost, Telegram or a generic webhook: one message per scan, with a separate severity threshold for vulnerabilities. |
+| **Administration** | Roles (viewer, operator, administrator), API tokens, an audit log, encrypted provider API keys, tool settings validated field by field (there is no free-text "extra arguments" box). |
+
+More screenshots are in [`docs/screenshots/`](docs/screenshots).
+
+## How it works
+
+### Components
+
+Everything runs from one Docker Compose file. One Go binary provides the API server, the worker and the
+database migrations; the web interface is a React application served by nginx.
+
+```mermaid
+flowchart LR
+    user([Browser])
+
+    subgraph host["Docker host"]
+        direction LR
+        fe["frontend<br/>nginx + React"]
+        api["api<br/>Go HTTP API"]
+        db[("postgres<br/>inventory, queue,<br/>events, audit log")]
+        wk["worker<br/>scans + notifications"]
+        tools["Subfinder · crt.sh · Amass<br/>dnsx · naabu · httpx · Nuclei"]
+        wk --- tools
+    end
+
+    inet(("Internet:<br/>targets, data sources,<br/>chat services"))
+
+    user -- "HTTP :8080" --> fe
+    fe -- "edge network" --> api
+    api -- "data network" --> db
+    wk -- "data network" --> db
+    wk -- "egress network" --> inet
+```
+
+Things worth knowing about this layout:
+
+- **Only the frontend publishes a port.** PostgreSQL, the API and the worker are reachable only on
+  internal Docker networks.
+- **Only the worker has outbound access**, and it is the only place where external tools run. The API
+  never executes a tool.
+- **PostgreSQL is also the job queue.** The API and the scheduler insert scans; workers claim them with
+  row locks and a lease, so a crashed worker's scan is picked up again.
+- **Secrets are generated on first start** into a Docker volume: database passwords, the key that
+  encrypts stored API keys and notification secrets, and a one-time setup code.
+
+### What a scan does
+
+Each tool belongs to a level of intrusiveness, and a project decides how far a scan may go. A
+passive-only project never sends a packet towards its targets.
+
+| Level | Meaning | Tools |
+|---|---|---|
+| 0 | Passive: third-party data only | Subfinder, crt.sh |
+| 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass |
+| 2 | Connects to the hosts | naabu (ports), httpx (HTTP) |
+| 3 | Vulnerability checks | Nuclei |
+
+```mermaid
+flowchart TD
+    start([Scan starts:<br/>schedule or button]) --> scope[Load project scope,<br/>tools and settings]
+    scope --> wild[Wildcard DNS check]
+    wild --> enum
+
+    subgraph enum["Subdomain enumeration (in parallel)"]
+        direction LR
+        sf[Subfinder]
+        crt[crt.sh]
+        am[Amass]
+        bf[DNS brute force]
+    end
+
+    enum --> ingest["Canonicalise each name,<br/>check it against the scope,<br/>store asset + source"]
+    ingest --> resolve[dnsx: resolve names,<br/>collect DNS records, detect CDN]
+    resolve --> gone[Confirm names that<br/>stopped resolving]
+    gone --> l2{Probing<br/>permitted?}
+    l2 -- no --> diff
+    l2 -- yes --> ports[naabu: open ports<br/>hosts behind a CDN are skipped]
+    ports --> http[httpx: status, title,<br/>server, technologies]
+    http --> l3{Vulnerability<br/>checks permitted?}
+    l3 -- no --> diff
+    l3 -- yes --> upd[Update Nuclei templates]
+    upd --> nuc[Nuclei on in-scope hosts<br/>that answer HTTP,<br/>within the template policy]
+    nuc --> diff[Compare with the previous state:<br/>create change events]
+    diff --> notify[Send one notification<br/>per channel]
+    notify --> done([Scan completed,<br/>partially completed or failed])
+```
+
+Rules the pipeline follows:
+
+- **Every name a tool reports is treated as untrusted.** It is canonicalised and must lie under the
+  domain the tool was asked about; anything else is counted as *rejected* and shown, never silently
+  dropped.
+- **Third-party infrastructure is not scanned.** A CNAME target outside the scope is recorded but never
+  probed, and private addresses are skipped unless you allow them explicitly.
+- **The first scan of a project is a baseline** and does not raise "new asset" alerts.
+- **A tool that fails makes the scan "partially completed"**; the other tools still run and nothing is
+  marked as gone on the strength of an incomplete scan.
+
+### Life of an asset and of a finding
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Unverified: reported by a tool
+    Unverified --> Verified: resolves in DNS
+    Verified --> Inactive: missed N completed checks
+    Inactive --> Verified: resolves again
+```
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Open: found by Nuclei
+    Open --> Resolved: not found by N completed checks
+    Resolved --> Open: found again
+    Open --> Decided: accepted risk or false positive
+    Decided --> Open: decision withdrawn
+```
+
+Nothing is deleted when it disappears. Assets become inactive and findings become resolved, and both keep
+their history.
+
+## Set it up
+
+### Requirements
+
+- A Linux host with a recent Docker Engine and the Compose plugin.
+- **2 CPUs and 4 GB of memory at least; 4 CPUs and 8 GB recommended.** Nuclei alone needs about 500 MB,
+  and Amass about 350 MB.
+- About **10 GB of disk** for the images, build cache and data.
+- Outbound Internet access from the host: the tools query public data sources and your targets.
+
+### 1. Get the code and start it
+
+```sh
+git clone https://github.com/vahidmalekk/OuOu-watchtower.git
+cd OuOu-watchtower
+cp .env.example .env        # optional: every value has a working default
+docker compose up -d --build
+```
+
+The first build compiles every tool from pinned source and takes 10 to 20 minutes. Later builds reuse
+the cache.
+
+### 2. Create the first administrator
+
+```sh
+docker compose logs api | grep one_time_setup_code
+```
+
+Open the web interface, enter that code, and create your account. There are no default credentials, and
+the code stops working once the first account exists.
+
+### 3. Decide how you reach the interface
+
+By default the interface listens on `127.0.0.1:8080` only. Choose one of these:
+
+| Option | How | When |
+|---|---|---|
+| **SSH tunnel** (default) | `ssh -L 8080:127.0.0.1:8080 user@host`, then open `http://127.0.0.1:8080` | One or a few operators. Nothing is exposed. |
+| **TLS reverse proxy** (recommended for teams) | Put Caddy, nginx or Traefik with a certificate in front of `127.0.0.1:8080`, and set `WATCHTOWER_PUBLIC_URL=https://watchtower.example.com` in `.env` | The interface must be reachable from other machines. |
+| **Direct on a public address** | `WATCHTOWER_BIND_ADDRESS=0.0.0.0` in `.env` | Not recommended: the built-in server speaks plain HTTP, so passwords and sessions travel unencrypted. |
+
+After changing `.env`, apply it with `docker compose up -d`.
+
+```mermaid
+flowchart LR
+    op([Operator]) -- HTTPS --> proxy["Reverse proxy<br/>with a TLS certificate"]
+    proxy -- "HTTP 127.0.0.1:8080" --> fe[frontend]
+    fe --> api[api] --> db[(postgres)]
+    wk[worker] --> db
+    wk --> inet((Internet))
+```
+
+### 4. Settings worth looking at
+
+All settings live in [`.env.example`](.env.example) with comments. The ones people change most:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `WATCHTOWER_BIND_ADDRESS`, `WATCHTOWER_PORT` | `127.0.0.1`, `8080` | Where the interface listens. |
+| `WATCHTOWER_PUBLIC_URL` | empty | The public `https://` address when behind a proxy. Makes the session cookie `Secure`. |
+| `WATCHTOWER_WORKER_MEMORY`, `WATCHTOWER_WORKER_CPUS` | `1536M`, `1.0` | Worker limits. Raise both if you run large Nuclei scans. |
+| `WATCHTOWER_MAX_RUNNING_SCANS` | `2` | Scans running at the same time across all workers. |
+| `WATCHTOWER_SCAN_TIMEOUT`, `WATCHTOWER_TOOL_TIMEOUT` | `30m`, `15m` | Time limits. Vulnerability checks get extra time automatically. |
+| `WATCHTOWER_ALLOW_INTERNAL_PROBE` | `false` | Allow probing of hosts on private addresses. Leave off unless you scan an internal lab. |
+| `WATCHTOWER_NOTIFY_ALLOW_CIDRS` | empty | Internal networks that notifications may be sent to (self-hosted Mattermost). |
+| `WATCHTOWER_GOPROXY`, `WATCHTOWER_ALPINE_MIRROR` | public defaults | Build-time mirrors for hosts that cannot reach the Go module proxy or Alpine's package server. Modules and packages stay signature-verified. |
+
+More workers: `docker compose up -d --scale worker=2`.
+
+### Hosts with restricted Internet access
+
+If the host cannot reach Docker Hub, load the base images another way (for example
+`docker save … | ssh host docker load` from a machine that can), then build as usual. If it cannot reach
+`proxy.golang.org` or Alpine's package server, set the two mirror settings above.
+
+## First steps in the interface
+
+1. **Tools**: check that every tool shows *Installed*. Open a tool's **Details** to change its settings.
+2. **API Credentials** (optional): add keys for Subfinder's data sources. Many sources return far more
+   with a key.
+3. **Notifications** (optional): add a Mattermost, Telegram or webhook channel and send a test message.
+4. **Projects → New project**: enter the domains you are authorised to assess, tick the tools that may
+   run, set the scan interval, and start the first scan.
+5. Read the results under **Assets**, **Events**, **Vulnerabilities**, and the report on the project page.
+
+The full walkthrough is in [`docs/user-guide.md`](docs/user-guide.md).
+
+## Operating it
+
+**Back up two Docker volumes together**: `pgdata` (the database) and `secrets` (the encryption key).
+A database restored without its key cannot decrypt stored API keys and notification secrets.
+
+```sh
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > watchtower.sql.gz
+```
+
+**Upgrade**: `git pull && docker compose up -d --build`. Database migrations run automatically before
+the API and the worker start.
+
+**Logs**: `docker compose logs -f api worker`. They are structured JSON and never contain secrets.
+
+**Nuclei templates** are kept in the `tooldata` volume, updated before each vulnerability check and on a
+timer, and can be updated by hand on the *Tools → Nuclei templates* page.
+
+## Development and tests
+
+No toolchain is needed on the host; everything runs in containers.
+
+```sh
+scripts/dev.sh gotest          # Go tests with the race detector against a real PostgreSQL
+scripts/dev.sh npm run typecheck
+scripts/e2e.sh                 # browser tests of the whole workflow in a closed DNS lab
+```
+
+- The Go tests replace the external tools with scripts that replay output captured from the real
+  programs. The browser suite and the lab run the real tools.
+- [`tests/lab/`](tests/lab) is an isolated laboratory of deliberately vulnerable applications for
+  testing vulnerability detection end to end. It publishes no ports. Read its README before starting it.
+- Adding a tool takes one adapter file and one pipeline step: [`docs/adapter-guide.md`](docs/adapter-guide.md).
+
+Repository layout:
+
+| Path | Contents |
+|---|---|
+| `cmd/watchtower` | The single binary: `server`, `worker`, `migrate`. |
+| `internal/api` | HTTP API, authentication, roles, audit log. |
+| `internal/discovery` | The scan pipeline. |
+| `internal/tools` | One adapter per tool: settings, command line, output parser. |
+| `internal/notify` | Notification channels and message building. |
+| `internal/store`, `migrations` | SQL queries (sqlc) and schema migrations (goose). |
+| `web` | React + TypeScript + Tailwind front end, Playwright tests. |
+| `deploy/docker` | Dockerfiles. |
+| `tests/lab` | The vulnerable-application laboratory. |
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/user-guide.md`](docs/user-guide.md) | Using the product, troubleshooting. |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Components, data flow, design choices. |
+| [`docs/database.md`](docs/database.md) | Schema and migrations. |
+| [`docs/threat-model.md`](docs/threat-model.md) | Threats considered and how each is handled. |
+| [`docs/adr/`](docs/adr) | Decision records. |
+| [`docs/adapter-guide.md`](docs/adapter-guide.md) | Adding a tool. |
+| [`docs/testing-strategy.md`](docs/testing-strategy.md) | What is tested and how. |
+| [`docs/PROGRESS.md`](docs/PROGRESS.md) | Current state: verified, not verified, known limits. |
+| [`ROADMAP.md`](ROADMAP.md) | What comes next. |
+
+## Limits
+
+- No TLS in the built-in server; use a reverse proxy.
+- Single organisation: there are roles, but no tenants.
+- Nuclei runs HTTP templates only, without out-of-band (interactsh) checks, so blind vulnerabilities are
+  not detected.
+- Amass and crt.sh run without API keys.
+- One worker is the tested setup.
+
+## Licence
+
+Apache-2.0, see [`LICENSE`](LICENSE). The worker image contains third-party tools under their own
+licences, listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

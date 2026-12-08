@@ -1,0 +1,2148 @@
+// Package discovery runs one scan: it plans tool executions for a project, runs them through the
+// tool adapters, normalizes and stores what they find, and detects changes against stored state.
+//
+// Rules that keep the inventory trustworthy:
+//   - Every tool input passes the project's scope; excluded or out-of-scope names are never resolved.
+//   - Passive sources are historical datasets: their silence is never evidence that an asset is gone.
+//   - An asset becomes inactive only on repeated authoritative "no such name" answers obtained in a
+//     tool run that completed. Failed, cancelled or timed-out runs never count against an asset.
+//   - Source attribution is additive; de-duplication never drops it.
+package discovery
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scope"
+	"github.com/watchtower-easm/watchtower/internal/secretbox"
+	"github.com/watchtower-easm/watchtower/internal/store/db"
+	"github.com/watchtower-easm/watchtower/internal/tools"
+)
+
+// Causes a worker attaches to the scan context.
+var (
+	ErrUserCancelled = errors.New("cancelled by a user")
+	ErrShutdown      = errors.New("worker is shutting down")
+	ErrLeaseLost     = errors.New("scan lease was lost")
+)
+
+// StateReleased is a pseudo-state: the scan was interrupted by shutdown and must be handed back.
+const StateReleased = "RELEASED"
+
+// Config bounds one worker's scan execution.
+type Config struct {
+	BinDir          string
+	ToolTimeout     time.Duration
+	MaxToolsPerScan int
+	MaxHostsPerScan int
+	// AllowInternalProbe permits HTTP probing and port scanning of hosts on private addresses.
+	AllowInternalProbe bool
+	// ToolDataDir is a persistent, writable directory for data that tools keep between scans
+	// (Nuclei's templates). Empty: such tools cannot run.
+	ToolDataDir string
+	// CrtshURL overrides where crt.sh is reached (tests). Empty: the public service.
+	CrtshURL string
+}
+
+// Runner executes scans.
+type Runner struct {
+	Pool      *pgxpool.Pool
+	Q         *db.Queries
+	Box       *secretbox.Box
+	Log       *slog.Logger
+	Cfg       Config
+	Installed func() map[string]tools.Installation
+	// WorkerID names this worker in the Nuclei installation state.
+	WorkerID string
+}
+
+// Outcome is the result of a scan run.
+type Outcome struct {
+	State string
+	Error string
+	Stats map[string]any
+}
+
+type plan struct {
+	id     uuid.UUID
+	// counts, when set, replaces the per-line tally for tools whose output lines are not results
+	// one to one (Amass prints relationships, several per hostname).
+	counts func() (findings, rejected int)
+	kind   string // wildcard | subfinder | crtsh | amass | brute | records | liveness
+	module string
+	tool   string
+	input  string
+	skip   string // non-empty: recorded as SKIPPED with this reason
+	state  string
+}
+
+type run struct {
+	*Runner
+	scan      db.Scan
+	project   db.Project
+	scope     *scope.Scope
+	cfg       map[string]tools.Config
+	versions  map[string]string
+	keys      map[string][]string
+	secrets   []string
+	log       *slog.Logger
+	mu        sync.Mutex // serialises ingestion
+	assets    map[string]db.Asset
+	seen      map[string]bool
+	wildcard  map[string]map[string]bool // seed -> wildcard answer addresses
+	counters  map[string]int
+	events    map[string]int
+	warnings  []string
+	threshold int32
+}
+
+func (x *run) count(key string, n int) { x.counters[key] += n }
+
+func (x *run) warn(format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	x.warnings = append(x.warnings, msg)
+	x.log.Warn("scan warning", "warning", msg)
+}
+
+// Run executes a claimed scan to completion and returns its outcome. It does not change the scan's
+// state; the caller persists the outcome with Finalize.
+func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
+	x := &run{Runner: r, scan: scan, cfg: map[string]tools.Config{}, versions: map[string]string{}, keys: map[string][]string{},
+		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{},
+		counters: map[string]int{}, events: map[string]int{},
+		log: r.Log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())}
+	plans, err := x.prepare(ctx)
+	if err != nil {
+		x.log.Error("scan could not be prepared", "error", err.Error())
+		return x.outcome(ctx, plans, err)
+	}
+	x.execute(ctx, plans)
+	return x.outcome(ctx, plans, nil)
+}
+
+func (x *run) usable(d tools.Descriptor, global map[string]db.Tool, project map[string]bool) (bool, string) {
+	if g, ok := global[d.ID]; ok && !g.Enabled {
+		return false, "disabled globally"
+	}
+	if on, ok := project[d.ID]; ok && !on {
+		return false, "disabled for this project"
+	} else if !ok && !d.DefaultEnabled {
+		return false, "not enabled for this project"
+	}
+	if d.Intrusiveness > int(x.project.MaxIntrusiveness) {
+		return false, "not permitted: the project is passive-only"
+	}
+	return true, ""
+}
+
+func (x *run) prepare(ctx context.Context) ([]*plan, error) {
+	var err error
+	if x.project, err = x.Q.GetProject(ctx, x.scan.ProjectID); err != nil {
+		return nil, fmt.Errorf("load project: %w", err)
+	}
+	x.threshold = x.project.InactiveAfterMisses
+	targets, err := x.Q.ListTargets(ctx, x.project.ID)
+	if err != nil {
+		return nil, err
+	}
+	exclusions, err := x.Q.ListExclusions(ctx, x.project.ID)
+	if err != nil {
+		return nil, err
+	}
+	var st []scope.Target
+	for _, t := range targets {
+		st = append(st, scope.Target{Type: t.Type, Value: t.Value, IncludeSubdomains: t.IncludeSubdomains})
+	}
+	var se []scope.Exclusion
+	for _, e := range exclusions {
+		se = append(se, scope.Exclusion{Kind: e.Kind, Value: e.Value})
+	}
+	x.scope = scope.New(st, se)
+
+	globalRows, err := x.Q.ListTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	global := map[string]db.Tool{}
+	for _, g := range globalRows {
+		global[g.ID] = g
+	}
+	ptRows, err := x.Q.ListProjectTools(ctx, x.project.ID)
+	if err != nil {
+		return nil, err
+	}
+	projectTools := map[string]bool{}
+	for _, p := range ptRows {
+		projectTools[p.ToolID] = p.Enabled
+	}
+	installed := x.Installed()
+	for _, d := range tools.Registry() {
+		src := d.ID
+		if d.SharesConfigWith != "" {
+			src = d.SharesConfigWith
+		}
+		sd, _ := tools.Lookup(src)
+		x.cfg[d.ID] = tools.ParseStored(sd, global[src].Config)
+		x.versions[d.ID] = installed[d.ID].Version
+	}
+	x.loadCredentials(ctx)
+
+	// Scope may have changed since the assets were stored (a new exclusion, a removed target):
+	// bring every stored hostname in line before anything is resolved.
+	if stored, err := x.Q.ListHostScopes(ctx, x.project.ID); err != nil {
+		return nil, err
+	} else {
+		for _, a := range stored {
+			if now := x.scope.ClassifyHost(a.Value); now != a.ScopeStatus {
+				if err := x.Q.SetAssetScope(ctx, db.SetAssetScopeParams{ScopeStatus: now, ID: a.ID}); err != nil {
+					return nil, err
+				}
+				x.count("scope_reclassified", 1)
+			}
+		}
+	}
+	seeds := x.scope.Seeds()
+	hosts := x.scope.Hosts()
+	if len(hosts) == 0 {
+		return nil, errors.New("the project has no domain targets in scope; subdomain and DNS discovery need at least one domain")
+	}
+	// Authorized hostnames are assets from the start, so they are resolved and monitored too.
+	for _, h := range hosts {
+		typ := "subdomain"
+		if scope.RootDomain(h) == h {
+			typ = "root_domain"
+		}
+		if _, _, err := x.ensureAsset(ctx, typ, h, scope.InScope, map[string]any{"target": true}, false); err != nil {
+			return nil, err
+		}
+	}
+
+	var plans []*plan
+	add := func(kind string, d tools.Descriptor, input string) {
+		ok, _ := x.usable(d, global, projectTools)
+		if !ok {
+			return
+		}
+		p := &plan{id: uuid.Must(uuid.NewV7()), kind: kind, module: d.Module, tool: d.ID, input: input, state: "PENDING"}
+		if !installed[d.ID].Installed {
+			p.skip = "The tool is not installed on this worker."
+			if e := installed[d.ID].Error; e != "" {
+				p.skip += " (" + e + ")"
+			}
+		}
+		plans = append(plans, p)
+	}
+	sub, _ := tools.Lookup("subfinder")
+	dnsx, _ := tools.Lookup("dnsx")
+	brute, _ := tools.Lookup("dnsx-bruteforce")
+	if len(seeds) > 0 {
+		add("wildcard", dnsx, "wildcard check")
+	}
+	crtsh, _ := tools.Lookup("crtsh")
+	amass, _ := tools.Lookup("amass")
+	for _, s := range seeds {
+		add("subfinder", sub, s)
+		add("crtsh", crtsh, s)
+		add("amass", amass, s)
+		add("brute", brute, s)
+	}
+	add("records", dnsx, "resolve hostnames")
+	add("liveness", dnsx, "confirm missing names")
+	// Active probing (level 2): planned only when the project permits it, see usable().
+	naabu, _ := tools.Lookup("naabu")
+	httpx, _ := tools.Lookup("httpx")
+	add("ports", naabu, "scan open ports")
+	add("http", httpx, "probe HTTP")
+	// Vulnerability checks (level 3): templates are updated first, every time.
+	nuclei, _ := tools.Lookup("nuclei")
+	add("nuclei-update", nuclei, "update templates")
+	add("nuclei", nuclei, "check for vulnerabilities")
+	if len(plans) == 0 {
+		return nil, errors.New("no discovery tool can run: every tool is disabled or not permitted for this project")
+	}
+	if err := x.Q.DeleteToolExecutions(ctx, x.scan.ID); err != nil {
+		return nil, err
+	}
+	for i, p := range plans {
+		if err := x.Q.InsertToolExecution(ctx, db.InsertToolExecutionParams{ID: p.id, ScanID: x.scan.ID, Seq: int32(i + 1),
+			ModuleID: p.module, ToolID: p.tool, Input: p.input}); err != nil {
+			return nil, err
+		}
+	}
+	return plans, nil
+}
+
+func (x *run) loadCredentials(ctx context.Context) {
+	rows, err := x.Q.ListCredentialSecrets(ctx)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	if x.Box == nil {
+		x.warn("API keys are configured but this worker has no master key; running without them")
+		return
+	}
+	for _, row := range rows {
+		pt, err := x.Box.Open(row.Secret, "credential:"+row.Provider)
+		if err != nil {
+			x.warn("API keys for %s could not be decrypted", row.Provider)
+			continue
+		}
+		var keys []string
+		if json.Unmarshal(pt, &keys) == nil && len(keys) > 0 {
+			x.keys[row.Provider] = keys
+			x.secrets = append(x.secrets, keys...)
+		}
+	}
+}
+
+// redact removes every injected secret (and its colon-separated parts) from tool output.
+func (x *run) redact(s string) string {
+	for _, k := range x.secrets {
+		for _, part := range append(strings.Split(k, ":"), k) {
+			if len(part) >= 6 {
+				s = strings.ReplaceAll(s, part, "[REDACTED]")
+			}
+		}
+	}
+	return s
+}
+
+func (x *run) step(ctx context.Context, s string) {
+	_ = x.Q.SetScanStep(context.WithoutCancel(ctx), db.SetScanStepParams{CurrentStep: s, ID: x.scan.ID})
+}
+
+func (x *run) execute(ctx context.Context, plans []*plan) {
+	byKind := func(kind string) []*plan {
+		var out []*plan
+		for _, p := range plans {
+			if p.kind == kind {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	for _, p := range plans {
+		if p.skip != "" {
+			x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, p.skip)
+		}
+	}
+	for _, p := range byKind("wildcard") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Checking for wildcard DNS")
+			x.runWildcard(ctx, p)
+		}
+	}
+	// Enumeration tools are independent of each other: run them concurrently, bounded.
+	enum := append(append(append(byKind("subfinder"), byKind("crtsh")...), byKind("brute")...), byKind("amass")...)
+	if len(enum) > 0 && ctx.Err() == nil {
+		x.step(ctx, "Enumerating subdomains")
+		sem := make(chan struct{}, max(1, x.Cfg.MaxToolsPerScan))
+		var wg sync.WaitGroup
+		for _, p := range enum {
+			if p.state != "PENDING" {
+				continue
+			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(p *plan) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if ctx.Err() != nil {
+					return
+				}
+				switch p.kind {
+				case "subfinder":
+					x.runSubfinder(ctx, p)
+				case "crtsh":
+					x.runCrtsh(ctx, p)
+				case "amass":
+					x.runAmass(ctx, p)
+				default:
+					x.runBrute(ctx, p)
+				}
+			}(p)
+		}
+		wg.Wait()
+	}
+	var negativeEvidenceAllowed bool
+	var unresolved []db.ListResolvableHostsRow
+	for _, p := range byKind("records") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Resolving hostnames and collecting DNS records")
+			unresolved, negativeEvidenceAllowed = x.runRecords(ctx, p)
+		}
+	}
+	for _, p := range byKind("liveness") {
+		if ctx.Err() != nil || p.state != "PENDING" {
+			continue
+		}
+		switch {
+		case !negativeEvidenceAllowed:
+			x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Skipped: the resolution step did not complete reliably, so missing names are not treated as evidence.")
+		case len(unresolved) == 0:
+			x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "Every known hostname resolved; nothing to confirm.")
+		default:
+			x.step(ctx, "Confirming names that no longer resolve")
+			x.runLiveness(ctx, p, unresolved)
+		}
+	}
+	// Ports first, so that the HTTP probe can also try the open ports it finds.
+	for _, p := range byKind("ports") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Scanning open ports")
+			x.runPorts(ctx, p)
+		}
+	}
+	for _, p := range byKind("http") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Probing HTTP and detecting technologies")
+			x.runHTTP(ctx, p)
+		}
+	}
+	templatesReady := false
+	for _, p := range byKind("nuclei-update") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Updating vulnerability templates")
+			templatesReady = x.runNucleiUpdate(ctx, p)
+		}
+	}
+	for _, p := range byKind("nuclei") {
+		if ctx.Err() != nil || p.state != "PENDING" {
+			continue
+		}
+		if !templatesReady {
+			x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Skipped: no Nuclei templates are installed (the update step did not succeed).")
+			continue
+		}
+		x.step(ctx, "Checking for vulnerabilities")
+		httpState := ""
+		for _, h := range byKind("http") {
+			httpState = h.state
+		}
+		x.runNuclei(ctx, p, httpState)
+	}
+}
+
+// runTool executes one invocation and records the execution row. It returns the final state.
+func (x *run) runTool(ctx context.Context, p *plan, build func(dir string) (tools.Invocation, error), onLine func([]byte) bool) (string, tools.Result) {
+	return x.runToolT(ctx, p, x.Cfg.ToolTimeout, build, onLine, nil)
+}
+
+// runToolT is runTool with its own time limit. onLine may be nil (output is not counted). after,
+// when set, may correct the final state and returns the detail text stored with the execution.
+func (x *run) runToolT(ctx context.Context, p *plan, timeout time.Duration, build func(dir string) (tools.Invocation, error),
+	onLine func([]byte) bool, after func(state *string, res tools.Result) string) (string, tools.Result) {
+	if err := x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id}); err != nil {
+		x.log.Error("could not mark tool execution started", "error", err.Error())
+	}
+	dir, err := os.MkdirTemp("", "wt-run-")
+	if err != nil {
+		res := tools.Result{ExitCode: -1, Err: err}
+		x.finish(ctx, p, "FAILED", res, 0, 0, "")
+		return "FAILED", res
+	}
+	defer os.RemoveAll(dir)
+	inv, err := build(dir)
+	if err != nil {
+		res := tools.Result{ExitCode: -1, Err: err}
+		x.finish(ctx, p, "FAILED", res, 0, 0, "")
+		return "FAILED", res
+	}
+	started := time.Now()
+	var findings, rejected int
+	res := tools.Run(ctx, inv, timeout, func(line []byte) error {
+		if onLine == nil {
+			return nil
+		}
+		if onLine(line) {
+			findings++
+		} else {
+			rejected++
+		}
+		return nil
+	}, x.redact)
+	rejected += res.Oversized
+	state := "COMPLETED"
+	switch {
+	case res.Cancelled:
+		state = "CANCELLED"
+	case res.TimedOut:
+		state = "TIMED_OUT"
+	case res.Err != nil:
+		state = "FAILED"
+	}
+	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
+		"findings", findings, "rejected", rejected, "duration_ms", time.Since(started).Milliseconds(), "exit_code", res.ExitCode)
+	detail := ""
+	if after != nil {
+		detail = after(&state, res)
+	}
+	if p.counts != nil {
+		findings, rejected = p.counts()
+	}
+	x.finish(ctx, p, state, res, findings, rejected, detail)
+	return state, res
+}
+
+func (x *run) finish(ctx context.Context, p *plan, state string, res tools.Result, findings, rejected int, detail string) {
+	p.state = state
+	errText := ""
+	if res.Err != nil && state != "COMPLETED" {
+		errText = x.redact(res.Err.Error())
+	}
+	var exit *int32
+	if state != "SKIPPED" && detail == "" || res.ExitCode != 0 {
+		e := int32(res.ExitCode)
+		exit = &e
+	}
+	if detail == "" && strings.Contains(res.Stderr, "failed to resolve") {
+		for _, l := range strings.Split(res.Stderr, "\n") {
+			if strings.Contains(l, "failed to resolve") {
+				detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "[WRN]"))
+			}
+		}
+	}
+	err := x.Q.FinishToolExecution(context.WithoutCancel(ctx), db.FinishToolExecutionParams{State: state, ExitCode: exit,
+		Findings: int32(findings), Rejected: int32(rejected), Error: truncate(errText, 500), StderrTail: truncate(res.Stderr, 4000),
+		Detail: truncate(detail, 500), ID: p.id})
+	if err != nil {
+		x.log.Error("could not record tool execution result", "error", err.Error())
+	}
+}
+
+func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "?")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, s)
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func randomLabel() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "wt-" + hex.EncodeToString(b)
+}
+
+func seedOf(host string, seeds []string) string {
+	best := ""
+	for _, s := range seeds {
+		if (host == s || strings.HasSuffix(host, "."+s)) && len(s) > len(best) {
+			best = s
+		}
+	}
+	return best
+}
+
+// runWildcard resolves random labels under each seed. If they resolve, the zone has wildcard DNS and
+// names that merely match the wildcard answer must not be treated as verified assets.
+func (x *run) runWildcard(ctx context.Context, p *plan) {
+	seeds := x.scope.Seeds()
+	probe := map[string]string{}
+	var hosts []string
+	for _, s := range seeds {
+		for i := 0; i < 3; i++ {
+			h := randomLabel() + "." + s
+			probe[h] = s
+			hosts = append(hosts, h)
+		}
+	}
+	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, hosts, x.cfg["dnsx"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		s, known := probe[strings.TrimSuffix(strings.ToLower(f.Host), ".")]
+		if !known {
+			return false
+		}
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.wildcard[s] == nil {
+			x.wildcard[s] = map[string]bool{}
+		}
+		for _, t := range []string{"A", "AAAA", "CNAME"} {
+			for _, v := range f.Records[t] {
+				x.wildcard[s][strings.ToLower(strings.TrimSuffix(v, "."))] = true
+			}
+		}
+		return true
+	})
+	if state != "COMPLETED" {
+		x.warn("wildcard DNS check did not complete; results may include wildcard matches")
+		return
+	}
+	for s, set := range x.wildcard {
+		var ips []string
+		for ip := range set {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		x.count("wildcard_zones", 1)
+		if a, ok := x.assets[assetKey(typeOf(s), s)]; ok {
+			x.mergeAttributes(ctx, a, map[string]any{"wildcard_dns": true, "wildcard_answers": ips})
+		}
+		x.log.Info("wildcard DNS detected", "domain", s, "answers", ips)
+	}
+	for _, s := range seeds {
+		if x.wildcard[s] == nil {
+			if a, ok := x.assets[assetKey(typeOf(s), s)]; ok {
+				x.mergeAttributes(ctx, a, map[string]any{"wildcard_dns": false})
+			}
+		}
+	}
+}
+
+func typeOf(host string) string {
+	if scope.RootDomain(host) == host {
+		return "root_domain"
+	}
+	return "subdomain"
+}
+
+// matchesWildcard reports whether every address a name resolved to is a wildcard answer of its zone.
+func (x *run) matchesWildcard(host string, f tools.Finding) bool {
+	seed := seedOf(host, x.scope.Seeds())
+	set := x.wildcard[seed]
+	if len(set) == 0 || host == seed {
+		return false
+	}
+	n := 0
+	for _, t := range []string{"A", "AAAA"} {
+		for _, v := range f.Records[t] {
+			n++
+			if !set[strings.ToLower(v)] {
+				return false
+			}
+		}
+	}
+	return n > 0
+}
+
+func (x *run) runSubfinder(ctx context.Context, p *plan) {
+	x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.SubfinderInvocation(x.Cfg.BinDir, dir, p.input, x.cfg["subfinder"], x.keys)
+	}, func(line []byte) bool {
+		f, ok := tools.ParseSubfinderLine(line)
+		if !ok {
+			return false
+		}
+		return x.ingestHost(ctx, p, f.Host, f.Providers)
+	})
+}
+
+// runAmass runs Amass for one domain. Its output is a list of relationships between names, addresses,
+// netblocks and organisations; only the hostnames under the requested domain are results here.
+func (x *run) runAmass(ctx context.Context, p *plan) {
+	cfg := x.cfg["amass"]
+	seen := map[string]bool{}
+	var lines, outside, accepted, refused int
+	p.counts = func() (int, int) { return accepted, refused }
+	// Amass enforces its own time limit; the process limit is a backstop two minutes later.
+	timeout := time.Duration(cfg.Int("max_minutes")+2) * time.Minute
+	x.runToolT(ctx, p, timeout, func(dir string) (tools.Invocation, error) {
+		return tools.AmassInvocation(x.Cfg.BinDir, dir, p.input, cfg)
+	}, func(line []byte) bool {
+		if len(bytes.TrimSpace(line)) == 0 {
+			return true
+		}
+		names, ok := tools.ParseAmassLine(line)
+		if !ok {
+			refused++ // not a relationship line
+			return false
+		}
+		lines++
+		for _, n := range names {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if n != p.input && !strings.HasSuffix(n, "."+p.input) {
+				outside++ // a mail or name server of another organisation: not a subdomain
+				continue
+			}
+			if x.ingestHost(ctx, p, n, nil) {
+				accepted++
+			} else {
+				refused++
+			}
+		}
+		return true
+	}, func(state *string, res tools.Result) string {
+		return fmt.Sprintf("%d relationship lines read; %d hostnames outside the domain ignored.", lines, outside)
+	})
+}
+
+// runCrtsh asks crt.sh for the names on every certificate issued under the domain. There is no
+// process to run: the query is made from the worker itself.
+func (x *run) runCrtsh(ctx context.Context, p *plan) {
+	if err := x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id}); err != nil {
+		x.log.Error("could not mark tool execution started", "error", err.Error())
+	}
+	base := x.Cfg.CrtshURL
+	if base == "" {
+		base = tools.CrtshBaseURL
+	}
+	cfg := x.cfg["crtsh"]
+	// All attempts together, with their pauses, must fit the tool time limit.
+	tctx, cancel := context.WithTimeout(ctx, x.Cfg.ToolTimeout)
+	defer cancel()
+	started := time.Now()
+	var findings, rejected int
+	res, err := tools.CrtshQuery(tctx, base, p.input, cfg, func(name string) {
+		if x.ingestHost(ctx, p, name, []string{"crt.sh"}) {
+			findings++
+		} else {
+			rejected++ // not a hostname under the requested domain
+		}
+	})
+	state, result := "COMPLETED", tools.Result{}
+	detail := fmt.Sprintf("%d certificate entries, %d distinct names", res.Certificates, findings+rejected)
+	if res.Attempts > 1 {
+		detail += fmt.Sprintf(" (answered on attempt %d)", res.Attempts)
+	}
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		state, result, detail = "CANCELLED", tools.Result{ExitCode: -1, Err: err, Cancelled: true}, ""
+	case tctx.Err() != nil:
+		state, result = "TIMED_OUT", tools.Result{ExitCode: -1, Err: err, TimedOut: true}
+		detail = fmt.Sprintf("crt.sh did not answer in time (%d attempt(s)).", res.Attempts)
+	default:
+		state, result = "FAILED", tools.Result{ExitCode: -1, Err: err}
+		detail = fmt.Sprintf("No names from crt.sh after %d attempt(s): %s. The service is often overloaded; the next scan asks again.", res.Attempts, err.Error())
+	}
+	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
+		"findings", findings, "rejected", rejected, "duration_ms", time.Since(started).Milliseconds())
+	x.finish(ctx, p, state, result, findings, rejected, detail)
+}
+
+func (x *run) runBrute(ctx context.Context, p *plan) {
+	filtered := 0
+	x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxBruteInvocation(x.Cfg.BinDir, dir, p.input, x.cfg["dnsx-bruteforce"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		h, err := scope.CanonicalHost(f.Host)
+		if err != nil {
+			return false
+		}
+		x.mu.Lock()
+		wild := x.matchesWildcard(h, f)
+		x.mu.Unlock()
+		if wild {
+			filtered++
+			return false
+		}
+		return x.ingestHost(ctx, p, h, nil)
+	})
+	if filtered > 0 {
+		x.mu.Lock()
+		x.count("wildcard_filtered", filtered)
+		x.mu.Unlock()
+	}
+}
+
+func assetKey(typ, value string) string { return typ + "|" + value }
+
+// ensureAsset returns the canonical asset, creating it if needed. Callers hold x.mu, except during
+// single-threaded phases.
+func (x *run) ensureAsset(ctx context.Context, typ, value, scopeStatus string, attrs map[string]any, lock bool) (db.Asset, bool, error) {
+	if lock {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+	}
+	key := assetKey(typ, value)
+	if a, ok := x.assets[key]; ok {
+		return a, false, nil
+	}
+	a, err := x.Q.GetAssetByKey(ctx, db.GetAssetByKeyParams{ProjectID: x.project.ID, Type: typ, Value: value})
+	if err == nil {
+		if err := x.Q.TouchAsset(ctx, db.TouchAssetParams{ScopeStatus: scopeStatus, ID: a.ID}); err != nil {
+			return a, false, err
+		}
+		a.ScopeStatus = scopeStatus
+		x.assets[key] = a
+		return a, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return db.Asset{}, false, err
+	}
+	raw := []byte("{}")
+	if attrs != nil {
+		raw, _ = json.Marshal(attrs)
+	}
+	root := ""
+	if typ == "root_domain" || typ == "subdomain" {
+		root = scope.RootDomain(value)
+	} else if h, ok := attrs["host"].(string); ok {
+		root = scope.RootDomain(h)
+	}
+	a, err = x.Q.InsertAsset(ctx, db.InsertAssetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Value: value,
+		RootDomain: root, ScopeStatus: scopeStatus, FirstScanID: &x.scan.ID, Attributes: raw})
+	if err != nil {
+		return db.Asset{}, false, err
+	}
+	x.assets[key] = a
+	x.count("new_"+typ, 1)
+	return a, true, nil
+}
+
+func (x *run) mergeAttributes(ctx context.Context, a db.Asset, add map[string]any) {
+	cur := map[string]any{}
+	_ = json.Unmarshal(a.Attributes, &cur)
+	for k, v := range add {
+		cur[k] = v
+	}
+	raw, _ := json.Marshal(cur)
+	if err := x.Q.SetAssetAttributes(ctx, db.SetAssetAttributesParams{Attributes: raw, ID: a.ID}); err == nil {
+		a.Attributes = raw
+		x.assets[assetKey(a.Type, a.Value)] = a
+	}
+}
+
+// ingestHost normalizes one hostname reported by an enumeration tool and stores it with its source.
+// It returns false when the value is rejected.
+func (x *run) ingestHost(ctx context.Context, p *plan, rawHost string, providers []string) bool {
+	h, err := scope.CanonicalHost(strings.TrimPrefix(strings.TrimSpace(rawHost), "*."))
+	if err != nil {
+		return false
+	}
+	seed := p.input
+	if h != seed && !strings.HasSuffix(h, "."+seed) {
+		return false // a tool must not widen the scan beyond the domain it was asked about
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	dedup := p.tool + "|" + h
+	if x.seen[dedup] {
+		return true
+	}
+	x.seen[dedup] = true
+	sc := x.scope.ClassifyHost(h)
+	a, isNew, err := x.ensureAsset(ctx, typeOf(h), h, sc, nil, false)
+	if err != nil {
+		x.log.Error("could not store asset", "error", err.Error())
+		return false
+	}
+	if len(providers) == 0 {
+		providers = []string{""}
+	}
+	for _, prov := range providers {
+		if err := x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: a.ID, ToolID: p.tool, Provider: prov}); err != nil {
+			x.log.Error("could not store asset source", "error", err.Error())
+		}
+	}
+	x.observe(ctx, p, a, map[string]any{"providers": providers})
+	if h != seed {
+		if rootAsset, ok := x.assets[assetKey(typeOf(seed), seed)]; ok {
+			_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: a.ID, ToAssetID: rootAsset.ID, Type: "subdomain_of"})
+		}
+	}
+	if isNew && sc == scope.Excluded {
+		x.count("excluded_found", 1) // recorded, but an excluded name is never announced
+	} else if isNew {
+		sev := "medium"
+		if sc != scope.InScope {
+			sev = "low"
+		}
+		src := p.tool
+		if providers[0] != "" {
+			src += " (" + strings.Join(providers, ", ") + ")"
+		}
+		x.event(ctx, "ASSET_DISCOVERED", sev, &a, "New subdomain "+h+" — found by "+src, nil,
+			map[string]any{"type": a.Type, "value": h, "scope_status": sc}, map[string]any{"module": p.module, "tool": p.tool, "providers": providers}, "")
+	}
+	return true
+}
+
+func (x *run) observe(ctx context.Context, p *plan, a db.Asset, attrs map[string]any) {
+	raw, _ := json.Marshal(attrs)
+	prov := ""
+	if ps, ok := attrs["providers"].([]string); ok && len(ps) > 0 {
+		prov = strings.Join(ps, ",")
+	}
+	if err := x.Q.InsertObservation(ctx, db.InsertObservationParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, ScanID: x.scan.ID,
+		ToolExecutionID: &p.id, AssetID: a.ID, ToolID: p.tool, Provider: truncate(prov, 200), Attributes: raw}); err != nil {
+		x.log.Error("could not store observation", "error", err.Error())
+	}
+	x.count("observations", 1)
+}
+
+// event stores a change event. The de-duplication key makes re-processing a scan harmless.
+func (x *run) event(ctx context.Context, typ, severity string, a *db.Asset, summary string, prev, cur any, source map[string]any, dedupExtra string) {
+	var assetID *uuid.UUID
+	key := typ + "|" + x.scan.ID.String() + "|" + dedupExtra
+	baseline := false
+	if a != nil {
+		assetID = &a.ID
+		key = fmt.Sprintf("%s|%s|%d|%s", typ, a.ID, a.Generation, dedupExtra)
+		// A vulnerability is worth reporting whenever it is first seen, the first scan included.
+		baseline = x.scan.IsBaseline && !strings.HasPrefix(typ, "VULNERABILITY_")
+	}
+	sum := sha256.Sum256([]byte(key))
+	toJSON := func(v any) []byte {
+		if v == nil {
+			return []byte("{}")
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return []byte("{}")
+		}
+		return b
+	}
+	n, err := x.Q.InsertEvent(ctx, db.InsertEventParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Severity: severity,
+		AssetID: assetID, ScanID: &x.scan.ID, Summary: truncate(summary, 500), Previous: toJSON(prev), Current: toJSON(cur),
+		Source: toJSON(source), Baseline: baseline, DedupKey: hex.EncodeToString(sum[:])})
+	if err != nil {
+		x.log.Error("could not store event", "event_type", typ, "error", err.Error())
+		return
+	}
+	if n == 1 {
+		x.events[typ]++
+	}
+}
+
+func canonicalRecord(typ, v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	switch typ {
+	case "A", "AAAA":
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			return "", false
+		}
+		return a.Unmap().String(), true
+	case "CNAME", "MX", "NS":
+		h, err := scope.CanonicalHost(v)
+		if err != nil {
+			return "", false
+		}
+		return h, true
+	case "TXT":
+		v = truncate(strings.ReplaceAll(v, "\n", " "), 500)
+		return v, v != ""
+	}
+	return "", false
+}
+
+// runRecords resolves every in-scope hostname and applies the results. It returns the hosts that
+// produced no answer and whether negative evidence may be used in this scan.
+func (x *run) runRecords(ctx context.Context, p *plan) ([]db.ListResolvableHostsRow, bool) {
+	rows, err := x.Q.ListResolvableHosts(ctx, x.project.ID)
+	if err != nil {
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return nil, false
+	}
+	capped := false
+	if limit := x.Cfg.MaxHostsPerScan; limit > 0 && len(rows) > limit {
+		x.warn("%d hostnames are known but only %d are resolved per scan (limit)", len(rows), limit)
+		rows, capped = rows[:limit], true
+	}
+	byHost := map[string]db.ListResolvableHostsRow{}
+	hosts := make([]string, 0, len(rows))
+	verifiedBefore := 0
+	for _, r := range rows {
+		byHost[r.Value] = r
+		hosts = append(hosts, r.Value)
+		if r.Verification == "verified" && r.Status == "active" {
+			verifiedBefore++
+		}
+	}
+	results := map[string]tools.Finding{}
+	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, hosts, x.cfg["dnsx"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+		if _, known := byHost[h]; !known || len(f.Records) == 0 {
+			return false
+		}
+		x.mu.Lock()
+		results[h] = f
+		x.mu.Unlock()
+		return true
+	})
+	completed := state == "COMPLETED"
+	// Positive answers are valid evidence even from a run that later failed.
+	for _, h := range hosts {
+		if f, ok := results[h]; ok {
+			x.applyResolution(ctx, p, byHost[h], f, completed)
+		}
+	}
+	x.count("hosts_checked", len(hosts))
+	x.count("hosts_resolved", len(results))
+	var unresolved []db.ListResolvableHostsRow
+	for _, r := range rows {
+		if _, ok := results[r.Value]; !ok && r.Status == "active" && r.Verification == "verified" {
+			unresolved = append(unresolved, r)
+		}
+	}
+	if !completed {
+		return nil, false
+	}
+	// If nothing at all resolved although assets were verified before, the resolver is the likely
+	// culprit, not a simultaneous disappearance of the whole attack surface.
+	if len(results) == 0 && verifiedBefore > 0 {
+		x.warn("no hostname resolved although %d were verified before; treated as a resolver failure, no asset was marked missing", verifiedBefore)
+		return nil, false
+	}
+	_ = capped
+	return unresolved, true
+}
+
+// reportedPassively reports whether a source other than DNS guessing or resolution named the asset.
+func (x *run) reportedPassively(ctx context.Context, assetID uuid.UUID) bool {
+	srcs, err := x.Q.ListAssetSources(ctx, assetID)
+	if err != nil {
+		return false
+	}
+	for _, s := range srcs {
+		if !strings.HasPrefix(s.ToolID, "dnsx") {
+			return true
+		}
+	}
+	return false
+}
+
+func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvableHostsRow, f tools.Finding, completed bool) {
+	host := row.Value
+	asset, ok := x.assets[assetKey(row.Type, host)]
+	if !ok {
+		a, err := x.Q.GetAssetByKey(ctx, db.GetAssetByKeyParams{ProjectID: x.project.ID, Type: row.Type, Value: host})
+		if err != nil {
+			return
+		}
+		asset = a
+		x.assets[assetKey(row.Type, host)] = a
+	}
+	// CDN/WAF: what dnsx recognised, or else the extra ranges (built in, plus the operator's own).
+	cdnName := f.CDNName
+	if cdnName == "" {
+		cdnName = tools.MatchCDN(append(append([]string{}, f.Records["A"]...), f.Records["AAAA"]...), x.cfg["dnsx"].List("extra_cdn_ranges"))
+	}
+	if x.matchesWildcard(host, f) {
+		x.mergeAttributes(ctx, asset, map[string]any{"wildcard_match": true})
+		// In a wildcard zone resolution proves nothing, so a guessed name is never an asset. A name an
+		// outside source has seen in use (certificate logs, passive DNS) is different: it is evidence
+		// that the name is real, so it is verified and goes on to the HTTP and vulnerability checks.
+		if !x.reportedPassively(ctx, asset.ID) {
+			x.count("wildcard_filtered", 1)
+			// Still record where the name points, so the inventory shows its addresses and CDN.
+			var addrs []string
+			for _, typ := range []string{"A", "AAAA"} {
+				for _, raw := range f.Records[typ] {
+					if v, ok := canonicalRecord(typ, raw); ok {
+						addrs = append(addrs, v)
+					}
+				}
+			}
+			sort.Strings(addrs)
+			_ = x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: addrs, CdnChecked: true, CdnName: truncate(cdnName, 60)})
+			return
+		}
+		x.count("wildcard_passive_accepted", 1)
+	}
+	hostFresh := row.Verification != "verified"
+	if row.Status == "inactive" {
+		if err := x.Q.ReactivateAsset(ctx, asset.ID); err == nil {
+			asset.Generation++
+			asset.Status = "active"
+			x.assets[assetKey(row.Type, host)] = asset
+			x.event(ctx, "ASSET_REDISCOVERED", "low", &asset, host+" resolves again after being inactive",
+				map[string]any{"status": "inactive"}, map[string]any{"status": "active"}, map[string]any{"module": p.module, "tool": p.tool}, "")
+		}
+	}
+	if hostFresh {
+		x.event(ctx, "ASSET_VERIFIED", "info", &asset, host+" verified by DNS resolution",
+			map[string]any{"verification": "unverified"}, map[string]any{"verification": "verified"}, map[string]any{"module": p.module, "tool": p.tool}, "")
+		x.count("newly_verified", 1)
+	}
+	if err := x.Q.MarkAssetVerified(ctx, asset.ID); err != nil {
+		x.log.Error("could not mark asset verified", "error", err.Error())
+	}
+	_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: asset.ID, ToolID: p.tool, Provider: ""})
+	x.observe(ctx, p, asset, map[string]any{"records": f.Records, "status": f.Status})
+
+	stored, err := x.Q.ListDNSRecordsForHost(ctx, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: host})
+	if err != nil {
+		x.log.Error("could not load stored DNS records", "error", err.Error())
+		return
+	}
+	storedByValue := map[string]db.Asset{}
+	prevIPs := map[string]bool{}
+	for _, s := range stored {
+		storedByValue[s.Value] = s
+		if s.Status == "active" && (strings.Contains(s.Value, " A ") || strings.Contains(s.Value, " AAAA ")) {
+			prevIPs[s.Value[strings.LastIndexByte(s.Value, ' ')+1:]] = true
+		}
+	}
+	observed := map[string]bool{}
+	curIPs := map[string]bool{}
+	types := make([]string, 0, len(f.Records))
+	for t := range f.Records {
+		types = append(types, t)
+	}
+	sort.Strings(types)
+	for _, typ := range types {
+		for _, rawV := range f.Records[typ] {
+			v, ok := canonicalRecord(typ, rawV)
+			if !ok {
+				x.count("records_rejected", 1)
+				continue
+			}
+			value := host + " " + typ + " " + v
+			if observed[value] {
+				continue
+			}
+			observed[value] = true
+			if typ == "A" || typ == "AAAA" {
+				curIPs[v] = true
+			}
+			rec, isNew, err := x.ensureAsset(ctx, "dns_record", value, asset.ScopeStatus, map[string]any{"host": host, "type": typ, "data": v}, false)
+			if err != nil {
+				continue
+			}
+			src := map[string]any{"module": p.module, "tool": p.tool}
+			switch {
+			case isNew && !hostFresh:
+				x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "New DNS record: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+			case !isNew && rec.Status == "inactive":
+				if err := x.Q.ReactivateAsset(ctx, rec.ID); err == nil {
+					rec.Generation++
+					rec.Status = "active"
+					x.assets[assetKey("dns_record", value)] = rec
+					x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "DNS record is back: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+				}
+			}
+			_ = x.Q.MarkAssetVerified(ctx, rec.ID)
+			_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: rec.ID, ToolID: p.tool, Provider: ""})
+			_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: asset.ID, ToAssetID: rec.ID, Type: "has_record"})
+			x.count("records_seen", 1)
+			switch typ {
+			case "A", "AAAA":
+				addr, _ := netip.ParseAddr(v)
+				ip, _, err := x.ensureAsset(ctx, "ip_address", v, x.scope.ClassifyAddr(addr), nil, false)
+				if err == nil {
+					_ = x.Q.MarkAssetVerified(ctx, ip.ID)
+					_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: ip.ID, ToolID: p.tool, Provider: ""})
+					_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: asset.ID, ToAssetID: ip.ID, Type: "resolves_to"})
+				}
+			case "CNAME":
+				// The alias target is recorded for context. If it is outside the authorized scope
+				// (a CDN, a SaaS provider) it stays out of scope and is never resolved or scanned.
+				sc := x.scope.ClassifyHost(v)
+				tgt, isNewTarget, err := x.ensureAsset(ctx, typeOf(v), v, sc, nil, false)
+				if err == nil {
+					_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: tgt.ID, ToolID: p.tool, Provider: "cname"})
+					_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: asset.ID, ToAssetID: tgt.ID, Type: "cname_to"})
+					if isNewTarget && sc == scope.InScope {
+						x.event(ctx, "ASSET_DISCOVERED", "medium", &tgt, "New subdomain "+v+" — alias target of "+host, nil,
+							map[string]any{"type": tgt.Type, "value": v, "scope_status": sc}, src, "")
+					}
+				}
+			}
+		}
+	}
+	// Where the name points right now, and whether those addresses belong to a CDN or WAF.
+	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: keys(curIPs),
+		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
+		x.log.Error("could not store host addresses", "error", err.Error())
+	}
+	// A stored record that a complete resolution no longer returns is counted as missing; it is
+	// only removed after the configured number of consecutive misses.
+	if completed {
+		for value, s := range storedByValue {
+			if observed[value] || s.Status != "active" {
+				continue
+			}
+			n, err := x.Q.IncrementAssetMiss(ctx, s.ID)
+			if err != nil {
+				continue
+			}
+			if n >= x.threshold {
+				if err := x.Q.DeactivateAsset(ctx, s.ID); err == nil {
+					delete(x.assets, assetKey("dns_record", value))
+					x.event(ctx, "DNS_RECORD_REMOVED", "low", &s, "DNS record removed: "+value,
+						map[string]any{"record": value}, nil, map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
+				}
+			} else if strings.Contains(value, " A ") || strings.Contains(value, " AAAA ") {
+				curIPs[value[strings.LastIndexByte(value, ' ')+1:]] = true // still counted until removal is confirmed
+			}
+		}
+	} else {
+		for ip := range prevIPs {
+			curIPs[ip] = true
+		}
+	}
+	if !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
+		prev, cur := keys(prevIPs), keys(curIPs)
+		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset,
+			fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", ")),
+			map[string]any{"addresses": prev}, map[string]any{"addresses": cur}, map[string]any{"module": p.module, "tool": p.tool},
+			strings.Join(prev, ",")+">"+strings.Join(cur, ","))
+	}
+}
+
+func sameSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// runLiveness asks, for names that returned nothing, whether they authoritatively do not exist.
+// Only that answer counts towards inactivity; silence, SERVFAIL, REFUSED and timeouts do not.
+func (x *run) runLiveness(ctx context.Context, p *plan, unresolved []db.ListResolvableHostsRow) {
+	byHost := map[string]db.ListResolvableHostsRow{}
+	hosts := make([]string, 0, len(unresolved))
+	for _, r := range unresolved {
+		byHost[r.Value] = r
+		hosts = append(hosts, r.Value)
+	}
+	gone := map[string]bool{}
+	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxNXDomainInvocation(x.Cfg.BinDir, dir, hosts, x.cfg["dnsx"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+		if _, known := byHost[h]; !ok || !known || f.Status != "NXDOMAIN" {
+			return false
+		}
+		x.mu.Lock()
+		gone[h] = true
+		x.mu.Unlock()
+		return true
+	})
+	if state != "COMPLETED" {
+		return // an incomplete check proves nothing
+	}
+	x.count("hosts_unanswered", len(hosts)-len(gone))
+	for h := range gone {
+		row := byHost[h]
+		n, err := x.Q.IncrementAssetMiss(ctx, row.ID)
+		if err != nil {
+			continue
+		}
+		x.count("hosts_missing", 1)
+		if n < x.threshold {
+			continue
+		}
+		if err := x.Q.DeactivateAsset(ctx, row.ID); err != nil {
+			continue
+		}
+		a := db.Asset{ID: row.ID, ProjectID: x.project.ID, Type: row.Type, Value: row.Value, Generation: row.Generation}
+		delete(x.assets, assetKey(row.Type, row.Value))
+		x.event(ctx, "ASSET_INACTIVE", "medium", &a,
+			fmt.Sprintf("%s no longer exists in DNS (NXDOMAIN in %d consecutive checks)", h, n),
+			map[string]any{"status": "active"}, map[string]any{"status": "inactive"},
+			map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
+		// Its records go with it; the host event already tells the story.
+		if recs, err := x.Q.ListDNSRecordsForHost(ctx, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: h}); err == nil {
+			for _, r := range recs {
+				if r.Status == "active" {
+					_ = x.Q.DeactivateAsset(ctx, r.ID)
+				}
+			}
+		}
+	}
+}
+
+func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome {
+	bg := context.WithoutCancel(ctx)
+	stats := map[string]any{"events": x.events, "warnings": x.warnings}
+	for k, v := range x.counters {
+		stats[k] = v
+	}
+	out := Outcome{Stats: stats}
+	completed, failed := 0, 0
+	for _, p := range plans {
+		switch p.state {
+		case "COMPLETED":
+			completed++
+		case "FAILED", "TIMED_OUT":
+			failed++
+			x.event(bg, "TOOL_FAILED", "medium", nil, fmt.Sprintf("%s (%s) did not complete: %s", p.tool, p.input, strings.ToLower(p.state)),
+				nil, map[string]any{"tool": p.tool, "input": p.input, "state": p.state}, map[string]any{"module": p.module, "tool": p.tool}, p.id.String())
+		}
+	}
+	cause := context.Cause(ctx)
+	switch {
+	case prepErr != nil:
+		out.State, out.Error = "FAILED", prepErr.Error()
+	case errors.Is(cause, ErrShutdown):
+		out.State = StateReleased
+		return out
+	case errors.Is(cause, ErrLeaseLost):
+		out.State, out.Error = StateReleased, "lease lost"
+		return out
+	case errors.Is(cause, ErrUserCancelled):
+		out.State, out.Error = "CANCELLED", "Cancelled by a user."
+	case ctx.Err() != nil:
+		out.State, out.Error = "TIMED_OUT", "The scan exceeded its time limit."
+	case completed == 0:
+		out.State, out.Error = "FAILED", "No tool completed successfully."
+	case failed > 0 || len(x.warnings) > 0:
+		out.State = "PARTIALLY_COMPLETED"
+	default:
+		out.State = "COMPLETED"
+	}
+	closeState := map[string]string{"CANCELLED": "CANCELLED", "TIMED_OUT": "TIMED_OUT"}[out.State]
+	if closeState == "" {
+		closeState = "SKIPPED"
+	}
+	_ = x.Q.CloseOpenToolExecutions(bg, db.CloseOpenToolExecutionsParams{State: closeState, Detail: "Not run: the scan ended first.", ScanID: x.scan.ID})
+	switch out.State {
+	case "COMPLETED", "PARTIALLY_COMPLETED":
+		x.event(bg, "SCAN_COMPLETED", "info", nil, "Scan finished: "+strings.ToLower(strings.ReplaceAll(out.State, "_", " ")), nil, stats, nil, "done")
+	case "FAILED", "TIMED_OUT":
+		x.event(bg, "SCAN_FAILED", "high", nil, "Scan "+strings.ToLower(strings.ReplaceAll(out.State, "_", " "))+": "+out.Error, nil,
+			map[string]any{"state": out.State, "error": out.Error}, nil, "done")
+	}
+	return out
+}
+
+// Finalize persists a scan's outcome and, in the same transaction, queues the notifications it
+// produced (transactional outbox). It returns false if this worker no longer owns the scan.
+func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, out Outcome) (bool, error) {
+	ctx = context.WithoutCancel(ctx)
+	if out.State == StateReleased {
+		n, err := r.Q.ReleaseScan(ctx, db.ReleaseScanParams{ID: scan.ID, WorkerID: workerID})
+		_ = r.Q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Interrupted: the worker stopped. The scan will run again.", ScanID: scan.ID})
+		return n == 1, err
+	}
+	stats, _ := json.Marshal(out.Stats)
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	q := r.Q.WithTx(tx)
+	n, err := q.FinishScan(ctx, db.FinishScanParams{State: out.State, Error: truncate(out.Error, 500), Stats: stats, ID: scan.ID, WorkerID: workerID})
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	usable := out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED"
+	if err := q.MarkProjectScanned(ctx, db.MarkProjectScannedParams{BaselineDone: usable, ID: scan.ProjectID}); err != nil {
+		return false, err
+	}
+	project, err := q.GetProject(ctx, scan.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	events, err := q.ListEvents(ctx, db.ListEventsParams{ProjectID: &scan.ProjectID, ScanID: &scan.ID, RowLimit: 5000})
+	if err != nil {
+		return false, err
+	}
+	channels, err := q.ListChannelsForProject(ctx, &scan.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	// New subdomains are announced together with what the vulnerability check found on them.
+	reports := map[uuid.UUID]notify.HostReport{}
+	if int(project.MaxIntrusiveness) >= tools.Vuln && len(channels) > 0 {
+		checked, err := q.ListVulnCheckedHosts(ctx, scan.ID)
+		if err != nil {
+			return false, err
+		}
+		vulns, err := q.ListScanVulnerabilities(ctx, scan.ID)
+		if err != nil {
+			return false, err
+		}
+		isChecked := map[uuid.UUID]bool{}
+		for _, id := range checked {
+			isChecked[id] = true
+		}
+		for _, e := range events {
+			if e.Type == "ASSET_DISCOVERED" && e.AssetID != nil {
+				reports[*e.AssetID] = notify.HostReport{Checked: isChecked[*e.AssetID]}
+			}
+		}
+		for _, v := range vulns {
+			if rep, ok := reports[v.AssetID]; ok {
+				rep.Findings = append(rep.Findings, fmt.Sprintf("[%s] %s — %s", v.Severity, v.Name, v.MatchedAt))
+				reports[v.AssetID] = rep
+			}
+		}
+	}
+	for _, ch := range channels {
+		var matched []db.ListEventsRow
+		for _, e := range events {
+			if e.Baseline && !project.NotifyBaseline {
+				continue
+			}
+			if notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {
+				matched = append(matched, e)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		body := notify.ScanDigest(project.Name, out.State, time.Now().UTC(), matched, reports)
+		if _, err := q.InsertScanDelivery(ctx, db.InsertScanDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
+			ProjectID: &scan.ProjectID, ScanID: &scan.ID, EventCount: int32(len(matched)), Body: body}); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
+}
+
+// ---------- active probing (intrusiveness level 2) ----------
+
+var cgnatRange = netip.MustParsePrefix("100.64.0.0/10")
+
+func internalAddr(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return true
+	}
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast() || cgnatRange.Contains(a)
+}
+
+// probeHosts returns the hostnames that may be actively probed: in scope, verified, active, and not
+// pointing at an internal address (an external-attack-surface tool must not scan the network it
+// runs in unless the operator explicitly allows it).
+func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
+	rows, err := x.Q.ListProbeHosts(ctx, x.project.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := rows[:0]
+	for _, r := range rows {
+		if x.scope.ClassifyHost(r.Value) != scope.InScope {
+			continue
+		}
+		internal := false
+		for _, ip := range r.Ips {
+			internal = internal || internalAddr(ip)
+		}
+		if internal && !x.Cfg.AllowInternalProbe {
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "resolves to an internal address", AssetID: r.ID})
+			x.count("probe_skipped_internal", 1)
+			continue
+		}
+		out = append(out, r)
+	}
+	if limit := x.Cfg.MaxHostsPerScan; limit > 0 && len(out) > limit {
+		x.warn("%d hosts qualify for probing but only %d are probed per scan (limit)", len(out), limit)
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// runPorts scans the open TCP ports of hosts that are not behind a CDN or WAF.
+func (x *run) runPorts(ctx context.Context, p *plan) {
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return
+	}
+	byHost := map[string]db.ListProbeHostsRow{}
+	byIP := map[string][]string{}
+	var targets, addrs []string
+	hadPorts := false
+	for _, r := range rows {
+		if r.CdnName != "" {
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "behind " + r.CdnName + " (CDN/WAF)", AssetID: r.ID})
+			x.count("ports_skipped_cdn", 1)
+			continue
+		}
+		byHost[r.Value] = r
+		targets = append(targets, r.Value)
+		hadPorts = hadPorts || len(r.Ports) > 0
+		for _, ip := range r.Ips {
+			if len(byIP[ip]) == 0 {
+				addrs = append(addrs, ip) // each address is scanned once, however many names share it
+			}
+			byIP[ip] = append(byIP[ip], r.Value)
+		}
+	}
+	if len(targets) == 0 {
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "No host to scan: every verified host is behind a CDN/WAF or on an internal address.")
+		return
+	}
+	found := map[string]map[int32]bool{}
+	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.NaabuInvocation(x.Cfg.BinDir, dir, addrs, x.cfg["naabu"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseNaabuLine(line)
+		if !ok {
+			return false
+		}
+		ip := f.IP
+		if ip == "" {
+			ip = f.Host
+		}
+		if a, err := netip.ParseAddr(ip); err == nil {
+			ip = a.Unmap().String()
+		}
+		hosts := byIP[ip]
+		if len(hosts) == 0 {
+			return false // the tool reported something it was not asked about
+		}
+		x.mu.Lock()
+		for _, h := range hosts {
+			if found[h] == nil {
+				found[h] = map[int32]bool{}
+			}
+			found[h][int32(f.Port)] = true
+		}
+		x.mu.Unlock()
+		return true
+	})
+	if state != "COMPLETED" {
+		return // an incomplete scan says nothing about which ports are closed
+	}
+	if len(found) == 0 && hadPorts {
+		x.warn("the port scan found no open port on any host although ports were open before; treated as a scanner failure, nothing was changed")
+		return
+	}
+	for _, host := range targets {
+		r := byHost[host]
+		ports := make([]int32, 0, len(found[host]))
+		for port := range found[host] {
+			ports = append(ports, port)
+		}
+		sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+		if r.PortsCheckedAt != nil { // not the first look at this host: report what changed
+			a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+			prev := map[int32]bool{}
+			for _, port := range r.Ports {
+				prev[port] = true
+			}
+			src := map[string]any{"module": p.module, "tool": p.tool}
+			for _, port := range ports {
+				if !prev[port] {
+					x.event(ctx, "PORT_OPENED", "medium", &a, fmt.Sprintf("Port %d is now open on %s%s", port, host, serviceHint(port)),
+						map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
+				}
+			}
+			for _, port := range r.Ports {
+				if !found[host][port] {
+					x.event(ctx, "PORT_CLOSED", "low", &a, fmt.Sprintf("Port %d is no longer open on %s", port, host),
+						map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
+				}
+			}
+		}
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(r.Tech, "", ports), AssetID: r.ID}); err != nil {
+			x.log.Error("could not store open ports", "error", err.Error())
+		}
+		x.count("open_ports", len(ports))
+	}
+	x.count("hosts_port_scanned", len(targets))
+}
+
+func serviceHint(port int32) string {
+	if s := tools.PortService[int(port)]; s != "" {
+		return " (usually " + s + ")"
+	}
+	return ""
+}
+
+// Ports where an HTTP request is pointless or impolite; the HTTP probe leaves them alone.
+var notHTTP = map[int32]bool{21: true, 22: true, 23: true, 25: true, 53: true, 110: true, 143: true, 445: true, 465: true, 587: true, 993: true,
+	995: true, 1433: true, 1521: true, 3306: true, 3389: true, 5432: true, 5672: true, 5900: true, 6379: true, 9092: true, 11211: true, 27017: true}
+
+type httpEndpoint struct {
+	URL    string   `json:"url"`
+	Status int      `json:"status"`
+	Title  string   `json:"title"`
+	Server string   `json:"server"`
+	Tech   []string `json:"tech"`
+}
+
+// runHTTP requests the web pages of the probe hosts: status, title, server, technologies, CDN.
+func (x *run) runHTTP(ctx context.Context, p *plan) {
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return
+	}
+	if len(rows) == 0 {
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "No verified host to probe.")
+		return
+	}
+	cfg := x.cfg["httpx"]
+	byHost := map[string]db.ListProbeHostsRow{}
+	var targets []string
+	wasUp := false
+	for _, r := range rows {
+		byHost[r.Value] = r
+		wasUp = wasUp || (r.HttpUp != nil && *r.HttpUp)
+		targets = append(targets, r.Value)
+		seen := map[string]bool{"80": true, "443": true}
+		n := 0
+		for _, port := range r.Ports {
+			ps := fmt.Sprint(port)
+			if !seen[ps] && !notHTTP[port] && n < 10 {
+				seen[ps] = true
+				targets = append(targets, r.Value+":"+ps)
+				n++
+			}
+		}
+		for _, ps := range cfg.List("extra_ports") {
+			if !seen[ps] && !strings.Contains(ps, "-") {
+				seen[ps] = true
+				targets = append(targets, r.Value+":"+ps)
+			}
+		}
+	}
+	results := map[string][]tools.Finding{}
+	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
+		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"))
+	}, func(line []byte) bool {
+		f, ok := tools.ParseHttpxLine(line)
+		if !ok {
+			return false
+		}
+		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+		if _, known := byHost[h]; !known {
+			return false
+		}
+		x.mu.Lock()
+		results[h] = append(results[h], f)
+		x.mu.Unlock()
+		return !f.Failed
+	})
+	if state != "COMPLETED" {
+		return
+	}
+	anyUp := false
+	for _, fs := range results {
+		for _, f := range fs {
+			anyUp = anyUp || !f.Failed
+		}
+	}
+	if !anyUp && wasUp {
+		x.warn("no host answered HTTP although some did before; treated as a probe failure, nothing was changed")
+		return
+	}
+	for _, r := range rows {
+		var ok []tools.Finding
+		cdn := ""
+		for _, f := range results[r.Value] {
+			if f.CDNName != "" {
+				cdn = f.CDNName
+			}
+			if !f.Failed {
+				ok = append(ok, f)
+			}
+		}
+		sort.Slice(ok, func(i, j int) bool {
+			si, sj := strings.HasPrefix(ok[i].URL, "https://"), strings.HasPrefix(ok[j].URL, "https://")
+			if si != sj {
+				return si
+			}
+			return len(ok[i].URL) < len(ok[j].URL) || (len(ok[i].URL) == len(ok[j].URL) && ok[i].URL < ok[j].URL)
+		})
+		up := len(ok) > 0
+		var status *int32
+		var primary tools.Finding
+		techSet := map[string]bool{}
+		endpoints := []httpEndpoint{}
+		if up {
+			primary = ok[0]
+			for _, f := range ok {
+				if f.StatusCode < 400 {
+					primary = f
+					break
+				}
+			}
+			st := int32(primary.StatusCode)
+			status = &st
+			for _, f := range ok {
+				for _, t := range f.Tech {
+					techSet[truncate(t, 80)] = true
+				}
+				if len(endpoints) < 12 {
+					endpoints = append(endpoints, httpEndpoint{URL: truncate(f.URL, 300), Status: f.StatusCode, Title: truncate(f.Title, 200),
+						Server: truncate(f.Server, 100), Tech: f.Tech})
+				}
+			}
+		}
+		tech := keys(techSet)
+		for i, t := range tech {
+			tech[i] = strings.Replace(t, ":", " ", 1) // "Nginx:1.30.6" reads better as "Nginx 1.30.6"
+		}
+		if r.HttpCheckedAt != nil { // not the first look: report changes
+			a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+			prevUp := r.HttpUp != nil && *r.HttpUp
+			prevStatus := int32(0)
+			if r.HttpStatus != nil {
+				prevStatus = *r.HttpStatus
+			}
+			src := map[string]any{"module": p.module, "tool": p.tool}
+			switch {
+			case prevUp && !up:
+				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s stopped answering HTTP (was %d)", r.Value, prevStatus),
+					map[string]any{"up": true, "status": prevStatus}, map[string]any{"up": false}, src, "down|"+x.scan.ID.String())
+			case !prevUp && up:
+				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s now answers HTTP (%d)", r.Value, *status),
+					map[string]any{"up": false}, map[string]any{"up": true, "status": *status}, src, "up|"+x.scan.ID.String())
+			case up && prevStatus != *status:
+				x.event(ctx, "HTTP_STATUS_CHANGED", "low", &a, fmt.Sprintf("%s now returns HTTP %d (was %d)", r.Value, *status, prevStatus),
+					map[string]any{"status": prevStatus}, map[string]any{"status": *status}, src, fmt.Sprintf("%d|%s", *status, x.scan.ID))
+			}
+		}
+		raw, _ := json.Marshal(endpoints)
+		tech2 := make([]string, 0, len(tech))
+		for t := range techSet {
+			tech2 = append(tech2, t)
+		}
+		if err := x.Q.SetHostHTTP(ctx, db.SetHostHTTPParams{HttpUp: &up, HttpStatus: status, HttpUrl: truncate(primary.URL, 300),
+			HttpTitle: truncate(primary.Title, 200), HttpServer: truncate(primary.Server, 100), HttpEndpoints: raw, Tech: tech,
+			Services: tools.Services(tech2, primary.Server, r.Ports), CdnSeen: len(results[r.Value]) > 0, CdnName: truncate(cdn, 60), AssetID: r.ID}); err != nil {
+			x.log.Error("could not store HTTP probe result", "error", err.Error())
+		}
+		if up {
+			x.count("hosts_http_up", 1)
+		}
+	}
+	x.count("hosts_http_probed", len(rows))
+}
+
+// ---------- vulnerability assessment (intrusiveness level 3) ----------
+
+// nucleiMu serialises template updates and checks within one worker: both use the same directory.
+var nucleiMu sync.Mutex
+
+func (r *Runner) nucleiHome() string {
+	if r.Cfg.ToolDataDir == "" {
+		return ""
+	}
+	return r.Cfg.ToolDataDir + "/nuclei"
+}
+
+// recordTemplateState stores what this worker knows about the Nuclei installation and re-indexes
+// the template catalogue when the installed version is not the indexed one. It returns the
+// installed template version ("" = none).
+func (r *Runner) recordTemplateState(ctx context.Context, started time.Time, ok bool, errText string) string {
+	home := r.nucleiHome()
+	ver := tools.NucleiTemplatesVersion(home)
+	if ver == "unknown" {
+		ver = "" // an incomplete installation is not a version
+	}
+	if err := r.Q.SetNucleiState(ctx, db.SetNucleiStateParams{EngineVersion: r.Installed()["nuclei"].Version, LastError: truncate(errText, 300),
+		Ok: ok, TemplatesVersion: ver, WorkerID: r.WorkerID, StartedAt: started}); err != nil {
+		r.Log.Error("could not record the Nuclei state", "error", err.Error())
+		return ver
+	}
+	if !tools.NucleiTemplatesUsable(home) {
+		return ver
+	}
+	if st, err := r.Q.GetNucleiState(ctx); err == nil && (st.IndexedVersion != ver || st.TemplatesTotal == 0) {
+		r.indexTemplates(ctx, home, ver)
+	}
+	return ver
+}
+
+func (r *Runner) indexTemplates(ctx context.Context, home, ver string) {
+	started := time.Now()
+	list, err := tools.ScanTemplates(tools.NucleiTemplatesDir(home))
+	if err != nil || len(list) == 0 {
+		r.Log.Warn("template catalogue not indexed", "templates", len(list), "error", fmt.Sprint(err))
+		return
+	}
+	rows := make([]db.InsertNucleiTemplatesParams, 0, len(list))
+	for _, t := range list {
+		rows = append(rows, db.InsertNucleiTemplatesParams{Path: t.Path, TemplateID: t.ID, Name: t.Name, Severity: t.Severity, Protocol: t.Protocol,
+			Category: t.Category, Tags: nonNil(t.Tags), Authors: nonNil(t.Authors), Description: t.Description, Refs: nonNil(t.References), Verified: t.Verified})
+	}
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx)
+	q := r.Q.WithTx(tx)
+	if err := q.DeleteNucleiTemplates(ctx); err != nil {
+		r.Log.Error("template catalogue not indexed", "error", err.Error())
+		return
+	}
+	if _, err := q.InsertNucleiTemplates(ctx, rows); err != nil {
+		r.Log.Error("template catalogue not indexed", "error", err.Error())
+		return
+	}
+	if err := q.SetNucleiIndexed(ctx, db.SetNucleiIndexedParams{IndexedVersion: ver, TemplatesTotal: int32(len(rows))}); err != nil {
+		return
+	}
+	if err := tx.Commit(ctx); err == nil {
+		r.Log.Info("template catalogue indexed", "templates", len(rows), "version", ver, "duration_ms", time.Since(started).Milliseconds())
+	}
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// UpdateTemplates updates the Nuclei templates outside a scan (the manual "update now" and the
+// automatic background update) and refreshes the catalogue.
+func (r *Runner) UpdateTemplates(ctx context.Context) error {
+	home := r.nucleiHome()
+	if home == "" {
+		return errors.New("no persistent tool data directory is configured")
+	}
+	if !r.Installed()["nuclei"].Installed {
+		return errors.New("nuclei is not installed on this worker")
+	}
+	nucleiMu.Lock()
+	defer nucleiMu.Unlock()
+	started := time.Now()
+	_ = r.Q.SetNucleiUpdating(ctx, r.WorkerID)
+	dir, err := os.MkdirTemp("", "wt-ut-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	errText := ""
+	// On a fresh installation Nuclei's first run has been seen to leave the template directory
+	// without its version record (lab, v3.11.1); a second run completes it. Try twice.
+	for attempt := 1; attempt <= 2; attempt++ {
+		errText = ""
+		inv, err := tools.NucleiUpdateInvocation(r.Cfg.BinDir, dir, home)
+		if err != nil {
+			errText = err.Error()
+			break
+		}
+		res := tools.Run(ctx, inv, 15*time.Minute, nil, nil)
+		switch {
+		case res.Err != nil:
+			errText = "the update did not complete: " + res.Err.Error()
+		case !tools.NucleiTemplatesUsable(home):
+			errText = "the templates were not installed completely (does this worker reach github.com?)"
+		}
+		r.Log.Info("template update run", "attempt", attempt, "exit_code", res.ExitCode, "error", errText, "stderr_tail", truncate(res.Stderr, 600))
+		if errText == "" || ctx.Err() != nil {
+			break
+		}
+	}
+	ver := r.recordTemplateState(context.WithoutCancel(ctx), started, errText == "", errText)
+	r.Log.Info("template update finished", "templates_version", ver, "error", errText, "duration_ms", time.Since(started).Milliseconds())
+	if errText != "" {
+		return errors.New(errText)
+	}
+	return nil
+}
+
+// runNucleiUpdate brings the Nuclei templates up to date as a step of a scan. It returns whether
+// templates are installed afterwards: a failed update with templates already present is a warning,
+// not a stop.
+func (x *run) runNucleiUpdate(ctx context.Context, p *plan) bool {
+	home := x.nucleiHome()
+	nucleiMu.Lock()
+	defer nucleiMu.Unlock()
+	before := tools.NucleiTemplatesVersion(home)
+	if before == "unknown" {
+		before = "" // an incomplete installation: treat as not installed
+	}
+	if !x.cfg["nuclei"].Bool("update_before_scan") && before != "" {
+		_ = x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id})
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "Not updated: updating before every check is switched off in the Nuclei settings. Installed templates: "+before+".")
+		return ctx.Err() == nil
+	}
+	ready := false
+	started := time.Now()
+	state, res := x.runToolT(ctx, p, 15*time.Minute, func(dir string) (tools.Invocation, error) {
+		return tools.NucleiUpdateInvocation(x.Cfg.BinDir, dir, home)
+	}, nil, func(state *string, res tools.Result) string {
+		now := tools.NucleiTemplatesVersion(home)
+		if now == "unknown" {
+			now = ""
+		}
+		ready = now != ""
+		switch {
+		case *state == "COMPLETED" && now == "":
+			*state = "FAILED"
+			return "The templates could not be installed. Does this worker reach github.com?"
+		case *state == "COMPLETED" && before == "":
+			return "Templates installed (" + now + ")."
+		case *state == "COMPLETED" && before != now:
+			return "Templates updated from " + before + " to " + now + "."
+		case *state == "COMPLETED":
+			return "Templates are up to date (" + now + ")."
+		case ready && *state != "CANCELLED":
+			x.warn("the Nuclei templates could not be updated; the check used the templates already installed (%s)", now)
+			return "Update failed; continuing with the installed templates (" + now + ")."
+		}
+		return ""
+	})
+	errText := ""
+	if state != "COMPLETED" {
+		errText = "the update did not complete (" + strings.ToLower(state) + ")"
+		if res.Err != nil {
+			errText += ": " + x.redact(res.Err.Error())
+		}
+	}
+	if state != "CANCELLED" {
+		x.recordTemplateState(context.WithoutCancel(ctx), started, state == "COMPLETED", errText)
+	}
+	return ready && ctx.Err() == nil
+}
+
+// findingEndpoint is the part of a match location that identifies a finding: scheme://host[:port].
+// The path is evidence, not identity (a template may match through a different path next time).
+func findingEndpoint(matchedAt, host string) string {
+	if t, h, ok := tools.NucleiTarget(matchedAt); ok && h == host {
+		return t
+	}
+	return host
+}
+
+func title(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// runNuclei is the vulnerability assessment of a scan. It works from what the earlier steps
+// established — verified, in-scope hostnames and the web addresses the HTTP probe found on them —
+// and records for every host whether it was checked and, if not, why. Findings are stored as they
+// arrive, so an interrupted check keeps them; only a completed check can count towards resolving a
+// finding that is no longer reported.
+func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
+	bg := context.WithoutCancel(ctx)
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return
+	}
+	cfg := x.cfg["nuclei"]
+	home := x.nucleiHome()
+	tplVersion := tools.NucleiTemplatesVersion(home)
+	var projectPolicy map[string]any
+	if len(x.project.VulnPolicy) > 0 {
+		_ = json.Unmarshal(x.project.VulnPolicy, &projectPolicy)
+	}
+	policy := tools.ResolveNucleiPolicy(cfg, projectPolicy)
+
+	aliasOf := map[uuid.UUID]string{}
+	if !cfg.Bool("check_third_party_hosted") {
+		if al, err := x.Q.ListThirdPartyAliases(ctx, x.project.ID); err == nil {
+			for _, a := range al {
+				aliasOf[a.AssetID] = a.Target
+			}
+		}
+	}
+	byHost := map[string]db.ListProbeHostsRow{}
+	skipped := map[string][]uuid.UUID{} // reason -> hosts
+	var targets []string
+	var ids []uuid.UUID
+	for _, r := range rows {
+		switch target, isAlias := aliasOf[r.ID]; {
+		case r.HttpCheckedAt == nil:
+			skipped["not probed for HTTP yet"] = append(skipped["not probed for HTTP yet"], r.ID)
+			continue
+		case r.HttpUp == nil || !*r.HttpUp:
+			skipped["does not answer HTTP"] = append(skipped["does not answer HTTP"], r.ID)
+			continue
+		case isAlias && r.CdnName == "":
+			reason := "alias of " + truncate(target, 120) + ", which is outside the project's scope (third-party hosting)"
+			skipped[reason] = append(skipped[reason], r.ID)
+			continue
+		}
+		var endpoints []httpEndpoint
+		_ = json.Unmarshal(r.HttpEndpoints, &endpoints)
+		urls := []string{r.HttpUrl}
+		for _, e := range endpoints {
+			urls = append(urls, e.URL)
+		}
+		seen := map[string]bool{}
+		for _, u := range urls {
+			t, host, ok := tools.NucleiTarget(u)
+			if !ok || host != r.Value || seen[t] || len(seen) >= 6 {
+				continue
+			}
+			seen[t] = true
+			targets = append(targets, t)
+		}
+		if len(seen) > 0 {
+			byHost[r.Value] = r
+			ids = append(ids, r.ID)
+		} else {
+			skipped["no usable web address"] = append(skipped["no usable web address"], r.ID)
+		}
+	}
+	nSkipped := 0
+	var reasons []string
+	for reason, list := range skipped {
+		nSkipped += len(list)
+		reasons = append(reasons, fmt.Sprintf("%d %s", len(list), reason))
+		if err := x.Q.SetHostsVulnStatus(bg, db.SetHostsVulnStatusParams{Status: "skipped", Detail: truncate(reason, 300), ScanID: x.scan.ID,
+			TemplatesVersion: tplVersion, AssetIds: list}); err != nil {
+			x.log.Error("could not record assessment coverage", "error", err.Error())
+		}
+	}
+	sort.Strings(reasons)
+	x.count("hosts_vuln_skipped", nSkipped)
+	// Coverage depends on the HTTP probe: say so when it did not do its part in this scan.
+	prereq := ""
+	switch httpState {
+	case "COMPLETED":
+	case "":
+		prereq = "The HTTP probe (httpx) did not run in this scan, so only web servers known from earlier scans were checked."
+	default:
+		prereq = "The HTTP probe did not complete in this scan (" + strings.ToLower(strings.ReplaceAll(httpState, "_", " ")) + "), so only web servers known from earlier scans were checked; new hosts may be missing."
+	}
+	if prereq != "" {
+		x.warn("vulnerability assessment coverage is reduced: %s", prereq)
+	}
+	coverage := func(checked string) string {
+		d := checked
+		if nSkipped > 0 {
+			d += fmt.Sprintf(" Not checked: %s.", strings.Join(reasons, "; "))
+		}
+		if prereq != "" {
+			d += " " + prereq
+		}
+		return strings.TrimSpace(d)
+	}
+	if len(targets) == 0 {
+		_ = x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id})
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, coverage("No in-scope host with a web server to check."))
+		return
+	}
+	nucleiMu.Lock()
+	defer nucleiMu.Unlock()
+	var last tools.NucleiStats
+	state, _ := x.runToolT(ctx, p, time.Duration(cfg.Int("max_minutes"))*time.Minute, func(dir string) (tools.Invocation, error) {
+		inv, err := tools.NucleiInvocation(x.Cfg.BinDir, dir, home, targets, cfg, policy, x.cfg["dnsx"].List("resolvers"))
+		inv.OnStderr = func(line []byte) {
+			if st, ok := tools.ParseNucleiStats(line); ok {
+				last = st
+				x.step(ctx, fmt.Sprintf("Checking for vulnerabilities — %d%% (%d of %d requests, %d findings so far)", st.Percent, st.Requests, st.Total, st.Matched))
+			}
+		}
+		return inv, err
+	}, func(line []byte) bool {
+		f, ok := tools.ParseNucleiLine(line)
+		if !ok || f.Vuln == nil {
+			return false
+		}
+		r, known := byHost[f.Host]
+		if !known {
+			return false // not a host this check was asked about
+		}
+		v := f.Vuln
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		row, err := x.Q.UpsertVulnerability(ctx, db.UpsertVulnerabilityParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, AssetID: r.ID,
+			TemplateID: v.TemplateID, Matcher: truncate(v.Matcher, 200), MatchedAt: truncate(v.MatchedAt, 500), Name: truncate(v.Name, 300),
+			Severity: v.Severity, Description: truncate(v.Description, 2000), Tags: nonNil(v.Tags), Refs: nonNil(v.References), Extracted: nonNil(v.Extracted),
+			ScanID: &x.scan.ID, TemplatesVersion: tplVersion, EngineVersion: x.versions[p.tool], Endpoint: findingEndpoint(v.MatchedAt, f.Host)})
+		if err != nil {
+			x.log.Error("could not store vulnerability", "error", err.Error())
+			return false
+		}
+		_ = x.Q.InsertVulnerabilitySighting(ctx, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: tplVersion})
+		x.count("vulnerabilities_seen", 1)
+		if row.Triage != "none" {
+			return true // a person already decided about this finding: recorded, not announced again
+		}
+		a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+		summary := fmt.Sprintf("%s: %s — %s", title(v.Severity), v.Name, truncate(v.MatchedAt, 200))
+		if row.Generation > 1 {
+			summary += " (back after being resolved)"
+		}
+		x.event(ctx, "VULNERABILITY_FOUND", v.Severity, &a, summary, nil,
+			map[string]any{"vulnerability_id": row.ID, "template_id": v.TemplateID, "name": v.Name, "severity": v.Severity, "matched_at": v.MatchedAt,
+				"templates_version": tplVersion},
+			map[string]any{"module": p.module, "tool": p.tool}, fmt.Sprintf("%s|%d", row.ID, row.Generation))
+		return true
+	}, func(state *string, _ tools.Result) string {
+		checked := fmt.Sprintf("%d host(s), %d web address(es) checked with templates %s", len(ids), len(targets), tplVersion)
+		if last.Total > 0 {
+			checked += fmt.Sprintf(" (%d requests)", last.Requests)
+		}
+		if *state != "COMPLETED" {
+			checked = "Interrupted: " + checked + "; findings so far were kept"
+		}
+		return coverage(checked + ".")
+	})
+	if state != "COMPLETED" {
+		_ = x.Q.SetHostsVulnStatus(bg, db.SetHostsVulnStatusParams{Status: "incomplete", Detail: "the check was interrupted (" + strings.ToLower(strings.ReplaceAll(state, "_", " ")) + ")",
+			ScanID: x.scan.ID, TemplatesVersion: tplVersion, AssetIds: ids})
+		x.warn("the vulnerability check did not complete (%s); findings made so far were kept and nothing was marked resolved", strings.ToLower(strings.ReplaceAll(state, "_", " ")))
+		return
+	}
+	if err := x.Q.SetHostsVulnStatus(bg, db.SetHostsVulnStatusParams{Status: "checked", Detail: "", ScanID: x.scan.ID, TemplatesVersion: tplVersion, AssetIds: ids}); err != nil {
+		x.log.Error("could not record checked hosts", "error", err.Error())
+	}
+	x.count("hosts_vuln_checked", len(ids))
+	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID})
+	if err != nil {
+		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())
+		return
+	}
+	hostOf := map[uuid.UUID]db.ListProbeHostsRow{}
+	for _, r := range byHost {
+		hostOf[r.ID] = r
+	}
+	for _, m := range missed {
+		if m.Misses < x.threshold {
+			continue
+		}
+		if err := x.Q.ResolveVulnerability(bg, m.ID); err != nil {
+			continue
+		}
+		r := hostOf[m.AssetID]
+		a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+		x.event(bg, "VULNERABILITY_RESOLVED", m.Severity, &a,
+			fmt.Sprintf("No longer found: %s — %s (not reported in %d consecutive checks)", m.Name, truncate(m.MatchedAt, 200), m.Misses),
+			map[string]any{"status": "open"}, map[string]any{"status": "resolved", "vulnerability_id": m.ID, "template_id": m.TemplateID},
+			map[string]any{"module": p.module, "tool": p.tool}, fmt.Sprintf("%s|%d", m.ID, m.Generation))
+		x.count("vulnerabilities_resolved", 1)
+	}
+}

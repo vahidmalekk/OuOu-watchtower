@@ -1,0 +1,244 @@
+# Using Watchtower
+
+Only add targets you own or have written permission to assess.
+
+## 1. Start it
+
+```sh
+cd /opt/watchtower
+docker compose up -d --build
+docker compose ps                     # api, frontend, postgres, worker should be running
+```
+
+The interface listens on `127.0.0.1:8080` (change with `WATCHTOWER_BIND_ADDRESS` / `WATCHTOWER_PORT` in
+`.env`). From a laptop: `ssh -L 8080:127.0.0.1:8080 user@server`, then open `http://127.0.0.1:8080`.
+
+On a brand-new instance, create the first administrator with the one-time code from
+`docker compose logs api | grep one_time_setup_code`.
+
+## 2. Check the tools (Tools page)
+
+Each tool shows whether it is installed on the workers and which version was detected. Subfinder and dnsx
+ship inside the worker image; nothing is installed by hand.
+
+- **Enable / Disable** switches a tool off for every project. The dialog says what you lose.
+- **Settings** are limited to the listed fields and validated; there is no free-form argument box.
+- dnsx **Resolvers**: leave empty to use dnsx's public resolver list, or enter your own (one IP per line).
+
+## 3. Add API keys (API Credentials page, administrators)
+
+The provider list is read from the installed Subfinder, so it matches what the tool can use. Click
+**Add key**, paste the key (`id:secret` for providers that need two values) and store it. Keys are
+encrypted, never displayed again, and used from the next scan. Subfinder works without keys, but many
+sources return nothing without one.
+
+## 4. Add a notification channel (Notifications page)
+
+- **Mattermost**: create an *incoming webhook* in Mattermost and paste its URL.
+- **Telegram**: create a bot with @BotFather, add it to your chat or group, and enter the bot token and
+  the chat ID (numeric, may start with `-`, or `@channelname`).
+  Instead of (or besides) one chat ID, tick **Also send to everyone who starts the bot**: every person who
+  opens the bot in Telegram and presses Start, and every group the bot is added to, becomes a recipient.
+  - **Recipients** (button on the channel's row) lists them with their **Telegram ID**, name, status and
+    the time of their last message. By default a new person is *Waiting for approval* until you press
+    **Approve**; untick "New people must be approved here…" only if anyone who finds the bot may read your
+    findings. **Remove** takes someone off the list for good (pressing Start again does not bring them
+    back; **Allow again** does).
+  - A person can send `/stop` to the bot, or block it: they show as *Stopped the bot* and receive nothing
+    until they press Start again (and are approved again).
+  - **Delivery history → Message** shows, for every message, the Telegram IDs it was sent to and which
+    of them Telegram refused.
+  - Use a bot that only Watchtower uses, and one channel per bot: Telegram hands a bot's incoming
+    messages to one reader only. It can take up to about 10 seconds until someone who pressed Start
+    appears in the list.
+- **Webhook**: any HTTPS endpoint; it receives `{"source":"watchtower","text":"…","sent_at":"…"}`.
+
+Choose whether the channel applies to all projects or one, the minimum severity and the event types, then
+press **Test**. **Report vulnerabilities from** is a separate setting: it decides from which severity
+(info, low, medium, high, critical — or off) findings of the vulnerability check are sent to this channel,
+whatever the other two filters say. The default is medium. A worker sends the test message and the page shows the result.
+
+Destinations must be public HTTPS addresses. For a self-hosted Mattermost on an internal network, list
+that network in `WATCHTOWER_NOTIFY_ALLOW_CIDRS` in `.env` (and set `WATCHTOWER_NOTIFY_ALLOW_HTTP=true`
+only if it has no TLS), then `docker compose up -d`.
+
+## 5. Create a project (Projects → New project)
+
+1. **General** — name, description, tags, time zone.
+2. **Targets and scope** — one target per line (type is detected), or import a text file. Add exclusions
+   for anything that must never be touched. Continue checks every line and shows what was understood.
+   Exclusions can be:
+   - a name — `legacy.example.com` excludes it and everything beneath it;
+   - a pattern with `*` — `review-*` excludes every name with a label starting with `review-` (for
+     example `review-fix-search.stg.example.com`); `review-*.stg.example.com` limits it to that zone;
+     `*-preview.example.com` works too. A pattern needs at least three letters or digits;
+   - an address or range — `203.0.113.9`, `203.0.113.128/25`.
+
+   Excluded names are never resolved, never scanned and never appear in events or notifications. If a
+   source reports one it is stored with the scope "Excluded" (Assets → Scope → Excluded) so you can see
+   what was held back. Adding an exclusion later also applies to names that are already in the
+   inventory, from the next scan on.
+3. **Discovery** — what the project may do, and which tools run for it:
+   - *Passive only* — third-party data sources; nothing is sent to the target.
+   - *Passive sources and DNS resolution* (recommended) — also resolves names and collects DNS records.
+   - *The above, plus HTTP probing and port scanning* — also connects to every verified in-scope
+     hostname: requests its web pages (status, title, technologies) with httpx and scans its common TCP
+     ports with naabu. Hosts behind a CDN or WAF are not port-scanned. This is active scanning: choose
+     it only for systems you are authorized to test.
+4. **Schedule** — manual, a preset (1 h … 1 week) or a custom interval (5 minutes to 30 days), and after
+   how many consecutive "does not exist" answers an asset is marked inactive.
+5. **Notifications** — which channels will report this project; whether the first scan should notify.
+6. **Review** — check and create.
+
+A project with a schedule gets its first scan automatically within seconds. Otherwise press **Start scan**.
+
+## 6. Watch a scan
+
+The project page and the Overview show a progress bar for the running scan (share of tool runs finished),
+when the last scan ran and when the next one starts. The scan's own page lists every tool run with its
+state, duration, accepted and rejected result counts and, on failure, the tool's (redacted) error output.
+**Cancel scan** stops the running tools within a few seconds.
+
+Scan states: Queued → Running → Completed / Partially completed (a tool failed or a warning was raised) /
+Failed / Cancelled / Timed out.
+
+### Server resources (Overview)
+
+Under the key numbers the Overview shows four tiles for the server that runs Watchtower, refreshed every
+5 seconds from the server's own kernel counters:
+
+- **CPU** — share of all processors in use, with the 1- and 5-minute load average.
+- **Memory** — used = total minus what the kernel reports as available (droppable cache is not "used").
+- **Storage** — the disk that holds Watchtower's containers and data; "Almost full" appears from 90 %.
+- **Disk I/O** — how much of the time the disk was busy, with current read and write rates.
+
+The figures cover the **whole server**, including other software on it, not only Watchtower. A worker
+running on another machine is not included.
+
+## 7. Explore results
+
+- **Assets** — search and filter by project, type, status, verification, scope, source and first-seen
+  time; click an asset for its sources, related assets, change history and observations; **Export CSV**
+  exports the current filter.
+- **Events** — every detected change. Events from a project's first scan are marked *baseline*.
+
+Columns for hostnames:
+
+| Column | Meaning |
+|---|---|
+| IP address | Where the name points. "Behind cloudflare (CDN/WAF)" means the address belongs to a CDN or WAF; "Direct — no CDN detected" means it is the server's real address |
+| HTTP | "Up · HTTP 200" (with the page title), "No HTTP response", or "Not checked" if the project does not permit HTTP probing |
+| Open ports | Ports found open, "None open", or "Not scanned: behind … (CDN/WAF)" |
+| Technologies | Software recognised from the web response (Nginx, PHP, WordPress, …) |
+
+Filters: **Technology or service** (for example `nginx`, or `postgresql` for hosts with port 5432 open),
+**Hosting** (direct or behind a CDN), **HTTP** (up or down), **HTTP status code** — a code (`404`), a class
+(`4xx`) or a regular expression over the three digits (`30[12]`, `200|404`, `5\d\d`; `x` is any digit) —
+**Open port**, and you can type an exact IP
+address into Search. A service name that comes from a port number is a guess — the asset's detail view
+marks it with a question mark. DNS records have their own "DNS record" column (type and value).
+
+To set which ports are scanned: Tools → naabu → "Scan exactly these ports", or switch to the 1000 most
+common ports (default: the 100 most common).
+
+How to read an asset:
+
+| Field | Meaning |
+|---|---|
+| Verified | It resolved in DNS. Unverified names were reported by a source but did not (yet) resolve |
+| In scope / Out of scope / Excluded | Whether it matches your targets. A CDN name or an IP address a host points to is *out of scope* unless you add it as a target |
+| Inactive | DNS said "no such name" in the configured number of consecutive complete scans. It is kept for history and becomes active again if it returns |
+
+## 8. What triggers a notification
+
+One message per scan and channel, listing the changes that match the channel's filters: new subdomains,
+assets that came back or disappeared, DNS records added or removed, IP address changes, scan and tool
+failures. The first scan of a project does not notify unless you opted in. An unchanged scan sends nothing.
+
+In projects that permit vulnerability checks:
+
+- A **new subdomain** is announced together with its Nuclei report — every finding on it, whatever its
+  severity, or "no findings", or "not checked" when the host did not answer HTTP or the check did not
+  finish.
+- Findings on hosts that are **not new** are sent once, when first seen, if they reach the channel's
+  "Report vulnerabilities from" severity. This also applies to a project's first scan.
+- A finding that several completed checks in a row no longer report is announced as "no longer found"
+  (same severity rule).
+
+### Vulnerability assessment report (project page)
+
+Every project page has a **Vulnerability assessment report**: open findings by severity, findings you
+accepted or marked false positive, the last assessment (when, with which Nuclei and template versions,
+what it covered), **coverage** — how many in-scope hostnames were checked and, for the others, why not
+(no web server, not verified, alias of a third-party service, check interrupted) — and the findings of
+each host with description, references, template and versions. **Download report** gives the same as a
+Markdown document. No findings on a host that was not checked is not a clean result; the report always
+shows the difference.
+
+Each hostname's detail view (Assets → click a name) has a **Vulnerability assessment** section with the
+same status and that host's findings.
+
+On a finding, operators can **Accept risk** or **Mark false positive** with a reason. The finding stays
+recorded and keeps being checked, but no longer counts as open and is not announced again.
+
+### Nuclei templates (Tools → Nuclei → "Nuclei templates")
+
+Shows the installed engine and template versions, when the templates last changed and were last
+checked, how many templates are catalogued and how many the current policy runs, and the whole
+catalogue with search and filters by severity, protocol, category and tag. Each template says whether
+it runs and, if not, why. Administrators can **Update templates now** and **Disable** or **Enable**
+single templates. The policy itself (severities, required and excluded tags, disruptive templates,
+update schedule, speed limits) is under Nuclei on the Tools page; a project can use its own policy
+(project form → Discovery → Vulnerability template policy).
+
+### Vulnerability checks (Nuclei)
+
+Tick **Nuclei** on the Discovery step of the project form (new project wizard, or Edit); httpx is ticked
+with it, because Nuclei checks the web servers httpx finds. What a project is permitted to do follows
+from the tools you tick: there is no separate permission switch. Tools marked *active* or *vulnerability
+checks* are never ticked by default. Each scan then ends with two more steps:
+
+1. **Update templates** — the worker runs Nuclei's own template update before every check and records
+   the result ("Templates are up to date (v…)", "updated from … to …"). The templates live in the
+   `tooldata` volume. If the update fails (no route to GitHub) the check runs with the templates already
+   installed and the scan is marked partially completed; with no templates at all the check is skipped.
+   The Nuclei engine itself is fixed in the worker image and verified by checksum; it changes when the
+   image is rebuilt with a new `NUCLEI_VERSION`.
+2. **Check for vulnerabilities** — every in-scope, verified hostname that answered the HTTP probe is
+   checked (each web address httpx found, up to six per host). Hosts on internal addresses are skipped
+   unless `WATCHTOWER_ALLOW_INTERNAL_PROBE=true`. Hosts behind a CDN *are* checked: the web application
+   is still yours.
+
+Results are on the **Vulnerabilities** page (filter by project, severity, status, text) and in each
+host's detail view. Settings are on the Tools page: informational templates (off by default), excluded
+template tags (`dos`, `fuzz`, `intrusive` by default), request rate, concurrency and a time limit
+(180 minutes by default; findings made before the limit are kept).
+
+This step is slow and loud: roughly 3–4 minutes per web address on one CPU, thousands of requests each.
+Use it only on systems you are authorized to test.
+
+## 9. Operations
+
+```sh
+docker compose logs -f worker                 # what the worker is doing (JSON)
+docker compose up -d --scale worker=3         # more scan capacity
+docker compose down                           # stop (data is kept in volumes)
+```
+
+Limits live in `.env` (see `.env.example`): scans running at once, tools per scan, timeouts, CPU and
+memory per container. A worker derives its scan slots from its own CPU and memory limits.
+
+**Back up both volumes together**: `pgdata` (database) and `secrets` (database passwords and the master
+key). Without the master key the stored API keys and notification secrets cannot be decrypted.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Scan stays *Queued* | No worker is running (`docker compose ps`), or the limit of running scans is reached (Workers page) |
+| Tool shows *Not installed* | The worker image was not rebuilt: `docker compose up -d --build worker` |
+| Every hostname stays *Unverified* | DNS resolution is not permitted (passive-only project), dnsx is disabled, or the configured resolvers do not answer — the scan is then *Partially completed* with a warning |
+| "No hostname resolved … treated as a resolver failure" | The resolvers returned nothing at all. Watchtower refused to mark everything inactive; fix the resolvers |
+| Test notification "blocked by network policy" | The destination resolves to an internal address that is not in `WATCHTOWER_NOTIFY_ALLOW_CIDRS` |
+| crt.sh step failed | crt.sh is a free public service and is often overloaded. The scan continues with the other tools and asks again next time. Raise "Attempts" or the timeout on the Tools page if it happens often |
+| Subfinder finds little | Most valuable sources need API keys (API Credentials page) |

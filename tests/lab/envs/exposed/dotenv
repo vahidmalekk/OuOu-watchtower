@@ -1,0 +1,10 @@
+APP_NAME=LabShop
+APP_ENV=staging
+APP_KEY=base64:bGFiLW9ubHktbm90LWEtcmVhbC1rZXktMDAwMDAwMDA=
+APP_DEBUG=true
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=labshop
+DB_USERNAME=labshop
+DB_PASSWORD=lab-only-not-a-real-password

@@ -1,0 +1,15 @@
+# Re-applies the lab firewall after a reboot, before Docker restarts any lab container.
+# Install: cp watchtower-lab-firewall.service /etc/systemd/system/ && systemctl enable watchtower-lab-firewall
+[Unit]
+Description=Watchtower test lab firewall (restrict published container ports)
+After=network-online.target
+Before=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/watchtower-lab/firewall.sh apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

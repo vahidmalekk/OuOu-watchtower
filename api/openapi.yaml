@@ -1,0 +1,760 @@
+openapi: 3.1.0
+info:
+  title: Watchtower API
+  version: 0.2.0
+  description: |
+    REST API for Watchtower. Phase 1 covers first-run setup, authentication, users, audit logs and
+    system status.
+
+    **Authentication.** Browsers use the `wt_session` cookie; every state-changing request made with
+    a cookie must send the session's `X-CSRF-Token`. Automation uses `Authorization: Bearer wtp_…`.
+
+    **Errors** are RFC 9457 problem documents (`application/problem+json`). Field-level validation
+    errors are in `errors`.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+  - bearer: []
+paths:
+  /setup/status:
+    get:
+      summary: Whether first-run setup is still required
+      security: []
+      responses:
+        "200":
+          description: Setup state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [setup_required]
+                properties:
+                  setup_required: { type: boolean }
+  /setup:
+    post:
+      summary: Create the first administrator (one time only)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [setup_token, email, display_name, password]
+              properties:
+                setup_token: { type: string, writeOnly: true }
+                email: { type: string, format: email }
+                display_name: { type: string, minLength: 1, maxLength: 100 }
+                password: { type: string, writeOnly: true, minLength: 12 }
+      responses:
+        "201": { description: Administrator created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+  /auth/login:
+    post:
+      summary: Start a session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, writeOnly: true }
+      responses:
+        "200": { description: Session started; sets the session cookie, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+  /auth/logout:
+    post:
+      summary: End the current session
+      responses:
+        "204": { description: Session ended }
+        "401": { $ref: "#/components/responses/Problem" }
+  /auth/session:
+    get:
+      summary: The current principal
+      responses:
+        "200": { description: Current session, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+  /auth/password:
+    post:
+      summary: Change your own password (ends your other sessions)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, writeOnly: true }
+                new_password: { type: string, writeOnly: true, minLength: 12 }
+      responses:
+        "204": { description: Password changed }
+        "422": { $ref: "#/components/responses/Problem" }
+  /auth/tokens:
+    get:
+      summary: List your API tokens (never includes the secret)
+      responses:
+        "200":
+          description: Tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/APIToken" } }
+    post:
+      summary: Create an API token; the secret is returned once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 60 }
+                expires_in_days: { type: integer, minimum: 1, maximum: 366 }
+      responses:
+        "201": { description: Token created, content: { application/json: { schema: { $ref: "#/components/schemas/APIToken" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /auth/tokens/{id}:
+    delete:
+      summary: Revoke one of your API tokens
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Token revoked }
+        "404": { $ref: "#/components/responses/Problem" }
+  /users:
+    get:
+      summary: List users (admin)
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        "403": { $ref: "#/components/responses/Problem" }
+    post:
+      summary: Create a user (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, display_name, role, password]
+              properties:
+                email: { type: string, format: email }
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+                password: { type: string, writeOnly: true, minLength: 12 }
+      responses:
+        "201": { description: User created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /users/{id}:
+    patch:
+      summary: Change a user's name, role or status (admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+                status: { type: string, enum: [active, disabled] }
+      responses:
+        "200": { description: Updated user, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /audit-logs:
+    get:
+      summary: Audit log, newest first (admin)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: before, in: query, description: Cursor from next_cursor, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: A page of audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } }
+                  next_cursor: { type: [string, "null"], format: uuid }
+  /system/status:
+    get:
+      summary: Component health, version and database state
+      responses:
+        "200":
+          description: System status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemStatus" }
+  /dashboard:
+    get:
+      summary: Aggregated counts, discovery activity, growth and recent changes for the overview
+      responses:
+        "200": { description: Dashboard data, content: { application/json: { schema: { type: object } } } }
+  /meta:
+    get:
+      summary: Reference data for forms (modules, tools, event types, limits)
+      responses:
+        "200": { description: Reference data, content: { application/json: { schema: { type: object } } } }
+  /projects:
+    get:
+      summary: List projects with asset counts, active scan and last scan
+      responses:
+        "200": { description: Projects, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Project" } } } } } } }
+    post:
+      summary: Create a project with its targets, scope, tools and schedule (operator)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectInput" } } } }
+      responses:
+        "201": { description: Project created, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+  /projects/{id}:
+    get:
+      summary: One project with targets, exclusions and tool choices
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      summary: Replace a project's settings, targets, scope and tool choices (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProjectInput" } } } }
+      responses:
+        "200": { description: Updated project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Delete a project and everything recorded for it (admin). Irreversible; refused while a scan is queued or running
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [confirm_name], properties: { confirm_name: { type: string, description: The project's exact name } } } } } }
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /projects/{id}/scans:
+    post:
+      summary: Queue a manual scan (operator). 409 if the project already has an active scan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "202": { description: Scan queued }
+        "409": { $ref: "#/components/responses/Problem" }
+  /targets/validate:
+    post:
+      summary: Check target or exclusion lines without storing them
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { lines: { type: array, items: { type: string } }, kind: { type: string, enum: [target, exclusion] } } } } } }
+      responses:
+        "200": { description: Per-line results }
+  /scans:
+    get:
+      summary: List scans, newest first
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: active, in: query, schema: { type: boolean } }
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: Scans, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Scan" } } } } } } }
+  /scans/{id}:
+    get:
+      summary: One scan with its tool executions and progress
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Scan detail }
+        "404": { $ref: "#/components/responses/Problem" }
+  /scans/{id}/cancel:
+    post:
+      summary: Cancel a queued or running scan (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "202": { description: Cancellation requested }
+        "409": { $ref: "#/components/responses/Problem" }
+  /assets:
+    get:
+      summary: Search and filter the asset inventory, newest first
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: type, in: query, schema: { type: string, enum: [root_domain, subdomain, ip_address, dns_record] } }
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
+        - { name: scope, in: query, schema: { type: string, enum: [in_scope, out_of_scope, excluded] } }
+        - { name: verification, in: query, schema: { type: string, enum: [verified, unverified] } }
+        - { name: tool, in: query, schema: { type: string } }
+        - { name: q, in: query, description: Substring of the asset value, schema: { type: string } }
+        - { name: new_within_hours, in: query, schema: { type: integer } }
+        - { name: service, in: query, description: Technology or service name such as nginx or postgresql, schema: { type: string } }
+        - { name: port, in: query, description: Open TCP port, schema: { type: integer, minimum: 1, maximum: 65535 } }
+        - { name: cdn, in: query, description: Behind a recognised CDN or WAF, schema: { type: string, enum: ["yes", "no"] } }
+        - { name: http, in: query, description: Whether the host answers HTTP, schema: { type: string, enum: [up, down] } }
+        - { name: http_status, in: query, description: "HTTP status of the host's main page: an exact code (404), a class (4xx) or a regular expression over the three digits, such as 30[12], 200|404 or 5\\d\\d (x = any digit)", schema: { type: string, maxLength: 60 } }
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: Assets with total count and cursor }
+  /assets/export:
+    get:
+      summary: Export the filtered inventory as CSV (same filters as /assets, up to 50 000 rows)
+      responses:
+        "200": { description: CSV, content: { text/csv: { schema: { type: string } } } }
+  /assets/services:
+    get:
+      summary: Technologies and services seen on hosts, with host counts (for the asset filter)
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Service names and counts }
+  /assets/{id}:
+    get:
+      summary: One asset with sources, relationships, observations and change history
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Asset detail }
+        "404": { $ref: "#/components/responses/Problem" }
+  /assets/{id}/promote:
+    post:
+      summary: Add a discovered out-of-scope hostname to its project's targets (that name only) and queue a scan (operator). Audited
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Target added; says whether a scan was started }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /events:
+    get:
+      summary: Change events, newest first
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: scan_id, in: query, schema: { type: string, format: uuid } }
+        - { name: type, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: Events }
+  /vulnerabilities:
+    get:
+      summary: Findings of the vulnerability check (Nuclei), most severe first, with open counts per severity
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: asset_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [open, resolved] } }
+        - { name: severity, in: query, schema: { type: string, enum: [info, low, medium, high, critical] } }
+        - { name: triage, in: query, schema: { type: string, enum: [none, accepted_risk, false_positive] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: "Matches the finding's name, template ID or hostname" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000 } }
+      responses:
+        "200": { description: "{ items, open_by_severity, truncated }" }
+  /vulnerabilities/{id}:
+    get:
+      summary: One finding with the scans that reported it
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "{ vulnerability, sightings }" }
+    patch:
+      summary: Triage a finding (operator) - accepted risk, false positive, or back to none; audited
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [triage], properties: { triage: { type: string, enum: [none, accepted_risk, false_positive] }, note: { type: string, maxLength: 1000 } } } } } }
+      responses:
+        "200": { description: The finding }
+  /projects/{id}/vulnerability-report:
+    get:
+      summary: A project's vulnerability assessment report - open findings by severity, coverage with reasons, findings per host
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: format, in: query, schema: { type: string, enum: [json, md] }, description: md downloads a Markdown document }
+      responses:
+        "200": { description: The report }
+  /nuclei:
+    get:
+      summary: Nuclei installation - engine and template versions, last update, catalogue statistics, global template policy and how many templates it selects
+      responses:
+        "200": { description: Nuclei status }
+  /nuclei/templates:
+    get:
+      summary: The template catalogue, with whether the global policy runs each template and why not
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Matches template ID or name }
+        - { name: severity, in: query, schema: { type: string, enum: [info, low, medium, high, critical, unknown] } }
+        - { name: protocol, in: query, schema: { type: string } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: "{ items, total, offset }" }
+  /nuclei/update:
+    post:
+      summary: Ask a worker to update the Nuclei templates now (admin)
+      responses:
+        "202": { description: Requested }
+  /tools:
+    get:
+      summary: Every integrated tool with settings schema, health per worker and execution statistics
+      responses:
+        "200": { description: Tools }
+  /tools/{id}:
+    patch:
+      summary: Enable or disable a tool globally, or change its settings (admin). Settings are validated against the tool's schema
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { enabled: { type: boolean }, config: { type: object } } } } } }
+      responses:
+        "200": { description: Updated tool settings }
+        "422": { $ref: "#/components/responses/Problem" }
+  /credentials:
+    get:
+      summary: Providers that accept API keys (as reported by the installed tools) and whether keys are stored (admin). Never returns keys
+      responses:
+        "200": { description: Providers }
+  /credentials/{provider}:
+    put:
+      summary: Store or replace the API keys of a provider (admin). Write-only
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [keys], properties: { keys: { type: array, items: { type: string, writeOnly: true } } } } } } }
+      responses:
+        "204": { description: Stored }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Delete the stored keys of a provider (admin)
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Problem" }
+  /notification-channels:
+    get:
+      summary: Notification channels (operator). Secrets are never returned
+      responses:
+        "200": { description: Channels }
+    post:
+      summary: Create a Mattermost, Telegram or webhook channel (operator)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ChannelInput" } } } }
+      responses:
+        "201": { description: Channel created }
+        "422": { $ref: "#/components/responses/Problem" }
+  /notification-channels/{id}:
+    put:
+      summary: Update a channel; an empty secret keeps the stored one (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ChannelInput" } } } }
+      responses:
+        "200": { description: Updated channel }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Delete a channel (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "204": { description: Deleted }
+  /notification-channels/{id}/test:
+    post:
+      summary: Queue a test message; poll the returned delivery for the result (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "202": { description: Test queued }
+  /notification-channels/{id}/subscribers:
+    get:
+      summary: >
+        Chats that started a Telegram channel's bot, with their Telegram IDs and whether they receive the
+        channel's messages (operator). Names are untrusted text from Telegram
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Subscribers, requests waiting for approval first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/TelegramSubscriber" } }
+        "404": { $ref: "#/components/responses/Problem" }
+  /notification-channels/{id}/subscribers/{chat_id}:
+    patch:
+      summary: Approve a subscriber (active) or take a chat off the recipients (removed) (operator)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: chat_id, in: path, required: true, schema: { type: string, pattern: "^-?[0-9]+$" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [active, removed] }
+      responses:
+        "200": { description: The subscriber, content: { application/json: { schema: { $ref: "#/components/schemas/TelegramSubscriber" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /notification-deliveries:
+    get:
+      summary: Delivery history, newest first (operator)
+      parameters:
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: Deliveries }
+  /notification-deliveries/{id}:
+    get:
+      summary: One delivery (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Delivery }
+        "404": { $ref: "#/components/responses/Problem" }
+  /workers:
+    get:
+      summary: Worker processes, their capacity and the tools each one has installed
+      responses:
+        "200": { description: Workers }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: wt_session }
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Problem:
+      description: Error
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Role: { type: string, enum: [viewer, operator, admin] }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        correlation_id: { type: string }
+        errors: { type: object, additionalProperties: { type: string } }
+    User:
+      type: object
+      required: [id, email, display_name, role, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { type: string, enum: [active, disabled] }
+        last_login_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    Session:
+      type: object
+      required: [user, via]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        via: { type: string, enum: [session, token] }
+        csrf_token: { type: string }
+        expires_at: { type: string, format: date-time }
+    APIToken:
+      type: object
+      required: [id, name, prefix, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        prefix: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+        token: { type: string, description: Only present in the creation response }
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        at: { type: string, format: date-time }
+        actor_user_id: { type: [string, "null"], format: uuid }
+        actor_type: { type: string, enum: [user, token, system, anonymous] }
+        actor_label: { type: string }
+        action: { type: string }
+        object_type: { type: string }
+        object_id: { type: string }
+        outcome: { type: string, enum: [success, failure, denied] }
+        ip: { type: string }
+        correlation_id: { type: string }
+        details: { type: object }
+    ProjectInput:
+      type: object
+      required: [name, targets]
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        timezone: { type: string }
+        status: { type: string, enum: [active, paused, archived] }
+        max_intrusiveness: { type: integer, enum: [0, 1, 2, 3], description: "0 = passive only, 1 = DNS resolution, 2 = DNS plus HTTP probing and port scanning of in-scope hostnames, 3 = all of that plus vulnerability checks (Nuclei)" }
+        scan_interval_seconds: { type: [integer, "null"], minimum: 300, description: null means manual scans only }
+        inactive_after_misses: { type: integer, minimum: 1, maximum: 20 }
+        notify_baseline: { type: boolean }
+        targets: { type: array, items: { type: object, required: [value], properties: { value: { type: string }, include_subdomains: { type: boolean } } } }
+        exclusions: { type: array, items: { type: string } }
+        tools: { type: object, additionalProperties: { type: boolean } }
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string }
+        next_scan_at: { type: [string, "null"], format: date-time }
+        last_scan_at: { type: [string, "null"], format: date-time }
+        targets: { type: array, items: { type: object } }
+        exclusions: { type: array, items: { type: string } }
+        tools: { type: object, additionalProperties: { type: boolean } }
+        counts: { type: object, additionalProperties: { type: integer } }
+        active_scan: { oneOf: [{ $ref: "#/components/schemas/Scan" }, { type: "null" }] }
+        last_scan: { oneOf: [{ $ref: "#/components/schemas/Scan" }, { type: "null" }] }
+    Scan:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        state: { type: string, enum: [QUEUED, RUNNING, COMPLETED, PARTIALLY_COMPLETED, FAILED, CANCELLED, TIMED_OUT] }
+        trigger: { type: string, enum: [manual, schedule] }
+        is_baseline: { type: boolean }
+        progress: { type: integer, minimum: 0, maximum: 100, description: Share of planned tool executions that have ended }
+        tools_total: { type: integer }
+        tools_done: { type: integer }
+        current_step: { type: string }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+    ChannelInput:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: { type: string, enum: [mattermost, telegram, webhook] }
+        name: { type: string }
+        project_id: { type: [string, "null"], format: uuid, description: null applies the channel to every project }
+        enabled: { type: boolean }
+        secret: { type: string, writeOnly: true, description: Webhook URL or Telegram bot token }
+        config:
+          type: object
+          description: >
+            Telegram only. chat_id: a chat that always receives (optional when subscribers is true).
+            subscribers: also send to every chat that started the bot. auto_approve: new subscribers
+            receive without an operator's approval (default false)
+          properties:
+            chat_id: { type: string }
+            subscribers: { type: boolean }
+            auto_approve: { type: boolean }
+        event_types: { type: array, items: { type: string } }
+        min_severity: { type: string, enum: [info, low, medium, high, critical] }
+        vuln_min_severity: { type: string, enum: [off, info, low, medium, high, critical], description: "Vulnerabilities are reported from this severity, independently of event_types and min_severity. Default medium" }
+    SystemStatus:
+      type: object
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        go_version: { type: string }
+        started_at: { type: string, format: date-time }
+        server_time: { type: string, format: date-time }
+        uptime_seconds: { type: integer }
+        components:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              name: { type: string }
+              status: { type: string, enum: [ok, degraded, down, not_implemented] }
+              detail: { type: string }
+        database:
+          type: object
+          properties:
+            ok: { type: boolean }
+            latency_ms: { type: integer }
+            schema_version: { type: integer }
+            expected_schema_version: { type: integer }
+            pool:
+              type: object
+              properties:
+                in_use: { type: integer }
+                open: { type: integer }
+                max: { type: integer }
+        counts:
+          type: object
+          properties:
+            users: { type: integer }
+        host: { $ref: "#/components/schemas/HostUsage" }
+    TelegramSubscriber:
+      type: object
+      properties:
+        chat_id: { type: string, description: "Telegram chat ID; for a private chat this is the person's Telegram user ID" }
+        chat_type: { type: string, enum: [private, group, supergroup, channel] }
+        username: { type: string }
+        display_name: { type: string }
+        status:
+          type: string
+          enum: [pending, active, removed, stopped]
+          description: >
+            pending = waits for approval; active = receives messages; removed = taken off by an operator;
+            stopped = sent /stop, blocked the bot, or the bot was removed from the group
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        decided_at: { type: [string, "null"], format: date-time }
+        last_delivered_at: { type: [string, "null"], format: date-time }
+        last_error: { type: string }
+    HostUsage:
+      type: object
+      description: >
+        Resource use of the machine the API process runs on, read from its kernel counters (/proc,
+        /sys/block, statfs) every 5 seconds. Inside a container these describe the whole host. A section
+        that could not be read is null and `problems` says why; rates need two samples.
+      properties:
+        available: { type: boolean }
+        sampled_at: { type: [string, "null"], format: date-time }
+        interval_seconds: { type: number }
+        cpu:
+          type: [object, "null"]
+          properties:
+            cores: { type: integer }
+            used_percent: { type: number }
+            iowait_percent: { type: number }
+            load_1m: { type: number }
+            load_5m: { type: number }
+            load_15m: { type: number }
+        memory:
+          type: [object, "null"]
+          properties:
+            total_bytes: { type: integer }
+            used_bytes: { type: integer, description: total minus available }
+            available_bytes: { type: integer }
+            used_percent: { type: number }
+            swap_total_bytes: { type: integer }
+            swap_used_bytes: { type: integer }
+        storage:
+          type: [object, "null"]
+          description: The filesystem under the API container's root, normally the one holding Docker's data.
+          properties:
+            total_bytes: { type: integer }
+            used_bytes: { type: integer }
+            available_bytes: { type: integer }
+            used_percent: { type: number }
+        disk_io:
+          type: [object, "null"]
+          description: Whole physical disks; rates are summed, busy_percent is the busiest disk.
+          properties:
+            devices: { type: array, items: { type: string } }
+            read_bytes_per_second: { type: number }
+            write_bytes_per_second: { type: number }
+            read_ops_per_second: { type: number }
+            write_ops_per_second: { type: number }
+            busy_percent: { type: number }
+        problems: { type: array, items: { type: string } }

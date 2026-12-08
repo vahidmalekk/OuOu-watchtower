@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+/* Design tokens. Components use only these names — never raw colour values.
+   Contrast ratios are recorded in docs/frontend.md. */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0e14;
+  --surface: #11151c;
+  --raised: #171c26;
+  --text: #e6eaf2;
+  --text-muted: #9aa4b5;
+  --text-subtle: #7c879a;
+  --border: #2a3140;
+  --border-strong: #66728a;
+  --accent: #f2b544;
+  --on-accent: #0b0e14;
+  --link: #6cb6ff;
+  --focus: #8ac7ff;
+  --critical: #ff7b72;
+  --warning: #ffa657;
+  --success: #56d364;
+  --backdrop: rgb(4 6 10 / 0.72);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f5f6f8;
+  --raised: #eceef2;
+  --text: #10141c;
+  --text-muted: #4a5565;
+  --text-subtle: #5f6b7c;
+  --border: #d5dae2;
+  --border-strong: #7a8597;
+  --accent: #8a5300;
+  --on-accent: #ffffff;
+  --link: #0b5cad;
+  --focus: #0b5cad;
+  --critical: #b42318;
+  --warning: #a84400;
+  --success: #15692b;
+  --backdrop: rgb(16 20 28 / 0.5);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-text: var(--text);
+  --color-muted: var(--text-muted);
+  --color-subtle: var(--text-subtle);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-link: var(--link);
+  --color-focus: var(--focus);
+  --color-critical: var(--critical);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 100%;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-text-size-adjust: 100%;
+    font-feature-settings: "cv05", "cv08", "ss03";
+  }
+  body {
+    min-height: 100dvh;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  /* Programmatically focused headings (route changes) should not show a ring for mouse users. */
+  h1:focus:not(:focus-visible) {
+    outline: none;
+  }
+  ::selection {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  dialog::backdrop {
+    background: var(--backdrop);
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Native <progress>: accessible by default, styled to the token set. */
+progress.wt-progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--raised);
+  overflow: hidden;
+}
+progress.wt-progress::-webkit-progress-bar {
+  background: var(--raised);
+}
+progress.wt-progress::-webkit-progress-value {
+  background: var(--accent);
+}
+progress.wt-progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+@keyframes wt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.wt-spin {
+  animation: wt-spin 0.9s linear infinite;
+}
+@keyframes wt-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+.wt-skeleton {
+  animation: wt-pulse 1.6s ease-in-out infinite;
+  background: var(--raised);
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.wt-progress {
+    border: 1px solid CanvasText;
+  }
+}

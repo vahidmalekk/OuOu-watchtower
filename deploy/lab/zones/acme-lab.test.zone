@@ -1,0 +1,17 @@
+$ORIGIN acme-lab.test.
+$TTL 30
+@    IN SOA ns1.acme-lab.test. hostmaster.acme-lab.test. ( 2026120701 30 30 600 30 )
+@    IN NS  ns1
+@    IN A   192.0.2.10
+@    IN MX  10 mail
+@    IN TXT "v=spf1 -all"
+ns1  IN A   192.0.2.53
+www  IN A   192.0.2.10
+www  IN AAAA 2001:db8::10
+api  IN A   192.0.2.20
+mail IN A   192.0.2.25
+dev  IN CNAME www
+vpn  IN A   192.0.2.30
+; A short-lived review app. The lab project excludes review-*, so it must never become an asset
+; even though the brute-force wordlist would not find it and DNS would resolve it.
+review-fix-search IN A 192.0.2.77

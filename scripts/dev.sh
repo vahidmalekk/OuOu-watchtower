@@ -1,0 +1,40 @@
+#!/bin/sh
+# Development helper: runs toolchains in containers so the host needs only Docker.
+# Usage: scripts/dev.sh go <args> | sqlc | gotest [args] | npm <args>
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+GO_IMAGE=golang:1.27.4
+NODE_IMAGE=node:24-alpine
+SQLC_IMAGE=sqlc/sqlc:${SQLC_VERSION:-1.31.1}
+PG_IMAGE=postgres:18.7-alpine
+# The Go module proxy: taken from the environment or from .env (WATCHTOWER_GOPROXY), for hosts that
+# cannot reach proxy.golang.org.
+if [ -z "${WATCHTOWER_GOPROXY:-}" ] && [ -f "$ROOT/.env" ]; then
+  WATCHTOWER_GOPROXY=$(sed -n 's/^WATCHTOWER_GOPROXY=//p' "$ROOT/.env" | tail -1)
+fi
+GOPROXY_ENV="-e GOPROXY=${WATCHTOWER_GOPROXY:-https://proxy.golang.org,direct}"
+LIMITS="--cpus=${DEV_CPUS:-1.5} --memory=${DEV_MEMORY:-1800m}"
+cmd=$1; shift
+case "$cmd" in
+  go)
+    docker run --rm $LIMITS -v "$ROOT":/src -w /src -v watchtower-easm-gomod:/go/pkg/mod \
+      -v watchtower-easm-gocache:/root/.cache/go-build -e CGO_ENABLED="${CGO_ENABLED:-0}" $GOPROXY_ENV "$GO_IMAGE" go "$@" ;;
+  sqlc)
+    docker run --rm $LIMITS -v "$ROOT":/src -w /src "$SQLC_IMAGE" generate ;;
+  gotest)
+    NET=watchtower-easm-test; PG=watchtower-easm-test-pg
+    docker network create "$NET" >/dev/null 2>&1 || true
+    docker rm -f "$PG" >/dev/null 2>&1 || true
+    docker run -d --rm --name "$PG" --network "$NET" --memory=384m -e POSTGRES_PASSWORD=testowner \
+      -e POSTGRES_USER=wt_owner -e POSTGRES_DB=postgres --tmpfs /var/lib/postgresql "$PG_IMAGE" >/dev/null
+    trap 'docker rm -f "$PG" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1' EXIT
+    i=0; until docker exec "$PG" pg_isready -U wt_owner >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 60 ] && exit 1; sleep 1; done
+    sleep 2
+    docker run --rm $LIMITS --network "$NET" -v "$ROOT":/src -w /src -v watchtower-easm-gomod:/go/pkg/mod \
+      -v watchtower-easm-gocache-race:/root/.cache/go-build -e CGO_ENABLED=1 $GOPROXY_ENV \
+      -e WATCHTOWER_TEST_DATABASE_URL="postgres://wt_owner:testowner@$PG:5432/postgres?sslmode=disable" \
+      "$GO_IMAGE" go test ${GOTEST_FLAGS:--race -count=1} "${@:-./...}" ;;
+  npm)
+    docker run --rm $LIMITS -v "$ROOT/web":/web -w /web -v watchtower-easm-npm:/root/.npm "$NODE_IMAGE" npm "$@" ;;
+  *) echo "unknown command: $cmd" >&2; exit 2 ;;
+esac

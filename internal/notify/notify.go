@@ -1,0 +1,370 @@
+// Package notify formats and delivers notifications. Providers implement one small interface;
+// every outbound request goes through the network policy in netpolicy.go.
+package notify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/watchtower-easm/watchtower/internal/store/db"
+)
+
+// EventTypes lists every event type in the order the UI presents them.
+var EventTypes = []string{"ASSET_DISCOVERED", "ASSET_REDISCOVERED", "ASSET_VERIFIED", "ASSET_INACTIVE", "DNS_RECORD_ADDED",
+	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "SCAN_COMPLETED", "SCAN_FAILED", "TOOL_FAILED"}
+
+// VulnEventTypes are reported according to a channel's vulnerability severity threshold, not its
+// event-type selection.
+var VulnEventTypes = []string{"VULNERABILITY_FOUND", "VULNERABILITY_RESOLVED"}
+
+// AllEventTypes is every type an event can have.
+var AllEventTypes = append(append([]string{}, VulnEventTypes...), EventTypes...)
+
+// VulnSeverities are the choices for a channel's vulnerability threshold.
+var VulnSeverities = []string{"off", "info", "low", "medium", "high", "critical"}
+
+// ValidVulnSeverity reports whether s is "off" or a known severity.
+func ValidVulnSeverity(s string) bool { return s == "off" || ValidSeverity(s) }
+
+// DefaultEventTypes is what a channel reports when it selects nothing explicitly.
+var DefaultEventTypes = []string{"ASSET_DISCOVERED", "ASSET_REDISCOVERED", "ASSET_INACTIVE", "DNS_RECORD_ADDED",
+	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "SCAN_FAILED", "TOOL_FAILED"}
+
+var severityRank = map[string]int{"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+// Severities in ascending order.
+var Severities = []string{"info", "low", "medium", "high", "critical"}
+
+// ValidSeverity reports whether s is a known severity.
+func ValidSeverity(s string) bool { _, ok := severityRank[s]; return ok }
+
+// ValidEventType reports whether t is a known event type.
+func ValidEventType(t string) bool {
+	for _, e := range EventTypes {
+		if e == t {
+			return true
+		}
+	}
+	return false
+}
+
+// Matches applies a channel's filters to one event.
+func Matches(channelTypes []string, minSeverity, vulnMinSeverity, eventType, severity string) bool {
+	if strings.HasPrefix(eventType, "VULNERABILITY_") {
+		return vulnMinSeverity != "off" && severityRank[severity] >= severityRank[vulnMinSeverity]
+	}
+	if severityRank[severity] < severityRank[minSeverity] {
+		return false
+	}
+	types := channelTypes
+	if len(types) == 0 {
+		types = DefaultEventTypes
+	}
+	for _, t := range types {
+		if t == eventType {
+			return true
+		}
+	}
+	return false
+}
+
+var typeTitles = map[string]string{
+	"ASSET_DISCOVERED": "New assets", "ASSET_REDISCOVERED": "Assets active again", "ASSET_VERIFIED": "Assets verified",
+	"ASSET_INACTIVE": "Assets no longer active", "DNS_RECORD_ADDED": "DNS records added", "DNS_RECORD_REMOVED": "DNS records removed",
+	"IP_ADDRESS_CHANGED": "IP address changes", "PORT_OPENED": "Ports opened", "PORT_CLOSED": "Ports closed",
+	"VULNERABILITY_FOUND": "Vulnerabilities found", "VULNERABILITY_RESOLVED": "Vulnerabilities no longer found",
+	"HTTP_STATUS_CHANGED": "HTTP status changes", "SCAN_COMPLETED": "Scan", "SCAN_FAILED": "Scan failures", "TOOL_FAILED": "Tool failures",
+}
+
+const (
+	maxDigestLines  = 30
+	maxReportLines  = 6
+	nucleiNotCheckd = "  Nuclei: not checked (no web server answered, or the check did not finish)"
+)
+
+// HostReport is what the vulnerability check found on one host in this scan.
+type HostReport struct {
+	Checked  bool
+	Findings []string // most severe first
+}
+
+// ScanDigest renders one plain-text message for all matching events of a scan. Only event summaries
+// are included: no credentials, no raw tool output. reports holds the vulnerability check's result
+// for newly discovered hosts (nil or empty when the project does not run it): each new host is
+// announced together with its report, and those findings are not listed a second time.
+func ScanDigest(project, scanState string, at time.Time, events []db.ListEventsRow, reports map[uuid.UUID]HostReport) string {
+	withReport := map[uuid.UUID]bool{}
+	for _, e := range events {
+		if e.Type == "ASSET_DISCOVERED" && e.AssetID != nil {
+			if _, ok := reports[*e.AssetID]; ok {
+				withReport[*e.AssetID] = true
+			}
+		}
+	}
+	groups := map[string][]db.ListEventsRow{}
+	total := 0
+	for i := len(events) - 1; i >= 0; i-- { // events arrive newest first
+		e := events[i]
+		if e.Type == "VULNERABILITY_FOUND" && e.AssetID != nil && withReport[*e.AssetID] {
+			continue
+		}
+		groups[e.Type] = append(groups[e.Type], e)
+		total++
+	}
+	noun := "changes"
+	if total == 1 {
+		noun = "change"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "WATCHTOWER | %d %s in %s\n", total, noun, project)
+	fmt.Fprintf(&b, "Scan finished %s UTC (%s)\n", at.Format("2006-01-02 15:04"), strings.ToLower(strings.ReplaceAll(scanState, "_", " ")))
+	lines := 0
+	for _, t := range AllEventTypes {
+		items := groups[t]
+		if len(items) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n%s (%d)\n", typeTitles[t], len(items))
+		for i, e := range items {
+			if lines >= maxDigestLines {
+				fmt.Fprintf(&b, "- … and %d more\n", len(items)-i)
+				break
+			}
+			b.WriteString("- " + e.Summary)
+			if strings.HasPrefix(t, "VULNERABILITY_") && e.AssetValue != "" && !strings.Contains(e.Summary, e.AssetValue) {
+				b.WriteString(" (" + e.AssetValue + ")")
+			}
+			b.WriteString("\n")
+			lines++
+			if t != "ASSET_DISCOVERED" || e.AssetID == nil {
+				continue
+			}
+			rep, ok := reports[*e.AssetID]
+			switch {
+			case !ok:
+			case len(rep.Findings) > 0:
+				fmt.Fprintf(&b, "  Nuclei: %d finding(s)\n", len(rep.Findings))
+				for j, f := range rep.Findings {
+					if j >= maxReportLines {
+						fmt.Fprintf(&b, "    … and %d more\n", len(rep.Findings)-j)
+						break
+					}
+					b.WriteString("    " + f + "\n")
+				}
+			case rep.Checked:
+				b.WriteString("  Nuclei: no findings\n")
+			default:
+				b.WriteString(nucleiNotCheckd + "\n")
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// TestMessage is the body of a test notification. It contains no real data.
+func TestMessage(channelName string, at time.Time) string {
+	return fmt.Sprintf("WATCHTOWER | Test notification\nChannel: %s\nSent: %s UTC\nIf you can read this, the channel works.", channelName, at.Format("2006-01-02 15:04:05"))
+}
+
+// Settings are deployment-level notification settings.
+type Settings struct {
+	Policy          *Policy
+	TelegramAPIBase string
+	Timeout         time.Duration
+}
+
+// ValidateDestination checks a user-supplied destination before it is stored.
+func ValidateDestination(kind, secret string, config map[string]any, allowHTTP bool) map[string]string {
+	errs := map[string]string{}
+	switch kind {
+	case "mattermost", "webhook":
+		u, err := url.Parse(strings.TrimSpace(secret))
+		switch {
+		case err != nil || u.Host == "" || u.Hostname() == "":
+			errs["secret"] = "Enter the full webhook URL."
+		case u.User != nil:
+			errs["secret"] = "The URL must not contain a user name or password."
+		case u.Scheme != "https" && !(allowHTTP && u.Scheme == "http"):
+			errs["secret"] = "The URL must start with https://."
+		case len(secret) > 2000:
+			errs["secret"] = "The URL is too long."
+		}
+	case "telegram":
+		if !telegramTokenOK(strings.TrimSpace(secret)) {
+			errs["secret"] = "Enter the bot token from @BotFather (digits, a colon, then letters, digits, - or _)."
+		}
+		chat, _ := config["chat_id"].(string)
+		subscribers, _ := config["subscribers"].(bool)
+		switch {
+		case chat == "" && subscribers:
+			// The channel sends to the people who start the bot; a fixed chat is optional.
+		case chat == "":
+			errs["chat_id"] = "Enter a chat ID, or let the channel send to everyone who starts the bot."
+		case !telegramChatOK(chat):
+			errs["chat_id"] = "Enter a numeric chat ID (it may start with -) or a public channel name starting with @."
+		}
+	default:
+		errs["kind"] = "Choose Mattermost, Telegram or webhook."
+	}
+	return errs
+}
+
+func telegramTokenOK(t string) bool {
+	i := strings.IndexByte(t, ':')
+	if i < 5 || i > 15 || len(t) < 30 || len(t) > 100 {
+		return false
+	}
+	for _, c := range t[:i] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	for _, c := range t[i+1:] {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func telegramChatOK(c string) bool {
+	if c == "" || len(c) > 64 {
+		return false
+	}
+	if c[0] == '@' {
+		for _, r := range c[1:] {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+				return false
+			}
+		}
+		return len(c) > 4
+	}
+	digits := strings.TrimPrefix(c, "-")
+	if digits == "" {
+		return false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// Result of one delivery attempt.
+type Result struct {
+	StatusCode int
+	// Retry is false when trying again cannot help (bad token, blocked destination, 4xx).
+	Retry bool
+}
+
+// Send delivers body to a channel. secret is the decrypted webhook URL or bot token. The returned
+// error text never contains the secret.
+func Send(ctx context.Context, s Settings, kind, secret string, config map[string]any, body string) (Result, error) {
+	var endpoint string
+	var payload any
+	switch kind {
+	case "mattermost":
+		endpoint, payload = secret, map[string]any{"text": "```\n" + body + "\n```", "username": "Watchtower"}
+	case "webhook":
+		endpoint, payload = secret, map[string]any{"source": "watchtower", "text": body, "sent_at": time.Now().UTC().Format(time.RFC3339)}
+	case "telegram":
+		chat, _ := config["chat_id"].(string)
+		endpoint = strings.TrimRight(s.TelegramAPIBase, "/") + "/bot" + secret + "/sendMessage"
+		payload = map[string]any{"chat_id": chat, "text": body, "disable_web_page_preview": true}
+	default:
+		return Result{}, errors.New("unknown channel kind")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return Result{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return Result{}, errors.New("the destination URL is not valid")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Watchtower-Notifier")
+	resp, err := s.Policy.Client(s.Timeout).Do(req)
+	if err != nil {
+		var blocked *BlockedError
+		if errors.As(err, &blocked) {
+			return Result{Retry: false}, blocked
+		}
+		// *url.Error embeds the full URL, which may contain a token: report only the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return Result{Retry: true}, fmt.Errorf("request failed: %s", scrub(err.Error(), secret))
+	}
+	defer resp.Body.Close()
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	res := Result{StatusCode: resp.StatusCode}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return res, nil
+	}
+	res.Retry = resp.StatusCode == 429 || resp.StatusCode >= 500
+	msg := fmt.Sprintf("destination answered HTTP %d", resp.StatusCode)
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		msg += " (redirects are not followed)"
+	}
+	if kind == "telegram" {
+		var tg struct {
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(snippet, &tg) == nil && tg.Description != "" {
+			msg += ": " + scrub(tg.Description, secret)
+		}
+	}
+	return res, errors.New(msg)
+}
+
+func scrub(s, secret string) string {
+	if secret != "" {
+		s = strings.ReplaceAll(s, secret, "[REDACTED]")
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
+// Backoff returns the delay before retry number attempt (1-based): 30 s, 1 m, 2 m, 4 m, …, capped at 30 m.
+func Backoff(attempt int) time.Duration {
+	d := 30 * time.Second << min(max(attempt-1, 0), 6)
+	if d > 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
+}
+
+// SortedTypes returns a validated, de-duplicated copy of event types.
+func SortedTypes(in []string) ([]string, bool) {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, t := range in {
+		if !ValidEventType(t) {
+			return nil, false
+		}
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out, true
+}

@@ -1,0 +1,41 @@
+# Layered on Watchtower's own docker-compose.yml by `lab.sh watchtower up` (never used in production):
+# a throwaway copy of Watchtower whose worker is attached to the lab network.
+services:
+  worker:
+    environment:
+      # Lab hosts live on a private Docker network, which Watchtower refuses to probe by default.
+      WATCHTOWER_WORKER_ALLOW_INTERNAL_PROBE: "true"
+      # The notification sink below is on a private network and speaks plain HTTP.
+      WATCHTOWER_NOTIFY_ALLOW_CIDRS: 10.214.88.0/24
+      WATCHTOWER_NOTIFY_ALLOW_HTTP: "true"
+      WATCHTOWER_NOTIFY_TELEGRAM_API_BASE: http://10.214.88.90:9000/telegram
+    networks: [data, egress, lab]
+    deploy:
+      resources:
+        limits:
+          cpus: "${WATCHTOWER_WORKER_CPUS:-2.0}"
+          memory: ${WATCHTOWER_WORKER_MEMORY:-2048M}
+
+  api:
+    environment:
+      WATCHTOWER_NOTIFY_ALLOW_HTTP: "true"
+      WATCHTOWER_SCHEDULER_INTERVAL: 5s
+
+  # Records the notifications the worker sends (stands in for Mattermost and Telegram).
+  sink:
+    image: watchtower-easm/api:${WATCHTOWER_VERSION:-dev}
+    pull_policy: never
+    command: ["devsink", "--listen", ":9000"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      lab:
+        ipv4_address: 10.214.88.90
+    ports:
+      - "127.0.0.1:${LAB_SINK_PORT:-8081}:9000"
+
+networks:
+  lab:
+    name: watchtower-lab
+    external: true

@@ -1,0 +1,25 @@
+# Closed DNS lab for tests: authoritative for two made-up zones, refuses everything else (no forwarding).
+acme-lab.test:53 {
+    file /zones/acme-lab.test.zone {
+        reload 2s
+    }
+    errors
+}
+wild-lab.test:53 {
+    file /zones/wild-lab.test.zone {
+        reload 2s
+    }
+    errors
+}
+probe-lab.test:53 {
+    file /zones/probe-lab.test.zone {
+        reload 2s
+    }
+    errors
+}
+.:53 {
+    errors
+    template ANY ANY {
+        rcode REFUSED
+    }
+}

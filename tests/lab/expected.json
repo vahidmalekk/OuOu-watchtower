@@ -1,0 +1,127 @@
+{
+ "nuclei_version": "3.11.1",
+ "explicit_targets": [
+  "flink",
+  "httpd",
+  "thinkphp",
+  "exposed",
+  "clean",
+  "ok",
+  "moved",
+  "denied",
+  "missing",
+  "broken",
+  "moving"
+ ],
+ "bruteforce_finds": [
+  "grafana",
+  "mail",
+  "www",
+  "ns1",
+  "old"
+ ],
+ "fast_policy_tags": [
+  "lfi",
+  "rce",
+  "exposure",
+  "config"
+ ],
+ "http_status": {
+  "ok": 200,
+  "moved": 301,
+  "denied": 403,
+  "missing": 404,
+  "broken": 500,
+  "clean": 200,
+  "flink": 503
+ },
+ "status_filters": {
+  "403": [
+   "denied"
+  ],
+  "5xx": [
+   "broken",
+   "flink"
+  ],
+  "30[12]": [
+   "grafana",
+   "moved"
+  ],
+  "403|404": [
+   "denied",
+   "missing",
+   "moving",
+   "old"
+  ],
+  "2xx": [
+   "clean",
+   "exposed",
+   "httpd",
+   "ok",
+   "thinkphp",
+   "www"
+  ]
+ },
+ "findings": {
+  "httpd.vulnlab.test": {
+   "expect": "detect",
+   "what": "Apache httpd 2.4.49 path traversal",
+   "any_of_prefix": [
+    "CVE-2021-41773",
+    "CVE-2021-42013"
+   ]
+  },
+  "grafana.vulnlab.test": {
+   "expect": "detect",
+   "what": "Grafana 8.2.6 plugin directory traversal",
+   "any_of_prefix": [
+    "CVE-2021-43798"
+   ]
+  },
+  "thinkphp.vulnlab.test": {
+   "expect": "detect",
+   "what": "ThinkPHP 5.0.23 remote code execution",
+   "any_of_prefix": [
+    "thinkphp-50",
+    "thinkphp-5",
+    "CVE-2018-20062",
+    "CVE-2019-9082"
+   ]
+  },
+  "exposed.vulnlab.test": {
+   "expect": "detect",
+   "what": "exposed .git/config or .env",
+   "any_of_prefix": [
+    "git-config",
+    "exposed-git",
+    "laravel-env",
+    "generic-env",
+    "env-file",
+    "dotenv"
+   ]
+  },
+  "clean.vulnlab.test": {
+   "expect": "none"
+  },
+  "ok.vulnlab.test": {
+   "expect": "none"
+  },
+  "denied.vulnlab.test": {
+   "expect": "none"
+  },
+  "missing.vulnlab.test": {
+   "expect": "none"
+  }
+ },
+ "resolve_env": {
+  "env": "exposed",
+  "host": "exposed.vulnlab.test"
+ },
+ "full_policy_targets": [
+  "httpd",
+  "grafana",
+  "exposed",
+  "clean"
+ ],
+ "_notes": "grafana redirects to its login page (302); moving and old are not routed by the gateway and get its 404; www is a CNAME of ok"
+}

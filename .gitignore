@@ -1,0 +1,24 @@
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+/bin/
+/dist/
+node_modules/
+web/dist/
+coverage/
+*.out
+*.test
+.DS_Store
+.idea/
+.vscode/
+tmp/
+
+# test laboratory: host-specific settings and generated zone files
+tests/lab/lab.env
+tests/lab/dns/zones/
+tests/lab/watchtower/
+.build/
+backups/

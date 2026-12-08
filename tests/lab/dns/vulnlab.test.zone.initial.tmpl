@@ -1,0 +1,29 @@
+$ORIGIN vulnlab.test.
+$TTL 30
+; Every web name points at the lab gateway (10.214.88.80), which routes by Host header.
+@        IN SOA ns1.vulnlab.test. hostmaster.vulnlab.test. ( 2026120801 30 30 600 30 )
+@        IN NS  ns1
+@        IN A   10.214.88.80
+@        IN TXT "v=spf1 -all"
+@        IN MX  10 mail
+ns1      IN A   10.214.88.53
+; --- vulnerable applications (Vulhub), one hostname each ---
+flink    IN A   10.214.88.80   ; Apache Flink 1.11.2        CVE-2020-17519
+httpd    IN A   10.214.88.80   ; Apache httpd 2.4.49        CVE-2021-41773
+grafana  IN A   10.214.88.80   ; Grafana 8.2.6              CVE-2021-43798
+thinkphp IN A   10.214.88.80   ; ThinkPHP 5.0.23            remote code execution
+; --- misconfiguration and controls ---
+exposed  IN A   10.214.88.80   ; nginx serving /.git/config and /.env
+clean    IN A   10.214.88.80   ; hardened static site: expected to produce no finding
+; --- HTTP status codes ---
+ok       IN A   10.214.88.80   ; 200
+moved    IN A   10.214.88.80   ; 301
+denied   IN A   10.214.88.80   ; 403
+missing  IN A   10.214.88.80   ; 404
+broken   IN A   10.214.88.80   ; 500
+; --- no web server at all: only TCP 6379 (Redis) answers ---
+mail     IN A   10.214.88.63
+www      IN CNAME ok
+; --- names that change between the two zone versions ---
+old      IN A   10.214.88.80   ; removed in the changed zone
+moving   IN A   10.214.88.80   ; points elsewhere in the changed zone

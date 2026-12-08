@@ -1,0 +1,9 @@
+$ORIGIN wild-lab.test.
+$TTL 30
+; A zone with a wildcard record: every name resolves. Used to test wildcard detection.
+@    IN SOA ns1.wild-lab.test. hostmaster.wild-lab.test. ( 2026120701 30 30 600 30 )
+@    IN NS  ns1
+@    IN A   192.0.2.200
+ns1  IN A   192.0.2.53
+*    IN A   192.0.2.200
+api  IN A   192.0.2.201

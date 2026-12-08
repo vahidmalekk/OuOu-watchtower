@@ -1,0 +1,53 @@
+# NOTE: written in Phase 1 but not yet executed — the repository has no remote. Treat as unverified.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_USER: wt_owner
+          POSTGRES_PASSWORD: testowner
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U wt_owner" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+        env:
+          WATCHTOWER_TEST_DATABASE_URL: postgres://wt_owner:testowner@localhost:5432/postgres?sslmode=disable
+      - name: Generated query code is current
+        run: |
+          docker run --rm -v "$PWD":/src -w /src sqlc/sqlc:1.31.1 generate
+          git diff --exit-code -- internal/store/db
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/web":/web -w /web node:24-alpine npm ci --no-audit --no-fund
+      - run: scripts/e2e.sh

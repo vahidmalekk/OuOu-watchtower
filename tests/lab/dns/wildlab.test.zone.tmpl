@@ -1,0 +1,8 @@
+$ORIGIN wildlab.test.
+$TTL 30
+; A zone that answers for every name. Watchtower must not turn guessed names into assets.
+@    IN SOA ns1.wildlab.test. hostmaster.wildlab.test. ( 2026120801 30 30 600 30 )
+@    IN NS  ns1
+@    IN A   10.214.88.80
+ns1  IN A   10.214.88.53
+*    IN A   10.214.88.80

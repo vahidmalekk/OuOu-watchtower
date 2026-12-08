@@ -1,0 +1,19 @@
+# Authoritative for the lab's made-up zones only; everything else is refused (no forwarding).
+vulnlab.test:53 {
+    file /zones/vulnlab.test.zone {
+        reload 2s
+    }
+    errors
+}
+wildlab.test:53 {
+    file /zones/wildlab.test.zone {
+        reload 2s
+    }
+    errors
+}
+.:53 {
+    errors
+    template ANY ANY {
+        rcode REFUSED
+    }
+}

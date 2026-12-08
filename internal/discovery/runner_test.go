@@ -1,0 +1,1317 @@
+package discovery_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/watchtower-easm/watchtower/internal/discovery"
+	"github.com/watchtower-easm/watchtower/internal/secretbox"
+	"github.com/watchtower-easm/watchtower/internal/store/db"
+	"github.com/watchtower-easm/watchtower/internal/testdb"
+	"github.com/watchtower-easm/watchtower/internal/tools"
+)
+
+// harness runs scans exactly as a worker would, against replayed tool output.
+type harness struct {
+	t      *testing.T
+	pool   *pgxpool.Pool
+	q      *db.Queries
+	bin    string
+	box    *secretbox.Box
+	runner *discovery.Runner
+	logs   *bytes.Buffer
+}
+
+func newHarness(t *testing.T) *harness {
+	pool := testdb.New(t)
+	bin := testdb.FakeTools(t)
+	box, _ := secretbox.New(bytes.Repeat([]byte{9}, 32))
+	h := &harness{t: t, pool: pool, q: db.New(pool), bin: bin, box: box, logs: &bytes.Buffer{}}
+	installed := map[string]tools.Installation{}
+	for _, d := range tools.Registry() {
+		installed[d.ID] = tools.Detect(context.Background(), d, bin)
+		if !installed[d.ID].Installed {
+			t.Fatalf("fake %s not detected: %+v", d.ID, installed[d.ID])
+		}
+		if err := h.q.EnsureTool(context.Background(), db.EnsureToolParams{ID: d.ID, Enabled: true, Config: []byte("{}")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if installed["subfinder"].Version != "2.17.0" || installed["dnsx"].Version != "1.3.1" || installed["naabu"].Version != "2.8.0" || installed["httpx"].Version != "1.13.1" {
+		t.Fatalf("versions: %+v", installed)
+	}
+	h.runner = &discovery.Runner{Pool: pool, Q: h.q, Box: box, Log: slog.New(slog.NewJSONHandler(io.MultiWriter(h.logs), nil)),
+		Installed: func() map[string]tools.Installation { return installed },
+		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin)}}
+	return h
+}
+
+func (h *harness) project(name string, intrusive int32, misses int32, targets []string, exclusions []string, toolsOn map[string]bool) db.Project {
+	h.t.Helper()
+	ctx := context.Background()
+	p, err := h.q.CreateProject(ctx, db.CreateProjectParams{ID: uuid.Must(uuid.NewV7()), Name: name, Slug: strings.ToLower(name), Tags: []string{},
+		Timezone: "UTC", MaxIntrusiveness: intrusive, InactiveAfterMisses: misses})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, v := range targets {
+		typ := "root_domain"
+		if strings.Count(v, ".") > 1 {
+			typ = "subdomain"
+		}
+		if err := h.q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Type: typ, Value: v, IncludeSubdomains: true}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for _, v := range exclusions {
+		if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: "domain", Value: v}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for id, on := range toolsOn {
+		if err := h.q.InsertProjectTool(ctx, db.InsertProjectToolParams{ProjectID: p.ID, ToolID: id, Enabled: on}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return p
+}
+
+// scan queues, claims, runs and finalizes one scan and returns its final row.
+func (h *harness) scan(projectID uuid.UUID) db.GetScanRow {
+	h.t.Helper()
+	ctx := context.Background()
+	p, _ := h.q.GetProject(ctx, projectID)
+	if _, err := h.q.CreateScan(ctx, db.CreateScanParams{ID: uuid.Must(uuid.NewV7()), ProjectID: projectID, Trigger: "manual",
+		IsBaseline: !p.BaselineDone, TimeoutSeconds: 120, MaxAttempts: 2}); err != nil {
+		h.t.Fatalf("create scan: %v", err)
+	}
+	claimed, err := h.q.ClaimScan(ctx, db.ClaimScanParams{WorkerID: "test-worker", LeaseSeconds: 60, MaxRunning: 10})
+	if err != nil {
+		h.t.Fatalf("claim: %v", err)
+	}
+	out := h.runner.Run(ctx, claimed)
+	owned, err := h.runner.Finalize(ctx, claimed, "test-worker", out)
+	if err != nil || !owned {
+		h.t.Fatalf("finalize: owned=%v err=%v", owned, err)
+	}
+	row, err := h.q.GetScan(ctx, claimed.ID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return row
+}
+
+func (h *harness) assets(projectID uuid.UUID, typ string) map[string]db.Asset {
+	h.t.Helper()
+	rows, err := h.pool.Query(context.Background(), `SELECT id, value, status, verification, scope_status, missed_checks, attributes FROM assets WHERE project_id=$1 AND type=$2`, projectID, typ)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]db.Asset{}
+	for rows.Next() {
+		var a db.Asset
+		if err := rows.Scan(&a.ID, &a.Value, &a.Status, &a.Verification, &a.ScopeStatus, &a.MissedChecks, &a.Attributes); err != nil {
+			h.t.Fatal(err)
+		}
+		out[a.Value] = a
+	}
+	return out
+}
+
+// events returns "TYPE asset-value" strings of one scan (or of all scans when scanID is nil), sorted.
+func (h *harness) events(projectID uuid.UUID, scanID *uuid.UUID, onlyNonBaseline bool) []string {
+	h.t.Helper()
+	rows, err := h.q.ListEvents(context.Background(), db.ListEventsParams{ProjectID: &projectID, ScanID: scanID, RowLimit: 1000})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range rows {
+		if onlyNonBaseline && e.Baseline {
+			continue
+		}
+		out = append(out, strings.TrimSpace(e.Type+" "+e.AssetValue))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (h *harness) one(query string, args ...any) int {
+	h.t.Helper()
+	var n int
+	if err := h.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		h.t.Fatal(err)
+	}
+	return n
+}
+
+func (h *harness) execs(scanID uuid.UUID) map[string]db.ToolExecution {
+	h.t.Helper()
+	rows, err := h.q.ListToolExecutions(context.Background(), scanID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := map[string]db.ToolExecution{}
+	for _, e := range rows {
+		out[e.ToolID+":"+e.Input] = e
+	}
+	return out
+}
+
+func rec(host string, kv ...string) string {
+	m := map[string]any{"host": host, "status_code": "NOERROR"}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = strings.Split(kv[i+1], ",")
+	}
+	b, _ := json.Marshal(m)
+	return strings.Replace(string(b), `"host": "`, `"host":"`, 1) + "\n"
+}
+
+func nx(host string) string {
+	return fmt.Sprintf(`{"host":"%s","status_code":"NXDOMAIN","status_code_raw":3}`+"\n", host)
+}
+
+func wantEq(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%s:\n  got:  %v\n  want: %v", what, got, want)
+	}
+}
+
+// The central scenario: baseline, then changes over several scans, then failure handling.
+func TestScanLifecycleAndChangeDetection(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Acme", 1, 2, []string{"acme.test"}, []string{"legacy.acme.test"}, nil)
+	// A channel that should receive changes but not the baseline.
+	chID := uuid.Must(uuid.NewV7())
+	sealed, _ := h.box.Seal([]byte("https://chat.example.com/hooks/x"), "channel:"+chID.String())
+	if _, err := h.q.CreateChannel(ctx, db.CreateChannelParams{ID: chID, Kind: "mattermost", Name: "ops", Enabled: true, Config: []byte("{}"),
+		Secret: sealed, EventTypes: []string{}, MinSeverity: "low", VulnMinSeverity: "medium"}); err != nil {
+		t.Fatal(err)
+	}
+	// A stored API key, to check how it reaches the tool.
+	keyBlob, _ := h.box.Seal([]byte(`["SHODAN-KEY-0123456789"]`), "credential:shodan")
+	if err := h.q.UpsertCredential(ctx, db.UpsertCredentialParams{ID: uuid.Must(uuid.NewV7()), Provider: "shodan", Secret: keyBlob, KeyCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// ---- scan 1: baseline ----
+	testdb.Put(t, h.bin, "subfinder.jsonl", strings.Join([]string{
+		`{"host":"www.acme.test","input":"acme.test","sources":["crtsh","anubis"]}`,
+		`{"host":"API.acme.test.","input":"acme.test","sources":["crtsh"]}`,         // needs canonicalisation
+		`{"host":"api.acme.test","input":"acme.test","sources":["crtsh"]}`,          // duplicate after canonicalisation
+		`{"host":"*.wild.acme.test","input":"acme.test","sources":["crtsh"]}`,       // wildcard certificate name
+		`{"host":"old.legacy.acme.test","input":"acme.test","sources":["crtsh"]}`,   // excluded by the project
+		`{"host":"www.other-company.test","input":"acme.test","sources":["crtsh"]}`, // outside the requested domain
+		`{"host":"<script>alert(1)</script>.acme.test","input":"acme.test","sources":["crtsh"]}`,
+		`{"host":"ghost.acme.test","input":"acme.test","sources":["anubis"]}`, // known to a passive source, never resolves
+		`this line is not JSON`,
+		`{"nohost":true}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "subfinder.stderr", "[ERR] shodan rejected key SHODAN-KEY-0123456789\n")
+	testdb.Put(t, h.bin, "brute.jsonl", rec("mail.acme.test", "a", "192.0.2.25")+rec("www.acme.test", "a", "192.0.2.10"))
+	records := rec("acme.test", "a", "192.0.2.10", "mx", "mail.acme.test", "txt", "v=spf1 -all") +
+		rec("www.acme.test", "a", "192.0.2.10", "aaaa", "2001:DB8::10") +
+		rec("api.acme.test", "a", "192.0.2.20", "cname", "acme.cdn-provider.test") +
+		rec("mail.acme.test", "a", "192.0.2.25") +
+		rec("old.legacy.acme.test", "a", "192.0.2.66") // must never be requested: it is excluded
+	testdb.Put(t, h.bin, "records.jsonl", records)
+
+	s1 := h.scan(p.ID)
+	if s1.State != "COMPLETED" || !s1.IsBaseline {
+		t.Fatalf("scan 1: state=%s baseline=%v error=%q stats=%s\n%s", s1.State, s1.IsBaseline, s1.Error, s1.Stats, h.logs)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	var names []string
+	for n := range hosts {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	wantEq(t, "subdomains after baseline", names, []string{"acme.cdn-provider.test", "api.acme.test", "ghost.acme.test", "mail.acme.test",
+		"old.legacy.acme.test", "wild.acme.test", "www.acme.test"})
+	if hosts["old.legacy.acme.test"].ScopeStatus != "excluded" || hosts["old.legacy.acme.test"].Verification != "unverified" {
+		t.Errorf("excluded host must be stored as excluded and never resolved: %+v", hosts["old.legacy.acme.test"])
+	}
+	if hosts["acme.cdn-provider.test"].ScopeStatus != "out_of_scope" || hosts["acme.cdn-provider.test"].Verification != "unverified" {
+		t.Errorf("third-party CNAME target must stay out of scope and unresolved: %+v", hosts["acme.cdn-provider.test"])
+	}
+	for _, v := range []string{"www.acme.test", "api.acme.test", "mail.acme.test"} {
+		if hosts[v].Verification != "verified" || hosts[v].ScopeStatus != "in_scope" {
+			t.Errorf("%s should be verified and in scope: %+v", v, hosts[v])
+		}
+	}
+	if hosts["ghost.acme.test"].Verification != "unverified" || hosts["ghost.acme.test"].Status != "active" {
+		t.Errorf("a name only a passive source knows stays unverified: %+v", hosts["ghost.acme.test"])
+	}
+	// Nothing outside the scope was sent to dnsx.
+	argvAndInput, _ := os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	if strings.Contains(string(argvAndInput), "legacy") || strings.Contains(string(argvAndInput), "cdn-provider") {
+		t.Error("out-of-scope names leaked into a dnsx command line")
+	}
+	// Source attribution: one asset, every independent source kept.
+	if n := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.value='www.acme.test' AND a.project_id=$1`, p.ID); n != 4 {
+		t.Errorf("www.acme.test should have 4 sources (subfinder/crtsh, subfinder/anubis, dnsx-bruteforce, dnsx), got %d", n)
+	}
+	if n := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND value='api.acme.test'`, p.ID); n != 1 {
+		t.Errorf("duplicate hostnames must collapse into one asset, got %d", n)
+	}
+	recs := h.assets(p.ID, "dns_record")
+	for _, v := range []string{"acme.test A 192.0.2.10", "acme.test MX mail.acme.test", "acme.test TXT v=spf1 -all", "www.acme.test AAAA 2001:db8::10",
+		"api.acme.test CNAME acme.cdn-provider.test", "api.acme.test A 192.0.2.20"} {
+		if _, ok := recs[v]; !ok {
+			t.Errorf("missing DNS record %q; have %d records", v, len(recs))
+		}
+	}
+	ips := h.assets(p.ID, "ip_address")
+	if ips["192.0.2.10"].ScopeStatus != "out_of_scope" || len(ips) != 4 {
+		t.Errorf("resolved addresses are recorded but not authorized by association: %d %+v", len(ips), ips["192.0.2.10"])
+	}
+	if n := h.one(`SELECT count(*) FROM asset_relationships r JOIN assets a ON a.id=r.from_asset_id WHERE a.project_id=$1 AND r.type='resolves_to'`, p.ID); n < 4 {
+		t.Errorf("resolves_to relationships: %d", n)
+	}
+	ex := h.execs(s1.ID)
+	sub := ex["subfinder:acme.test"]
+	if sub.State != "COMPLETED" || sub.Findings != 6 || sub.Rejected != 4 || sub.ToolVersion != "2.17.0" {
+		t.Errorf("subfinder execution: state=%s findings=%d rejected=%d version=%q", sub.State, sub.Findings, sub.Rejected, sub.ToolVersion)
+	}
+	// The API key went through the 0600 provider file, not argv or the environment, and is scrubbed from stored stderr.
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "subfinder.argv"))
+	env, _ := os.ReadFile(filepath.Join(h.bin, "subfinder.env"))
+	pc, _ := os.ReadFile(filepath.Join(h.bin, "provider-config.seen"))
+	mode, _ := os.ReadFile(filepath.Join(h.bin, "provider-config.mode"))
+	if strings.Contains(string(argv), "SHODAN-KEY") || strings.Contains(string(env), "SHODAN-KEY") {
+		t.Error("API key exposed in argv or environment")
+	}
+	if !strings.Contains(string(pc), `"SHODAN-KEY-0123456789"`) || strings.TrimSpace(string(mode)) != "600" {
+		t.Errorf("provider config: %q mode %q", pc, mode)
+	}
+	if strings.Contains(sub.StderrTail, "SHODAN-KEY") || !strings.Contains(sub.StderrTail, "[REDACTED]") {
+		t.Errorf("stored stderr must have the key redacted: %q", sub.StderrTail)
+	}
+	if strings.Contains(h.logs.String(), "SHODAN-KEY") {
+		t.Error("API key found in worker logs")
+	}
+	// Baseline: events are recorded as baseline and nothing is queued for notification.
+	if nb := h.events(p.ID, &s1.ID, true); len(nb) != 1 || nb[0] != "SCAN_COMPLETED" {
+		t.Errorf("non-baseline events in the baseline scan: %v", nb)
+	}
+	// Excluded names are stored but never announced: 5 events, none for old.legacy.acme.test.
+	if n := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND baseline AND type='ASSET_DISCOVERED'`, p.ID); n != 5 {
+		t.Errorf("baseline ASSET_DISCOVERED events: %d, want 5", n)
+	}
+	if n := h.one(`SELECT count(*) FROM events e JOIN assets a ON a.id=e.asset_id WHERE a.value='old.legacy.acme.test'`); n != 0 {
+		t.Errorf("an excluded name produced %d events", n)
+	}
+	if n := h.one(`SELECT count(*) FROM notification_deliveries`); n != 0 {
+		t.Errorf("the baseline must not notify, found %d deliveries", n)
+	}
+
+	// ---- scan 2: a new subdomain, a moved address, a vanished host ----
+	testdb.Put(t, h.bin, "subfinder.stderr", "")
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.acme.test","input":"acme.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"staging.acme.test","input":"acme.test","sources":["crtsh"]}`+"\n")
+	records2 := rec("acme.test", "a", "192.0.2.10", "mx", "mail.acme.test", "txt", "v=spf1 -all") +
+		rec("www.acme.test", "a", "192.0.2.10", "aaaa", "2001:db8::10") +
+		rec("api.acme.test", "a", "192.0.2.99", "cname", "acme.cdn-provider.test") + // moved
+		rec("staging.acme.test", "a", "192.0.2.40")
+	testdb.Put(t, h.bin, "records.jsonl", records2)
+	testdb.Put(t, h.bin, "nxdomain.jsonl", nx("mail.acme.test"))
+	testdb.Put(t, h.bin, "brute.jsonl", rec("www.acme.test", "a", "192.0.2.10"))
+
+	s2 := h.scan(p.ID)
+	if s2.State != "COMPLETED" || s2.IsBaseline {
+		t.Fatalf("scan 2: %s baseline=%v %s", s2.State, s2.IsBaseline, s2.Stats)
+	}
+	wantEq(t, "scan 2 events", h.events(p.ID, &s2.ID, true), []string{
+		"ASSET_DISCOVERED staging.acme.test",
+		"ASSET_VERIFIED staging.acme.test",
+		"DNS_RECORD_ADDED api.acme.test A 192.0.2.99",
+		"IP_ADDRESS_CHANGED api.acme.test",
+		"SCAN_COMPLETED",
+	})
+	hosts = h.assets(p.ID, "subdomain")
+	// One NXDOMAIN is below the project's threshold of 2: not inactive yet.
+	if hosts["mail.acme.test"].Status != "active" || hosts["mail.acme.test"].MissedChecks != 1 {
+		t.Errorf("mail after one miss: %+v", hosts["mail.acme.test"])
+	}
+	// Silence from a passive source and from DNS (no NXDOMAIN) is not evidence: ghost is untouched.
+	if hosts["ghost.acme.test"].Status != "active" || hosts["ghost.acme.test"].MissedChecks != 0 {
+		t.Errorf("ghost must be unaffected by silence: %+v", hosts["ghost.acme.test"])
+	}
+	var body string
+	var count int
+	if err := h.pool.QueryRow(ctx, `SELECT body, event_count FROM notification_deliveries WHERE scan_id=$1`, s2.ID).Scan(&body, &count); err != nil {
+		t.Fatalf("scan 2 should queue exactly one notification: %v", err)
+	}
+	if count != 3 || !strings.Contains(body, "New subdomain staging.acme.test") || !strings.Contains(body, "api.acme.test now resolves to 192.0.2.20, 192.0.2.99 (was 192.0.2.20)") ||
+		strings.Contains(body, "SHODAN") || strings.Contains(body, "SCAN_COMPLETED") {
+		t.Errorf("notification (count=%d):\n%s", count, body)
+	}
+
+	// ---- scan 3: same picture again → second miss confirms removals; nothing is announced twice ----
+	s3 := h.scan(p.ID)
+	wantEq(t, "scan 3 events", h.events(p.ID, &s3.ID, true), []string{
+		"ASSET_INACTIVE mail.acme.test",
+		"DNS_RECORD_REMOVED api.acme.test A 192.0.2.20",
+		"IP_ADDRESS_CHANGED api.acme.test",
+		"SCAN_COMPLETED",
+	})
+	hosts = h.assets(p.ID, "subdomain")
+	if hosts["mail.acme.test"].Status != "inactive" {
+		t.Errorf("mail must be inactive after two confirmed misses: %+v", hosts["mail.acme.test"])
+	}
+	if h.assets(p.ID, "dns_record")["mail.acme.test A 192.0.2.25"].Status != "inactive" {
+		t.Error("records of an inactive host must be inactive too")
+	}
+	if n := h.one(`SELECT count(*) FROM assets WHERE project_id=$1`, p.ID); n == 0 || h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND value='mail.acme.test'`, p.ID) != 1 {
+		t.Error("inactive assets must be kept, not deleted")
+	}
+	if n := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type='ASSET_DISCOVERED' AND NOT baseline`, p.ID); n != 1 {
+		t.Errorf("staging.acme.test must be announced once, got %d ASSET_DISCOVERED events", n)
+	}
+
+	// ---- scan 4: the resolver is broken. This must not look like the attack surface vanishing. ----
+	testdb.Put(t, h.bin, "dnsx.fail", "1")
+	before := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND status='active'`, p.ID)
+	s4 := h.scan(p.ID)
+	if s4.State != "PARTIALLY_COMPLETED" {
+		t.Errorf("scan 4 state: %s (%s)", s4.State, s4.Error)
+	}
+	if after := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND status='active'`, p.ID); after != before {
+		t.Errorf("a failed resolution step changed asset status: %d active before, %d after", before, after)
+	}
+	if n := h.one(`SELECT COALESCE(sum(missed_checks),0) FROM assets WHERE project_id=$1 AND status='active'`, p.ID); n != 0 {
+		t.Errorf("a failed run must not count misses, found %d", n)
+	}
+	ev4 := h.events(p.ID, &s4.ID, true)
+	if !contains(ev4, "TOOL_FAILED") || contains(ev4, "ASSET_INACTIVE www.acme.test") || containsPrefix(ev4, "DNS_RECORD_REMOVED") {
+		t.Errorf("scan 4 events: %v", ev4)
+	}
+	ex4 := h.execs(s4.ID)
+	if ex4["dnsx:resolve hostnames"].State != "FAILED" || ex4["dnsx:confirm missing names"].State != "SKIPPED" {
+		t.Errorf("scan 4 executions: records=%s liveness=%s", ex4["dnsx:resolve hostnames"].State, ex4["dnsx:confirm missing names"].State)
+	}
+	testdb.Put(t, h.bin, "dnsx.fail", "")
+
+	// ---- scan 5: the resolver "works" but returns nothing at all → treated as failure, not mass removal ----
+	testdb.Put(t, h.bin, "records.jsonl", "\n")
+	testdb.Put(t, h.bin, "nxdomain.jsonl", nx("www.acme.test")+nx("api.acme.test")+nx("staging.acme.test")+nx("acme.test"))
+	s5 := h.scan(p.ID)
+	if s5.State != "PARTIALLY_COMPLETED" || !strings.Contains(string(s5.Stats), "resolver failure") {
+		t.Errorf("scan 5: %s %s", s5.State, s5.Stats)
+	}
+	if after := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND status='active'`, p.ID); after != before {
+		t.Errorf("an empty resolver answer changed asset status: %d → %d", before, after)
+	}
+
+	// ---- scan 6: mail is back ----
+	testdb.Put(t, h.bin, "records.jsonl", records2+rec("mail.acme.test", "a", "192.0.2.25"))
+	testdb.Put(t, h.bin, "nxdomain.jsonl", "")
+	s6 := h.scan(p.ID)
+	wantEq(t, "scan 6 events", h.events(p.ID, &s6.ID, true), []string{
+		"ASSET_REDISCOVERED mail.acme.test",
+		"DNS_RECORD_ADDED mail.acme.test A 192.0.2.25",
+		"SCAN_COMPLETED",
+	})
+	if n := h.one(`SELECT count(*) FROM observations WHERE project_id=$1`, p.ID); n < 20 {
+		t.Errorf("historical observations should accumulate across scans, found %d", n)
+	}
+	if n := h.one(`SELECT count(DISTINCT scan_id) FROM observations WHERE project_id=$1`, p.ID); n != 6 {
+		t.Errorf("observations should exist for all 6 scans, found %d", n)
+	}
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func containsPrefix(list []string, p string) bool {
+	for _, x := range list {
+		if strings.HasPrefix(x, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWildcardDNSDoesNotCreatePhantomAssets(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Wild", 1, 3, []string{"wild.test"}, nil, nil)
+	testdb.Put(t, h.bin, "wildcard.jsonl", `{"host":"HOST","a":["192.0.2.200"],"status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"anything.wild.test","input":"wild.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"real.wild.test","input":"wild.test","sources":["crtsh"]}`+"\n")
+	// Brute force "finds" every word because of the wildcard; only "real" has its own address.
+	testdb.Put(t, h.bin, "brute.jsonl", rec("www.wild.test", "a", "192.0.2.200")+rec("api.wild.test", "a", "192.0.2.200")+rec("real.wild.test", "a", "192.0.2.201"))
+	testdb.Put(t, h.bin, "records.jsonl", rec("wild.test", "a", "192.0.2.200")+rec("anything.wild.test", "a", "192.0.2.200")+rec("real.wild.test", "a", "192.0.2.201"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	if _, ok := hosts["www.wild.test"]; ok {
+		t.Error("a brute-force hit that only matches the wildcard answer must not become an asset")
+	}
+	if hosts["real.wild.test"].Verification != "verified" {
+		t.Errorf("a name with its own address is real: %+v", hosts["real.wild.test"])
+	}
+	a := hosts["anything.wild.test"]
+	if a.Verification != "verified" || !strings.Contains(strings.ReplaceAll(string(a.Attributes), " ", ""), `"wildcard_match":true`) {
+		t.Errorf("a name a passive source reported is verified even though it matches the wildcard answer, and is flagged: %+v %s", a, a.Attributes)
+	}
+	// It still shows where it points.
+	if wp := h.profile(p.ID, "anything.wild.test"); strings.Join(wp.Ips, ",") != "192.0.2.200" {
+		t.Errorf("wildcard match should keep its addresses: %+v", wp)
+	}
+	root := h.assets(p.ID, "root_domain")["wild.test"]
+	if !strings.Contains(strings.ReplaceAll(string(root.Attributes), " ", ""), `"wildcard_dns":true`) || root.Verification != "verified" {
+		t.Errorf("root domain: %s %s", root.Verification, root.Attributes)
+	}
+	if ex := h.execs(s.ID)["dnsx-bruteforce:wild.test"]; ex.Findings != 1 || ex.Rejected != 2 {
+		t.Errorf("brute force: findings=%d rejected=%d", ex.Findings, ex.Rejected)
+	}
+}
+
+func TestPassiveOnlyProjectSendsNoDNSQueries(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Passive", 0, 3, []string{"quiet.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"a.quiet.test","input":"quiet.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("a.quiet.test", "a", "192.0.2.1"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s %s", s.State, s.Error)
+	}
+	ex := h.execs(s.ID)
+	if len(ex) != 2 || ex["subfinder:quiet.test"].State != "COMPLETED" || ex["crtsh:quiet.test"].State != "COMPLETED" {
+		t.Errorf("a passive-only project may only run passive tools: %v", ex)
+	}
+	if _, err := os.Stat(filepath.Join(h.bin, "dnsx.argv")); err == nil {
+		t.Error("dnsx was executed for a passive-only project")
+	}
+	if a := h.assets(p.ID, "subdomain")["a.quiet.test"]; a.Verification != "unverified" || a.Status != "active" {
+		t.Errorf("asset: %+v", a)
+	}
+}
+
+func TestDisabledToolsAndFailures(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	// Per-project: subfinder off. Brute force and dnsx still give a result.
+	p := h.project("NoSub", 1, 3, []string{"part.test"}, nil, map[string]bool{"subfinder": false, "dnsx": true, "dnsx-bruteforce": true})
+	testdb.Put(t, h.bin, "brute.jsonl", rec("www.part.test", "a", "192.0.2.1"))
+	testdb.Put(t, h.bin, "records.jsonl", rec("part.test", "a", "192.0.2.1")+rec("www.part.test", "a", "192.0.2.1"))
+	s := h.scan(p.ID)
+	ex := h.execs(s.ID)
+	if _, ran := ex["subfinder:part.test"]; ran || s.State != "COMPLETED" || h.assets(p.ID, "subdomain")["www.part.test"].Verification != "verified" {
+		t.Errorf("disabling one tool must not break the module: state=%s execs=%v", s.State, ex)
+	}
+	// Globally: everything off → the scan fails with a clear reason rather than "completing" with nothing.
+	for _, id := range []string{"subfinder", "crtsh", "amass", "dnsx", "dnsx-bruteforce"} {
+		if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: false, Config: []byte("{}"), ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = h.scan(p.ID)
+	if s.State != "FAILED" || !strings.Contains(s.Error, "no discovery tool can run") {
+		t.Errorf("all tools disabled: %s %q", s.State, s.Error)
+	}
+	if !contains(h.events(p.ID, &s.ID, false), "SCAN_FAILED") {
+		t.Error("SCAN_FAILED event missing")
+	}
+	for _, id := range []string{"subfinder", "crtsh", "amass", "dnsx", "dnsx-bruteforce"} {
+		h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte("{}"), ID: id})
+	}
+	// A tool that crashes: its findings so far are kept, the scan is partial, and it is reported.
+	p2 := h.project("Crash", 1, 3, []string{"crash.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"a.crash.test","input":"crash.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "subfinder.fail", "1")
+	testdb.Put(t, h.bin, "records.jsonl", rec("crash.test", "a", "192.0.2.1"))
+	s = h.scan(p2.ID)
+	ex = h.execs(s.ID)
+	if s.State != "PARTIALLY_COMPLETED" || ex["subfinder:crash.test"].State != "FAILED" || *ex["subfinder:crash.test"].ExitCode != 2 {
+		t.Errorf("crashing tool: scan=%s exec=%+v", s.State, ex["subfinder:crash.test"])
+	}
+	// Tool-specific project settings are honoured: an invalid stored value falls back to the default.
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"threads": 3, "resolvers": ["192.0.2.53"]}`), ID: "dnsx"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "subfinder.fail", "")
+	os.Remove(filepath.Join(h.bin, "dnsx.argv"))
+	h.scan(p2.ID)
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	if !strings.Contains(string(argv), "-t 3") || !strings.Contains(string(argv), "-r 192.0.2.53") {
+		t.Errorf("tool settings not applied to the command line: %s", argv)
+	}
+}
+
+func TestRepeatedProcessingIsIdempotent(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Idem", 1, 1, []string{"idem.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"a.idem.test","input":"idem.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("idem.test", "a", "192.0.2.1")+rec("a.idem.test", "a", "192.0.2.2"))
+	h.scan(p.ID)
+	h.scan(p.ID)
+	assets := h.one(`SELECT count(*) FROM assets WHERE project_id=$1`, p.ID)
+	sources := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.project_id=$1`, p.ID)
+	events := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type NOT LIKE 'SCAN_%'`, p.ID)
+	s3 := h.scan(p.ID)
+	if a, s, e := h.one(`SELECT count(*) FROM assets WHERE project_id=$1`, p.ID),
+		h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.project_id=$1`, p.ID),
+		h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type NOT LIKE 'SCAN_%'`, p.ID); a != assets || s != sources || e != events {
+		t.Errorf("an unchanged scan altered state: assets %d→%d, sources %d→%d, events %d→%d", assets, a, sources, s, events, e)
+	}
+	// A worker that crashed after finishing and is retried: running the very same scan again adds nothing.
+	if _, err := h.pool.Exec(ctx, `UPDATE scans SET state='RUNNING', worker_id='test-worker', finished_at=NULL WHERE id=$1`, s3.ID); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := h.q.GetScan(ctx, s3.ID)
+	out := h.runner.Run(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, IsBaseline: again.IsBaseline, TimeoutSeconds: 60})
+	if owned, err := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "test-worker", out); err != nil || !owned {
+		t.Fatalf("finalize retry: %v %v", owned, err)
+	}
+	if e := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type NOT LIKE 'SCAN_%'`, p.ID); e != events {
+		t.Errorf("retrying a scan duplicated events: %d, want %d", e, events)
+	}
+	if n := h.one(`SELECT count(*) FROM events WHERE scan_id=$1 AND type='SCAN_COMPLETED'`, again.ID); n != 1 {
+		t.Errorf("SCAN_COMPLETED recorded %d times for one scan", n)
+	}
+	// A worker that lost its lease must not overwrite the result.
+	if owned, _ := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "another-worker", out); owned {
+		t.Error("a worker that does not own the scan finalized it")
+	}
+}
+
+func TestPatternExclusionsApplyToNewAndAlreadyStoredNames(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Review", 1, 3, []string{"shop.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"review-fix-search.stg.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"api.stg.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "192.0.2.1")+rec("review-fix-search.stg.shop.test", "a", "192.0.2.2")+rec("api.stg.shop.test", "a", "192.0.2.3"))
+	h.scan(p.ID)
+	if a := h.assets(p.ID, "subdomain")["review-fix-search.stg.shop.test"]; a.ScopeStatus != "in_scope" || a.Verification != "verified" {
+		t.Fatalf("before the exclusion the review host is an ordinary asset: %+v", a)
+	}
+	// The owner adds "review-*" afterwards, and a new review app appears.
+	if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: "pattern", Value: "review-*"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"review-new-feature.stg.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"api.stg.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "192.0.2.1")+rec("api.stg.shop.test", "a", "192.0.2.3")+
+		rec("review-fix-search.stg.shop.test", "a", "192.0.2.2")+rec("review-new-feature.stg.shop.test", "a", "192.0.2.9"))
+	os.Remove(filepath.Join(h.bin, "dnsx.argv"))
+	s2 := h.scan(p.ID)
+	hosts := h.assets(p.ID, "subdomain")
+	if hosts["review-fix-search.stg.shop.test"].ScopeStatus != "excluded" {
+		t.Errorf("an already stored name must become excluded: %+v", hosts["review-fix-search.stg.shop.test"])
+	}
+	if a := hosts["review-new-feature.stg.shop.test"]; a.ScopeStatus != "excluded" || a.Verification != "unverified" {
+		t.Errorf("a new matching name is stored as excluded and never resolved: %+v", a)
+	}
+	if hosts["api.stg.shop.test"].ScopeStatus != "in_scope" {
+		t.Errorf("non-matching names stay in scope: %+v", hosts["api.stg.shop.test"])
+	}
+	wantEq(t, "events of the scan after the exclusion", h.events(p.ID, &s2.ID, true), []string{"SCAN_COMPLETED"})
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	_ = argv // hostnames travel on stdin; the replay script only answers for names it is asked about
+	if n := h.one(`SELECT count(*) FROM observations o JOIN assets a ON a.id=o.asset_id WHERE o.scan_id=$1 AND o.tool_id='dnsx' AND a.value LIKE 'review-%'`, s2.ID); n != 0 {
+		t.Errorf("excluded names were resolved in %d observations", n)
+	}
+}
+
+func (h *harness) profile(projectID uuid.UUID, host string) db.HostProfile {
+	h.t.Helper()
+	var id uuid.UUID
+	if err := h.pool.QueryRow(context.Background(), `SELECT id FROM assets WHERE project_id=$1 AND value=$2 AND type IN ('subdomain','root_domain')`, projectID, host).Scan(&id); err != nil {
+		h.t.Fatalf("asset %s: %v", host, err)
+	}
+	p, err := h.q.GetHostProfile(context.Background(), id)
+	if err != nil {
+		h.t.Fatalf("profile of %s: %v", host, err)
+	}
+	return p
+}
+
+func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Probe", 2, 3, []string{"corp.test"}, []string{"skip.corp.test"}, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", strings.Join([]string{
+		`{"host":"web.corp.test","input":"corp.test","sources":["crtsh"]}`,
+		`{"host":"edge.corp.test","input":"corp.test","sources":["crtsh"]}`,
+		`{"host":"intranet.corp.test","input":"corp.test","sources":["crtsh"]}`,
+		`{"host":"skip.corp.test","input":"corp.test","sources":["crtsh"]}`,
+		`{"host":"ghost.corp.test","input":"corp.test","sources":["crtsh"]}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5")+rec("web.corp.test", "a", "203.0.113.10")+
+		`{"host":"edge.corp.test","a":["104.16.0.1"],"cdn":true,"cdn-name":"cloudflare","status_code":"NOERROR"}`+"\n"+
+		rec("intranet.corp.test", "a", "10.20.30.40")+rec("skip.corp.test", "a", "203.0.113.66"))
+	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
+		`{"host":"web.corp.test","ip":"203.0.113.10","port":80,"protocol":"tcp"}`,
+		`{"host":"web.corp.test","ip":"203.0.113.10","port":5432,"protocol":"tcp"}`,
+		`{"host":"web.corp.test","ip":"203.0.113.10","port":8080,"protocol":"tcp"}`,
+		`{"host":"edge.corp.test","ip":"104.16.0.1","port":443,"protocol":"tcp"}`,     // must never be asked for
+		`{"host":"intranet.corp.test","ip":"10.20.30.40","port":22,"protocol":"tcp"}`, // must never be asked for
+		`{"host":"other.example.org","ip":"198.51.100.1","port":22,"protocol":"tcp"}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"web.corp.test","url":"http://web.corp.test","status_code":200,"title":"Corp <script>alert(1)</script> Shop","webserver":"nginx/1.30.6","tech":["Nginx:1.30.6","PHP:8.3.1","WordPress:6.5"],"host_ip":"203.0.113.10","failed":false}`,
+		`{"input":"web.corp.test:8080","url":"http://web.corp.test:8080","status_code":401,"title":"Admin","webserver":"nginx/1.30.6","tech":["Nginx:1.30.6"],"failed":false}`,
+		`{"input":"edge.corp.test","url":"https://edge.corp.test","status_code":403,"title":"Attention Required","cdn":true,"cdn_name":"cloudflare","tech":["Cloudflare"],"failed":false}`,
+	}, "\n")+"\n")
+
+	s1 := h.scan(p.ID)
+	if s1.State != "COMPLETED" {
+		t.Fatalf("scan 1: %s %s %s\n%s", s1.State, s1.Error, s1.Stats, h.logs)
+	}
+	ex := h.execs(s1.ID)
+	if ex["naabu:scan open ports"].State != "COMPLETED" || ex["httpx:probe HTTP"].State != "COMPLETED" {
+		t.Fatalf("probe executions: %+v / %+v", ex["naabu:scan open ports"], ex["httpx:probe HTTP"])
+	}
+	// What was scanned: only the direct, public, in-scope hosts. Not the CDN host, not the internal one, not the excluded one, not the unresolved one.
+	nt, _ := os.ReadFile(filepath.Join(h.bin, "naabu.targets"))
+	if got := strings.Fields(string(nt)); strings.Join(got, ",") != "203.0.113.5,203.0.113.10" {
+		t.Errorf("port-scan targets = %v; want only the addresses of corp.test and web.corp.test", got)
+	}
+	ht, _ := os.ReadFile(filepath.Join(h.bin, "httpx.targets"))
+	if got := strings.Fields(string(ht)); strings.Join(got, ",") != "corp.test,edge.corp.test,web.corp.test,web.corp.test:8080" {
+		t.Errorf("HTTP targets = %v (the open web port must be added, the PostgreSQL port must not)", got)
+	}
+	web := h.profile(p.ID, "web.corp.test")
+	if strings.Join(web.Ips, ",") != "203.0.113.10" || !web.CdnChecked || web.CdnName != "" {
+		t.Errorf("web addresses: %+v", web)
+	}
+	if fmt.Sprint(web.Ports) != "[80 5432 8080]" || web.PortsCheckedAt == nil {
+		t.Errorf("web ports: %v", web.Ports)
+	}
+	if web.HttpUp == nil || !*web.HttpUp || *web.HttpStatus != 200 || web.HttpUrl != "http://web.corp.test" || web.HttpServer != "nginx/1.30.6" {
+		t.Errorf("web http: up=%v status=%v url=%q server=%q", web.HttpUp, web.HttpStatus, web.HttpUrl, web.HttpServer)
+	}
+	if strings.Join(web.Tech, ",") != "Nginx 1.30.6,PHP 8.3.1,WordPress 6.5" {
+		t.Errorf("web tech: %v", web.Tech)
+	}
+	if strings.Join(web.Services, ",") != "http,http-alt,nginx,php,postgresql,wordpress" {
+		t.Errorf("web services (for filtering): %v", web.Services)
+	}
+	if !strings.Contains(string(web.HttpEndpoints), "web.corp.test:8080") || !strings.Contains(string(web.HttpEndpoints), "401") {
+		t.Errorf("web endpoints: %s", web.HttpEndpoints)
+	}
+	edge := h.profile(p.ID, "edge.corp.test")
+	if edge.CdnName != "cloudflare" || len(edge.Ports) != 0 || edge.PortsCheckedAt != nil || !strings.Contains(edge.PortsSkipped, "behind cloudflare") {
+		t.Errorf("a host behind a CDN must not be port-scanned: %+v", edge)
+	}
+	if edge.HttpUp == nil || !*edge.HttpUp || *edge.HttpStatus != 403 {
+		t.Errorf("edge http: %+v", edge)
+	}
+	intra := h.profile(p.ID, "intranet.corp.test")
+	if intra.HttpCheckedAt != nil || intra.PortsCheckedAt != nil || !strings.Contains(intra.PortsSkipped, "internal address") {
+		t.Errorf("a host on an internal address must not be probed: %+v", intra)
+	}
+	root := h.profile(p.ID, "corp.test")
+	if root.HttpUp == nil || *root.HttpUp || len(root.Ports) != 0 || root.PortsCheckedAt == nil {
+		t.Errorf("root: probed, nothing open, no HTTP: %+v", root)
+	}
+	// The first look at a host is its baseline: no port or HTTP events.
+	for _, e := range h.events(p.ID, nil, false) {
+		if strings.HasPrefix(e, "PORT_") || strings.HasPrefix(e, "HTTP_") {
+			t.Errorf("unexpected event on first probe: %s", e)
+		}
+	}
+	// Filtering by service, port, CDN and HTTP state.
+	ctx := context.Background()
+	count := func(f db.CountAssetsParams) int64 {
+		f.ProjectID = &p.ID
+		n, err := h.q.CountAssets(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	str := func(v string) *string { return &v }
+	yes, no := true, false
+	port := int32(5432)
+	if n := count(db.CountAssetsParams{Service: str("postgresql")}); n != 1 {
+		t.Errorf("service=postgresql matches %d hosts, want 1", n)
+	}
+	if n := count(db.CountAssetsParams{Service: str("nginx")}); n != 1 {
+		t.Errorf("service=nginx matches %d hosts, want 1", n)
+	}
+	if n := count(db.CountAssetsParams{Port: &port}); n != 1 {
+		t.Errorf("port=5432 matches %d", n)
+	}
+	if n := count(db.CountAssetsParams{Cdn: &yes}); n != 1 {
+		t.Errorf("cdn=yes matches %d", n)
+	}
+	if n := count(db.CountAssetsParams{Cdn: &no, HttpUp: &yes}); n != 1 {
+		t.Errorf("direct and up matches %d", n)
+	}
+	if n := count(db.CountAssetsParams{Search: str("203.0.113.10")}); n < 1 {
+		t.Errorf("search by exact IP address matches %d", n)
+	}
+	facets, _ := h.q.ListServiceFacets(ctx, &p.ID)
+	names := map[string]int32{}
+	for _, f := range facets {
+		names[f.Name] = f.Hosts
+	}
+	if names["nginx"] != 1 || names["postgresql"] != 1 || names["cloudflare"] != 1 {
+		t.Errorf("service facets: %v", names)
+	}
+
+	// ---- second scan: a port opened, one closed, the site broke ----
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"host":"web.corp.test","ip":"203.0.113.10","port":80,"protocol":"tcp"}`+"\n"+
+		`{"host":"web.corp.test","ip":"203.0.113.10","port":8080,"protocol":"tcp"}`+"\n"+
+		`{"host":"web.corp.test","ip":"203.0.113.10","port":6379,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"web.corp.test","url":"http://web.corp.test","status_code":503,"title":"Service Unavailable","webserver":"nginx/1.30.6","tech":["Nginx:1.30.6"],"failed":false}`+"\n"+
+		`{"input":"edge.corp.test","url":"https://edge.corp.test","status_code":403,"cdn":true,"cdn_name":"cloudflare","failed":false}`+"\n")
+	s2 := h.scan(p.ID)
+	wantEq(t, "scan 2 events", h.events(p.ID, &s2.ID, true), []string{
+		"HTTP_STATUS_CHANGED web.corp.test",
+		"PORT_CLOSED web.corp.test",
+		"PORT_OPENED web.corp.test",
+		"SCAN_COMPLETED",
+	})
+	var summary string
+	h.pool.QueryRow(ctx, `SELECT summary FROM events WHERE scan_id=$1 AND type='PORT_OPENED'`, s2.ID).Scan(&summary)
+	if summary != "Port 6379 is now open on web.corp.test (usually redis)" {
+		t.Errorf("PORT_OPENED summary: %q", summary)
+	}
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || *w.HttpStatus != 503 || !contains(w.Services, "redis") || contains(w.Services, "postgresql") {
+		t.Errorf("web after scan 2: ports=%v status=%v services=%v", w.Ports, *w.HttpStatus, w.Services)
+	}
+
+	// ---- third scan: the scanner finds nothing at all → a scanner failure, not "everything closed" ----
+	testdb.Put(t, h.bin, "naabu.jsonl", "\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", "\n")
+	s3 := h.scan(p.ID)
+	if s3.State != "PARTIALLY_COMPLETED" || !strings.Contains(string(s3.Stats), "scanner failure") || !strings.Contains(string(s3.Stats), "probe failure") {
+		t.Errorf("scan 3: %s %s", s3.State, s3.Stats)
+	}
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || !*w.HttpUp {
+		t.Errorf("an empty probe result must not wipe what is known: ports=%v up=%v", w.Ports, *w.HttpUp)
+	}
+	for _, e := range h.events(p.ID, &s3.ID, true) {
+		if strings.HasPrefix(e, "PORT_") || strings.HasPrefix(e, "HTTP_") {
+			t.Errorf("event from an empty probe: %s", e)
+		}
+	}
+}
+
+func TestExtraCDNRangesStopPortScans(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Arvan", 2, 3, []string{"shop.test"}, nil, nil)
+	// dnsx does not flag these addresses; the built-in ArvanCloud range and a custom range must.
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(`{"extra_cdn_ranges": ["mycdn=198.51.100.0/24"]}`), ID: "dnsx"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"img.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n"+`{"host":"origin.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "203.0.113.1")+rec("www.shop.test", "a", "185.143.233.65,185.143.234.65")+
+		rec("img.shop.test", "a", "198.51.100.20")+rec("origin.shop.test", "a", "203.0.113.50"))
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.50","port":22,"protocol":"tcp"}`+"\n"+`{"ip":"185.143.233.65","port":443,"protocol":"tcp"}`+"\n")
+	h.scan(p.ID)
+	if w := h.profile(p.ID, "www.shop.test"); w.CdnName != "arvancloud" || w.PortsCheckedAt != nil || !strings.Contains(w.PortsSkipped, "behind arvancloud") {
+		t.Errorf("www behind ArvanCloud: %+v", w)
+	}
+	if w := h.profile(p.ID, "img.shop.test"); w.CdnName != "mycdn" || w.PortsCheckedAt != nil {
+		t.Errorf("img behind the operator-defined range: %+v", w)
+	}
+	if w := h.profile(p.ID, "origin.shop.test"); w.CdnName != "" || fmt.Sprint(w.Ports) != "[22]" {
+		t.Errorf("origin is direct and scanned: %+v", w)
+	}
+	nt, _ := os.ReadFile(filepath.Join(h.bin, "naabu.targets"))
+	if got := strings.Fields(string(nt)); strings.Join(got, ",") != "203.0.113.50,203.0.113.1" && strings.Join(got, ",") != "203.0.113.1,203.0.113.50" {
+		t.Errorf("port-scan targets = %v; CDN addresses must not be scanned", got)
+	}
+}
+
+func TestNoActiveProbingUnlessTheProjectPermitsIt(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("DnsOnly", 1, 3, []string{"quiet.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"web.quiet.test","input":"quiet.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("quiet.test", "a", "203.0.113.1")+rec("web.quiet.test", "a", "203.0.113.2"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("%s %s", s.State, s.Error)
+	}
+	for name := range h.execs(s.ID) {
+		if strings.HasPrefix(name, "naabu") || strings.HasPrefix(name, "httpx") {
+			t.Errorf("active tool planned in a DNS-only project: %s", name)
+		}
+	}
+	for _, f := range []string{"naabu.argv", "httpx.argv"} {
+		if _, err := os.Stat(filepath.Join(h.bin, f)); err == nil {
+			t.Errorf("%s exists: an active tool was executed without permission", f)
+		}
+	}
+	// The address and CDN classification still come for free with DNS resolution.
+	if w := h.profile(p.ID, "web.quiet.test"); strings.Join(w.Ips, ",") != "203.0.113.2" || w.HttpCheckedAt != nil || w.PortsCheckedAt != nil {
+		t.Errorf("profile in a DNS-only project: %+v", w)
+	}
+}
+
+func nucleiLine(host, url, id, name, severity string) string {
+	return fmt.Sprintf(`{"template":"http/x/%s.yaml","template-id":"%s","info":{"name":"%s","author":["a"],"tags":["cve","rce"],"description":"Details about %s.","reference":["https://example.org/advisory"],"severity":"%s"},"type":"http","host":"%s","port":"80","scheme":"http","url":"%s","matched-at":"%s","extracted-results":["8.3.1"],"ip":"203.0.113.10","timestamp":"2026-12-07T17:02:44Z","matcher-status":true}`,
+		id, id, name, name, severity, host, url, url) + "\n"
+}
+
+// The vulnerability check: templates are updated before every scan, only in-scope hosts that answer
+// HTTP are checked, findings are stored and reported once, a new subdomain is announced together
+// with its report, the channel's threshold decides which other findings are sent, and a finding is
+// resolved only after repeated completed checks without it.
+func TestVulnerabilityChecks(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Vuln", 3, 2, []string{"corp.test"}, nil, nil)
+	chID := uuid.Must(uuid.NewV7())
+	sealed, _ := h.box.Seal([]byte("https://chat.example.com/hooks/x"), "channel:"+chID.String())
+	if _, err := h.q.CreateChannel(ctx, db.CreateChannelParams{ID: chID, Kind: "mattermost", Name: "sec", Enabled: true, Config: []byte("{}"),
+		Secret: sealed, EventTypes: []string{}, MinSeverity: "low", VulnMinSeverity: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"web.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"intranet.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5")+rec("web.corp.test", "a", "203.0.113.10")+
+		rec("shop.corp.test", "a", "203.0.113.11")+rec("intranet.corp.test", "a", "10.20.30.40"))
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"web.corp.test","url":"http://web.corp.test","status_code":200,"title":"Web","webserver":"nginx","tech":["PHP:8.3.1"],"failed":false}`,
+		`{"input":"shop.corp.test","url":"https://shop.corp.test","status_code":200,"title":"Shop","webserver":"nginx","failed":false}`,
+		`{"input":"intranet.corp.test","url":"http://intranet.corp.test","status_code":200,"failed":false}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "nuclei.jsonl",
+		nucleiLine("web.corp.test", "http://web.corp.test", "CVE-2026-0001", "PHP Remote Code Execution", "critical")+
+			nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "medium")+
+			nucleiLine("shop.corp.test", "https://shop.corp.test", "default-login", "Default administrator login", "high")+
+			nucleiLine("shop.corp.test", "https://shop.corp.test", "weird-sev", "Odd severity", "unknown"))
+	// Output about a host that was never asked about must be rejected.
+	testdb.Put(t, h.bin, "nuclei.extra.jsonl", nucleiLine("other.example.org", "http://other.example.org", "CVE-2026-0001", "PHP Remote Code Execution", "critical")+"not json\n")
+
+	// ---- scan 1 (the project's first scan) ----
+	s1 := h.scan(p.ID)
+	if s1.State != "COMPLETED" {
+		t.Fatalf("scan 1: %s %s %s\n%s", s1.State, s1.Error, s1.Stats, h.logs)
+	}
+	ex := h.execs(s1.ID)
+	up, run := ex["nuclei:update templates"], ex["nuclei:check for vulnerabilities"]
+	if up.State != "COMPLETED" || !strings.Contains(up.Detail, "Templates installed (v10.5.4)") {
+		t.Errorf("template update: %s %q", up.State, up.Detail)
+	}
+	if run.State != "COMPLETED" || run.Findings != 2 || run.Rejected != 2 || run.ToolVersion != "3.11.1" {
+		t.Errorf("nuclei run: state=%s findings=%d rejected=%d version=%s detail=%q", run.State, run.Findings, run.Rejected, run.ToolVersion, run.Detail)
+	}
+	if up.Seq >= run.Seq {
+		t.Errorf("the update (seq %d) must come before the check (seq %d)", up.Seq, run.Seq)
+	}
+	calls, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.calls"))
+	if got := strings.Join(strings.Fields(string(calls)), ","); got != "update,scan" {
+		t.Errorf("calls = %s; want the update, then the scan", got)
+	}
+	// Only public, in-scope hosts that answer HTTP are checked: not the root (no web server), not the internal host.
+	tg, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.targets"))
+	if got := strings.Join(strings.Fields(string(tg)), ","); got != "http://web.corp.test" {
+		t.Errorf("nuclei targets = %s", got)
+	}
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.argv"))
+	for _, want := range []string{"-jsonl", "-duc", "-ni", "-pt http", "-etags dos,fuzz,intrusive", "-s critical,high,low,medium,unknown", "-rl 100", "-stats", "-sj", "-bs 25", "-retries 1"} {
+		if !strings.Contains(string(argv), want) {
+			t.Errorf("nuclei arguments lack %q: %s", want, argv)
+		}
+	}
+	env, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.env"))
+	if !strings.Contains(string(env), "HOME="+h.runner.Cfg.ToolDataDir+"/nuclei\n") || !strings.Contains(string(env), "GOMEMLIMIT=") {
+		t.Errorf("nuclei must run with the persistent home and a memory limit: %s", env)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE project_id=$1 AND status='open'`, p.ID); n != 2 {
+		t.Errorf("stored vulnerabilities = %d, want 2", n)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerabilities v JOIN assets a ON a.id=v.asset_id WHERE a.value <> 'web.corp.test'`); n != 0 {
+		t.Errorf("%d findings were stored for hosts that were not checked", n)
+	}
+	// Reproducibility, history and coverage.
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE templates_version='v10.5.4' AND engine_version='3.11.1'`); n != 2 {
+		t.Errorf("findings must record the template and engine versions that produced them (%d of 2 do)", n)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerability_sightings WHERE scan_id=$1`, s1.ID); n != 2 {
+		t.Errorf("sightings of scan 1 = %d, want 2", n)
+	}
+	if root := h.profile(p.ID, "corp.test"); root.VulnStatus != "skipped" || root.VulnDetail != "does not answer HTTP" {
+		t.Errorf("the root has no web server; coverage must say so: %q %q", root.VulnStatus, root.VulnDetail)
+	}
+	if web := h.profile(p.ID, "web.corp.test"); web.VulnStatus != "checked" || web.VulnTemplatesVersion != "v10.5.4" || web.VulnCheckedAt == nil {
+		t.Errorf("web coverage: %q %q", web.VulnStatus, web.VulnTemplatesVersion)
+	}
+	if !strings.Contains(run.Detail, "1 host(s), 1 web address(es) checked with templates v10.5.4") || !strings.Contains(run.Detail, "1 does not answer HTTP") {
+		t.Errorf("the execution must describe its coverage: %q", run.Detail)
+	}
+	if st, err := h.q.GetNucleiState(ctx); err != nil || st.TemplatesVersion != "v10.5.4" || st.EngineVersion != "3.11.1" || st.UpdatedAt == nil {
+		t.Errorf("nuclei state: %+v %v", st, err)
+	}
+	// Vulnerabilities are reported even from the first scan; the channel wants high and above only.
+	var body string
+	if err := h.pool.QueryRow(ctx, `SELECT body FROM notification_deliveries WHERE scan_id=$1`, s1.ID).Scan(&body); err != nil {
+		t.Fatalf("scan 1 must notify about the critical finding: %v", err)
+	}
+	if !strings.Contains(body, "Vulnerabilities found (1)") || !strings.Contains(body, "Critical: PHP Remote Code Execution — http://web.corp.test") ||
+		strings.Contains(body, "Exposed configuration") || strings.Contains(body, "New assets") {
+		t.Errorf("scan 1 digest:\n%s", body)
+	}
+
+	// ---- scan 2: nothing new; templates are updated again; nothing is announced twice ----
+	testdb.Put(t, h.bin, "nuclei.templates-version", "v10.5.5")
+	s2 := h.scan(p.ID)
+	ex = h.execs(s2.ID)
+	if d := ex["nuclei:update templates"].Detail; !strings.Contains(d, "Templates updated from v10.5.4 to v10.5.5") {
+		t.Errorf("second update detail: %q", d)
+	}
+	if n := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type='VULNERABILITY_FOUND'`, p.ID); n != 2 {
+		t.Errorf("VULNERABILITY_FOUND events after a repeat scan = %d, want 2", n)
+	}
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE scan_id=$1`, s2.ID); n != 0 {
+		t.Errorf("an unchanged scan must not notify, found %d deliveries", n)
+	}
+
+	// ---- scan 3: a new subdomain appears; its alert carries the whole Nuclei report ----
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"web.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"shop.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n"+`{"host":"quiet.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n")
+	s3 := h.scan(p.ID)
+	if err := h.pool.QueryRow(ctx, `SELECT body FROM notification_deliveries WHERE scan_id=$1`, s3.ID).Scan(&body); err != nil {
+		t.Fatalf("scan 3 delivery: %v\n%s", err, h.logs)
+	}
+	for _, want := range []string{"New subdomain shop.corp.test", "  Nuclei: 2 finding(s)", "    [high] Default administrator login — https://shop.corp.test",
+		"    [info] Odd severity — https://shop.corp.test", "New subdomain quiet.corp.test", "  Nuclei: not checked"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("scan 3 digest lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Vulnerabilities found") {
+		t.Errorf("findings of a new subdomain belong to its alert, not to a second list:\n%s", body)
+	}
+
+	// ---- scans 4-5: the critical finding is gone; one miss is not enough, two are ----
+	testdb.Put(t, h.bin, "nuclei.jsonl", nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "medium")+
+		nucleiLine("shop.corp.test", "https://shop.corp.test", "default-login", "Default administrator login", "high"))
+	h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='CVE-2026-0001' AND status='open' AND misses=1`); n != 1 {
+		t.Errorf("after one miss the finding must still be open")
+	}
+	// An incomplete check proves nothing.
+	testdb.Put(t, h.bin, "nuclei.fail", "1")
+	sf := h.scan(p.ID)
+	if sf.State != "PARTIALLY_COMPLETED" {
+		t.Errorf("a failed vulnerability check must make the scan partially completed, got %s", sf.State)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='CVE-2026-0001' AND status='open' AND misses=1`); n != 1 {
+		t.Errorf("a failed check must not count as a miss")
+	}
+	testdb.Put(t, h.bin, "nuclei.fail", "")
+	s5 := h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='CVE-2026-0001' AND status='resolved'`); n != 1 {
+		t.Errorf("after two completed checks without it the finding must be resolved")
+	}
+	if err := h.pool.QueryRow(ctx, `SELECT body FROM notification_deliveries WHERE scan_id=$1`, s5.ID).Scan(&body); err != nil || !strings.Contains(body, "No longer found: PHP Remote Code Execution") {
+		t.Errorf("the resolution must be reported (%v):\n%s", err, body)
+	}
+
+	// ---- the update fails: the installed templates are used, with a warning ----
+	testdb.Put(t, h.bin, "nuclei.update-fail", "1")
+	s6 := h.scan(p.ID)
+	ex = h.execs(s6.ID)
+	if ex["nuclei:update templates"].State != "FAILED" || ex["nuclei:check for vulnerabilities"].State != "COMPLETED" || s6.State != "PARTIALLY_COMPLETED" ||
+		!strings.Contains(string(s6.Stats), "could not be updated") {
+		t.Errorf("failed update: update=%s check=%s scan=%s stats=%s", ex["nuclei:update templates"].State, ex["nuclei:check for vulnerabilities"].State, s6.State, s6.Stats)
+	}
+}
+
+// Without installed templates and without a working update, nothing is checked.
+func TestVulnerabilityCheckNeedsTemplates(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("NoTpl", 3, 2, []string{"corp.test"}, nil, nil)
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5"))
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"corp.test","url":"http://corp.test","status_code":200,"failed":false}`+"\n")
+	testdb.Put(t, h.bin, "nuclei.update-fail", "1")
+	s := h.scan(p.ID)
+	ex := h.execs(s.ID)
+	if ex["nuclei:update templates"].State != "FAILED" || ex["nuclei:check for vulnerabilities"].State != "SKIPPED" {
+		t.Errorf("update=%s check=%s", ex["nuclei:update templates"].State, ex["nuclei:check for vulnerabilities"].State)
+	}
+	if _, err := os.Stat(filepath.Join(h.bin, "nuclei.targets")); err == nil {
+		t.Error("nuclei must not scan without templates")
+	}
+}
+
+// A project at level 2 never runs Nuclei, not even the template update.
+func TestNoVulnerabilityChecksUnlessTheProjectPermitsThem(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Lvl2", 2, 3, []string{"corp.test"}, nil, nil)
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5"))
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"corp.test","url":"http://corp.test","status_code":200,"failed":false}`+"\n")
+	s := h.scan(p.ID)
+	for k := range h.execs(s.ID) {
+		if strings.HasPrefix(k, "nuclei") {
+			t.Errorf("unexpected execution %s", k)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.bin, "nuclei.calls")); err == nil {
+		t.Error("nuclei was started in a project that does not permit vulnerability checks")
+	}
+}
+
+// Template policy: the global settings decide what runs, a project may override them, disruptive
+// templates stay excluded unless allowed globally, and an individually disabled template is passed
+// to Nuclei as an exclusion.
+func TestVulnerabilityTemplatePolicy(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Policy", 3, 2, []string{"corp.test"}, nil, nil)
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5"))
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"corp.test","url":"http://corp.test","status_code":200,"failed":false}`+"\n")
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{ID: "nuclei", Enabled: true, Config: []byte(`{"severities":["critical","high"],"exclude_tags":["wordpress"],"exclude_templates":["CVE-2026-0001"],"rate_limit":30,"update_before_scan":false}`)}); err != nil {
+		t.Fatal(err)
+	}
+	h.scan(p.ID) // first scan: no templates yet, so they are installed even though updating before scans is off
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.argv"))
+	for _, want := range []string{"-s critical,high ", "-etags dos,fuzz,intrusive,wordpress", "-eid ", "-rl 30"} {
+		if !strings.Contains(string(argv), want) {
+			t.Errorf("global policy: arguments lack %q: %s", want, argv)
+		}
+	}
+	if strings.Contains(string(argv), "-tags ") {
+		t.Errorf("no required tags were configured: %s", argv)
+	}
+	// second scan: templates are installed and updating before scans is off -> no update call
+	testdb.Put(t, h.bin, "nuclei.calls", "")
+	s2 := h.scan(p.ID)
+	calls, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.calls"))
+	if got := strings.Join(strings.Fields(string(calls)), ","); got != "scan" {
+		t.Errorf("calls = %q; with updates before scans switched off only the scan must run", got)
+	}
+	if d := h.execs(s2.ID)["nuclei:update templates"]; d.State != "COMPLETED" || !strings.Contains(d.Detail, "switched off") {
+		t.Errorf("update step: %s %q", d.State, d.Detail)
+	}
+	// project policy overrides severities and tags, but cannot allow disruptive templates
+	if err := h.q.SetProjectVulnPolicy(ctx, db.SetProjectVulnPolicyParams{ID: p.ID, Policy: []byte(`{"severities":["medium"],"include_tags":["cve","exposure"],"exclude_tags":[],"allow_intrusive":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	h.scan(p.ID)
+	argv, _ = os.ReadFile(filepath.Join(h.bin, "nuclei.argv"))
+	for _, want := range []string{"-s medium ", "-tags cve,exposure", "-etags dos,fuzz,intrusive "} {
+		if !strings.Contains(string(argv)+" ", want) {
+			t.Errorf("project policy: arguments lack %q: %s", want, argv)
+		}
+	}
+	if strings.Contains(string(argv), "wordpress") {
+		t.Errorf("the project cleared the excluded tags: %s", argv)
+	}
+}
+
+// A hostname that is an alias of a third party's name is not checked unless that is allowed; a
+// triaged finding is recorded again but not announced again.
+func TestVulnerabilityCoverageAndTriage(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	p := h.project("Cover", 3, 2, []string{"corp.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"web.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n"+`{"host":"shop.corp.test","input":"corp.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5")+rec("web.corp.test", "a", "203.0.113.10")+
+		`{"host":"shop.corp.test","a":["198.51.100.7"],"cname":["shops.saas-provider.example"],"status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"web.corp.test","url":"http://web.corp.test","status_code":200,"failed":false}`+"\n"+
+		`{"input":"shop.corp.test","url":"https://shop.corp.test","status_code":200,"failed":false}`+"\n")
+	testdb.Put(t, h.bin, "nuclei.jsonl", nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "high")+
+		nucleiLine("shop.corp.test", "https://shop.corp.test", "default-login", "Default administrator login", "high"))
+	s1 := h.scan(p.ID)
+	tg, _ := os.ReadFile(filepath.Join(h.bin, "nuclei.targets"))
+	if got := strings.Join(strings.Fields(string(tg)), ","); got != "http://web.corp.test" {
+		t.Errorf("targets = %s; the third-party alias must not be checked", got)
+	}
+	shop := h.profile(p.ID, "shop.corp.test")
+	if shop.VulnStatus != "skipped" || !strings.Contains(shop.VulnDetail, "alias of shops.saas-provider.example") {
+		t.Errorf("alias coverage: %q %q", shop.VulnStatus, shop.VulnDetail)
+	}
+	if d := h.execs(s1.ID)["nuclei:check for vulnerabilities"].Detail; !strings.Contains(d, "third-party hosting") {
+		t.Errorf("execution detail must name the skipped alias: %q", d)
+	}
+	// The same template matching through another path on the same endpoint is the same finding.
+	testdb.Put(t, h.bin, "nuclei.jsonl", strings.Replace(nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "high"),
+		`"matched-at":"http://web.corp.test"`, `"matched-at":"http://web.corp.test/other/path/config.yml"`, 1))
+	h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='exposed-config'`); n != 1 {
+		t.Errorf("a different match path must not create a second finding (rows: %d)", n)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='exposed-config' AND matched_at='http://web.corp.test/other/path/config.yml' AND endpoint='http://web.corp.test' AND status='open' AND misses=0`); n != 1 {
+		t.Errorf("the finding must carry the latest match location as evidence")
+	}
+	if n := h.one(`SELECT count(*) FROM events WHERE type='VULNERABILITY_FOUND'`); n != 1 {
+		t.Errorf("a moved match location must not be announced as a new finding (events: %d)", n)
+	}
+	testdb.Put(t, h.bin, "nuclei.jsonl", nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "high")+
+		nucleiLine("shop.corp.test", "https://shop.corp.test", "default-login", "Default administrator login", "high"))
+	// allowed explicitly -> checked
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{ID: "nuclei", Enabled: true, Config: []byte(`{"check_third_party_hosted":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	h.scan(p.ID)
+	tg, _ = os.ReadFile(filepath.Join(h.bin, "nuclei.targets"))
+	if got := strings.Join(strings.Fields(string(tg)), ","); got != "https://shop.corp.test,http://web.corp.test" {
+		t.Errorf("targets with third-party hosts allowed = %s", got)
+	}
+	// triage: mark the web finding a false positive, let it resolve and come back -> no new event
+	if _, err := h.pool.Exec(ctx, `UPDATE vulnerabilities SET triage='false_positive', triage_note='lab' WHERE template_id='exposed-config'`); err != nil {
+		t.Fatal(err)
+	}
+	before := h.one(`SELECT count(*) FROM events WHERE type='VULNERABILITY_FOUND'`)
+	testdb.Put(t, h.bin, "nuclei.jsonl", "")
+	h.scan(p.ID)
+	h.scan(p.ID) // two misses -> resolved
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='exposed-config' AND status='resolved'`); n != 1 {
+		t.Fatalf("finding should be resolved after two misses")
+	}
+	testdb.Put(t, h.bin, "nuclei.jsonl", nucleiLine("web.corp.test", "http://web.corp.test", "exposed-config", "Exposed configuration file", "high"))
+	h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM vulnerabilities WHERE template_id='exposed-config' AND status='open' AND generation=2 AND triage='false_positive'`); n != 1 {
+		t.Errorf("the finding must be open again and keep its triage")
+	}
+	if after := h.one(`SELECT count(*) FROM events WHERE type='VULNERABILITY_FOUND'`); after != before {
+		t.Errorf("a triaged finding must not be announced again (%d -> %d events)", before, after)
+	}
+	if n := h.one(`SELECT count(*) FROM vulnerability_sightings vs JOIN vulnerabilities v ON v.id=vs.vulnerability_id WHERE v.template_id='exposed-config'`); n != 4 {
+		t.Errorf("sightings of the finding = %d, want 4 (scans 1 to 3 and the last)", n)
+	}
+}
+
+func TestCrtshFindsSubdomains(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Certs", 1, 1, []string{"certs.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.certs.test","input":"certs.test","sources":["anubis"]}`+"\n")
+	testdb.Put(t, h.bin, "crtsh.json", `[{"common_name":"certs.test","name_value":"certs.test\n*.certs.test\nwww.certs.test"},
+		{"common_name":"vpn.certs.test","name_value":"VPN.certs.test\nadmin@certs.test\nevil.other.test\n<b>.certs.test"}]`)
+	testdb.Put(t, h.bin, "records.jsonl", rec("certs.test", "a", "192.0.2.1")+rec("www.certs.test", "a", "192.0.2.2")+rec("vpn.certs.test", "a", "192.0.2.3"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	if hosts["vpn.certs.test"].Verification != "verified" || hosts["www.certs.test"].Verification != "verified" {
+		t.Errorf("names from crt.sh become assets and are resolved: %+v", hosts)
+	}
+	for name := range hosts {
+		if !strings.HasSuffix(name, ".certs.test") || strings.Contains(name, "<") {
+			t.Errorf("a name outside the domain or malformed was stored: %q", name)
+		}
+	}
+	ex := h.execs(s.ID)["crtsh:certs.test"]
+	// certs.test, www.certs.test, vpn.certs.test accepted; evil.other.test and <b>.certs.test rejected.
+	if ex.State != "COMPLETED" || ex.Findings != 3 || ex.Rejected != 2 || ex.ToolVersion != "built-in" || !strings.Contains(ex.Detail, "2 certificate entries") {
+		t.Errorf("crt.sh execution: %+v", ex)
+	}
+	if q, _ := os.ReadFile(filepath.Join(h.bin, "crtsh.query")); !strings.Contains(string(q), "q=%25.certs.test") || !strings.Contains(string(q), "output=json") {
+		t.Errorf("query: %s", q)
+	}
+	if n := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.project_id=$1 AND s.tool_id='crtsh' AND s.provider='crt.sh'`, p.ID); n != 3 {
+		t.Errorf("crt.sh recorded as the source of %d assets, want 3", n)
+	}
+	if n := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.value='www.certs.test' AND a.project_id=$1`, p.ID); n < 2 {
+		t.Errorf("www.certs.test was found by two tools; sources recorded: %d", n)
+	}
+
+	// crt.sh is down: the scan still runs with the other tools and says what is missing.
+	if _, err := h.q.UpdateTool(context.Background(), db.UpdateToolParams{Enabled: true, Config: []byte(`{"attempts": 1}`), ID: "crtsh"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "crtsh.fail", "1")
+	s = h.scan(p.ID)
+	ex = h.execs(s.ID)["crtsh:certs.test"]
+	if s.State != "PARTIALLY_COMPLETED" || ex.State != "FAILED" || !strings.Contains(ex.Detail, "HTTP status 503") {
+		t.Errorf("crt.sh unavailable: scan=%s exec=%+v", s.State, ex)
+	}
+	if hosts := h.assets(p.ID, "subdomain"); hosts["vpn.certs.test"].Status != "active" {
+		t.Errorf("a failed source must not make its earlier findings inactive: %+v", hosts["vpn.certs.test"])
+	}
+	// Switched off for the project: not planned at all.
+	testdb.Put(t, h.bin, "crtsh.fail", "")
+	if _, err := h.pool.Exec(context.Background(), `INSERT INTO project_tools (project_id, tool_id, enabled) VALUES ($1,'crtsh',false)`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	s = h.scan(p.ID)
+	if _, planned := h.execs(s.ID)["crtsh:certs.test"]; planned || s.State != "COMPLETED" {
+		t.Errorf("a tool disabled for the project must not run: planned=%v state=%s", planned, s.State)
+	}
+}
+
+func TestAmassFindsSubdomains(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Amass", 1, 1, []string{"vulnweb.com"}, nil, nil)
+	// Lines as Amass v4.2.0 printed them for this domain on 2026-12-08, plus hostile ones.
+	testdb.Put(t, h.bin, "amass.txt", strings.Join([]string{
+		"vulnweb.com (FQDN) --> mx_record --> alt3.aspmx.l.google.com (FQDN)",
+		"vulnweb.com (FQDN) --> a_record --> 44.228.249.3 (IPAddress)",
+		"vulnweb.com (FQDN) --> ns_record --> ns-136.awsdns-17.com (FQDN)",
+		"alt3.aspmx.l.google.com (FQDN) --> a_record --> 142.250.147.26 (IPAddress)",
+		"testphp.vulnweb.com (FQDN) --> a_record --> 44.228.249.3 (IPAddress)",
+		"TestASP.vulnweb.com (FQDN) --> a_record --> 44.238.29.244 (IPAddress)",
+		"testphp.vulnweb.com (FQDN) --> aaaa_record --> 2600:9000:5302:2d00::1 (IPAddress)",
+		"44.224.0.0/11 (Netblock) --> contains --> 44.228.249.3 (IPAddress)",
+		"16509 (ASN) --> managed_by --> AMAZON-02 - Amazon.com, Inc. (RIROrganization)",
+		"16509 (ASN) --> announces --> 44.224.0.0/11 (Netblock)",
+		"",
+		"<script>.vulnweb.com (FQDN) --> a_record --> 192.0.2.9 (IPAddress)",
+		"some banner text that is not a relationship",
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("vulnweb.com", "a", "192.0.2.1")+rec("testphp.vulnweb.com", "a", "192.0.2.2")+rec("testasp.vulnweb.com", "a", "192.0.2.3"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s", s.State, s.Stats)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	if hosts["testphp.vulnweb.com"].Verification != "verified" || hosts["testasp.vulnweb.com"].Verification != "verified" {
+		t.Errorf("hostnames from Amass become assets: %+v", hosts)
+	}
+	for name := range hosts {
+		if !strings.HasSuffix(name, ".vulnweb.com") || strings.Contains(name, "<") {
+			t.Errorf("a third-party or malformed name was stored: %q", name)
+		}
+	}
+	ex := h.execs(s.ID)["amass:vulnweb.com"]
+	// Accepted: vulnweb.com, testphp, testasp. Refused: the <script> name and the banner line.
+	if ex.State != "COMPLETED" || ex.Findings != 3 || ex.Rejected != 2 || ex.ToolVersion != "4.2.0" ||
+		!strings.Contains(ex.Detail, "11 relationship lines read; 2 hostnames outside the domain ignored") {
+		t.Errorf("amass execution: %+v", ex)
+	}
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "amass.argv"))
+	if !strings.HasPrefix(string(argv), "enum -passive -d vulnweb.com -nocolor -timeout 10 -dir ") {
+		t.Errorf("command line: %s", argv)
+	}
+	if n := h.one(`SELECT count(*) FROM asset_sources s JOIN assets a ON a.id=s.asset_id WHERE a.project_id=$1 AND s.tool_id='amass'`, p.ID); n != 3 {
+		t.Errorf("amass recorded as the source of %d assets, want 3", n)
+	}
+	// Amass sends DNS queries, so a passive-only project never runs it.
+	pp := h.project("AmassPassive", 0, 1, []string{"quiet2.test"}, nil, nil)
+	s = h.scan(pp.ID)
+	if _, planned := h.execs(s.ID)["amass:quiet2.test"]; planned {
+		t.Error("amass must not run in a passive-only project")
+	}
+	// A crash is reported and the scan is partial.
+	testdb.Put(t, h.bin, "amass.fail", "1")
+	s = h.scan(p.ID)
+	if ex := h.execs(s.ID)["amass:vulnweb.com"]; s.State != "PARTIALLY_COMPLETED" || ex.State != "FAILED" {
+		t.Errorf("failing amass: scan=%s exec=%+v", s.State, ex)
+	}
+}

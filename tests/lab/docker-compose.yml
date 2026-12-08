@@ -1,0 +1,115 @@
+# Watchtower test laboratory: intentionally vulnerable applications behind one gateway.
+#
+# NEVER start this with plain `docker compose up`: use ./lab.sh, which installs the firewall first
+# and refuses to start anything without it. This file is separate from Watchtower's own
+# docker-compose.yml and is not part of a normal installation.
+#
+# Nothing here publishes a port on the host. The lab lives on its own Docker network
+# (10.214.88.0/24); the only way in is a container attached to that network, which is how the test
+# copy of Watchtower's worker reaches it (see watchtower.override.yml). firewall.sh additionally
+# drops anything arriving from the host's Internet interface for a container, so a port published by
+# mistake would still not be reachable.
+name: watchtower-lab
+
+x-app: &app
+  restart: unless-stopped
+  networks: [lab]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "5m", max-file: "2" }
+
+services:
+  # ---------- core (always on) ----------
+  dns:
+    <<: *app
+    networks: { lab: { ipv4_address: 10.214.88.53 } }
+    profiles: [core]
+    image: coredns/coredns:1.12.0
+    command: ["-conf", "/Corefile"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    volumes:
+      - ./dns/Corefile:/Corefile:ro
+      - ./dns/zones:/zones:ro
+    deploy: { resources: { limits: { cpus: "0.25", memory: 64M } } }
+
+  gateway:
+    <<: *app
+    networks: { lab: { ipv4_address: 10.214.88.80 } }
+    profiles: [core]
+    image: haproxy:3.0-alpine
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    user: root
+    volumes:
+      - ./gateway/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    tmpfs: [/run, /tmp]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 128M } } }
+
+  # ---------- controls ----------
+  clean:
+    <<: *app
+    profiles: [clean]
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
+    volumes: ["./envs/clean/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    deploy: { resources: { limits: { cpus: "0.25", memory: 64M } } }
+
+  exposed:
+    <<: *app
+    profiles: [exposed]
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
+    volumes:
+      - ./envs/exposed/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./envs/exposed/site:/site:ro
+      # kept under other names in the repository so that Git and deployment tools do not trip over them
+      - ./envs/exposed/git-dir:/exposed-git:ro
+      - ./envs/exposed/dotenv:/exposed-env:ro
+    deploy: { resources: { limits: { cpus: "0.25", memory: 64M } } }
+
+  # A service that is not a web server, for port discovery (no data, no persistence).
+  redis:
+    <<: *app
+    networks: { lab: { ipv4_address: 10.214.88.63 } }
+    profiles: [redis]
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb"]
+    read_only: true
+    deploy: { resources: { limits: { cpus: "0.25", memory: 64M } } }
+
+  # ---------- Vulhub environments (start only the ones a test needs) ----------
+  flink:           # Vulhub flink/CVE-2020-17519: directory traversal in the REST API
+    <<: *app
+    profiles: [flink]
+    image: vulhub/flink:1.11.2
+    command: jobmanager
+    deploy: { resources: { limits: { cpus: "1.0", memory: 1024M } } }
+
+  httpd:           # Vulhub httpd/CVE-2021-41773: path traversal
+    <<: *app
+    profiles: [httpd]
+    build: ./envs/httpd-cve-2021-41773
+    image: watchtower-lab/httpd-cve-2021-41773:local
+    deploy: { resources: { limits: { cpus: "0.5", memory: 128M } } }
+
+  grafana:         # Vulhub grafana/CVE-2021-43798: plugin directory traversal
+    <<: *app
+    profiles: [grafana]
+    image: vulhub/grafana:8.2.6
+    deploy: { resources: { limits: { cpus: "0.5", memory: 384M } } }
+
+  thinkphp:        # Vulhub thinkphp/5.0.23-rce
+    <<: *app
+    profiles: [thinkphp]
+    image: vulhub/thinkphp:5.0.23
+    deploy: { resources: { limits: { cpus: "0.5", memory: 256M } } }
+
+networks:
+  lab:
+    name: watchtower-lab
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.214.88.0/24
