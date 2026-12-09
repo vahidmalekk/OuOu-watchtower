@@ -393,6 +393,33 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   the development host cannot reach that server and has too little memory and disk for it. That
   server cannot pull from Docker Hub (HTTP 403); images are relayed with `docker save | docker load`.
 
+- **2026-12-10, owner requests** (schema v11):
+  - *naabu* scans the 1000 most common ports by default (was 100). Projects that permit probing get
+    one more hour of scan time limit.
+  - *Assets:* an **Open** link on every hostname row and in the detail view (the probed web address,
+    or `https://<name>`; opened by the user's browser).
+  - *Virtual host scan* (`internal/vhost`, tool `vhost`, built in, level 2, migration `0011`, table
+    `host_vhosts`, event `VHOST_FOUND`): per address that is not behind a CDN/WAF, every in-scope
+    hostname of the project and the brute-force word list are tried as `Host` header (and TLS server
+    name) and compared with made-up names of the same domain; hits are confirmed by a repeat and a
+    fresh reference request. Kinds: `hidden` (does not resolve) and `origin` (resolves elsewhere).
+    The dialer always connects to the address under test, redirects are not followed, and only
+    addresses that passed the probe rules (no internal address unless allowed) are contacted.
+  - *dnsx: the domains' own name servers* (option `authoritative`, on by default): a first scan step
+    looks up NS records for every authorized name and its parents up to the registrable domain,
+    resolves the servers, and keeps those that answer the zone's SOA with the authoritative flag
+    (checked from Go over UDP; internal addresses are not used unless allowed). Wildcard check, brute
+    force and resolution ask them first; names that come back without an address, or not at all, are
+    asked again at the configured resolvers and the answers are merged. A partly answered name never
+    counts against a stored record. The NXDOMAIN confirmation is unchanged (resolvers). The wildcard
+    test now also recognises a wildcard that is an alias leaving the zone.
+  - **Verified:** Go tests — `internal/vhost` (stand-in web servers, plain and TLS), `internal/tools`,
+    and three pipeline tests in `internal/discovery` (own name servers with a stand-in UDP DNS server,
+    wildcard alias, virtual host scan against a stand-in web server over two scans).
+  - **Not verified:** the two features against a real Internet-facing domain at the time of writing;
+    name servers reachable only over IPv6 (IPv4 addresses only are used); the new UI parts in the
+    browser test suite.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

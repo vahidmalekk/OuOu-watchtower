@@ -22,7 +22,7 @@ import (
 
 // EventTypes lists every event type in the order the UI presents them.
 var EventTypes = []string{"ASSET_DISCOVERED", "ASSET_REDISCOVERED", "ASSET_VERIFIED", "ASSET_INACTIVE", "DNS_RECORD_ADDED",
-	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "SCAN_COMPLETED", "SCAN_FAILED", "TOOL_FAILED"}
+	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "VHOST_FOUND", "SCAN_COMPLETED", "SCAN_FAILED", "TOOL_FAILED"}
 
 // VulnEventTypes are reported according to a channel's vulnerability severity threshold, not its
 // event-type selection.
@@ -39,7 +39,7 @@ func ValidVulnSeverity(s string) bool { return s == "off" || ValidSeverity(s) }
 
 // DefaultEventTypes is what a channel reports when it selects nothing explicitly.
 var DefaultEventTypes = []string{"ASSET_DISCOVERED", "ASSET_REDISCOVERED", "ASSET_INACTIVE", "DNS_RECORD_ADDED",
-	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "SCAN_FAILED", "TOOL_FAILED"}
+	"DNS_RECORD_REMOVED", "IP_ADDRESS_CHANGED", "PORT_OPENED", "PORT_CLOSED", "HTTP_STATUS_CHANGED", "VHOST_FOUND", "SCAN_FAILED", "TOOL_FAILED"}
 
 var severityRank = map[string]int{"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -84,6 +84,7 @@ var typeTitles = map[string]string{
 	"ASSET_INACTIVE": "Assets no longer active", "DNS_RECORD_ADDED": "DNS records added", "DNS_RECORD_REMOVED": "DNS records removed",
 	"IP_ADDRESS_CHANGED": "IP address changes", "PORT_OPENED": "Ports opened", "PORT_CLOSED": "Ports closed",
 	"VULNERABILITY_FOUND": "Vulnerabilities found", "VULNERABILITY_RESOLVED": "Vulnerabilities no longer found",
+	"VHOST_FOUND": "Virtual hosts found",
 	"HTTP_STATUS_CHANGED": "HTTP status changes", "SCAN_COMPLETED": "Scan", "SCAN_FAILED": "Scan failures", "TOOL_FAILED": "Tool failures",
 }
 

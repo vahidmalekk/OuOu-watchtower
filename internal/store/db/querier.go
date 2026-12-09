@@ -29,6 +29,7 @@ type Querier interface {
 	CountPendingTelegramSubscribers(ctx context.Context, channelID uuid.UUID) (int64, error)
 	// How many catalogued templates a policy selects (what a check would load).
 	CountPolicyTemplates(ctx context.Context, arg CountPolicyTemplatesParams) (int32, error)
+	CountProjectVHosts(ctx context.Context, projectID uuid.UUID) (int32, error)
 	CountProjects(ctx context.Context) (CountProjectsRow, error)
 	CountRecentEvents(ctx context.Context) (int32, error)
 	CountScreenshots(ctx context.Context, arg CountScreenshotsParams) (int32, error)
@@ -47,9 +48,13 @@ type Querier interface {
 	DeleteExpiredSessions(ctx context.Context) (int64, error)
 	DeleteNucleiTemplates(ctx context.Context) error
 	DeleteProjectTools(ctx context.Context, projectID uuid.UUID) error
+	// After an address was checked completely: what it no longer answers for is gone.
+	DeleteStaleVHostsAt(ctx context.Context, arg DeleteStaleVHostsAtParams) (int64, error)
 	DeleteStaleWorkers(ctx context.Context) error
 	DeleteTargets(ctx context.Context, projectID uuid.UUID) error
 	DeleteToolExecutions(ctx context.Context, scanID uuid.UUID) error
+	// After every address was checked: results at addresses that are no longer checked are gone.
+	DeleteVHostsNotAt(ctx context.Context, arg DeleteVHostsNotAtParams) (int64, error)
 	DeliveryRecipientCounts(ctx context.Context, ids []uuid.UUID) ([]DeliveryRecipientCountsRow, error)
 	DeliveryStateCounts(ctx context.Context) (DeliveryStateCountsRow, error)
 	EnsureTool(ctx context.Context, arg EnsureToolParams) error
@@ -104,6 +109,7 @@ type Querier interface {
 	ListAssetOpenVulnerabilities(ctx context.Context, assetID uuid.UUID) ([]ListAssetOpenVulnerabilitiesRow, error)
 	ListAssetRelations(ctx context.Context, assetID uuid.UUID) ([]ListAssetRelationsRow, error)
 	ListAssetSources(ctx context.Context, assetID uuid.UUID) ([]AssetSource, error)
+	ListAssetVHosts(ctx context.Context, assetID uuid.UUID) ([]ListAssetVHostsRow, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
 	// IDs are UUIDv7, so ordering by id is ordering by time.
 	ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([]AuditLog, error)
@@ -140,6 +146,8 @@ type Querier interface {
 	ListToolStatus(ctx context.Context) ([]ListToolStatusRow, error)
 	ListTools(ctx context.Context) ([]Tool, error)
 	ListUsers(ctx context.Context) ([]User, error)
+	// Every in-scope hostname of a project, resolving or not, with the addresses it currently points at.
+	ListVHostNames(ctx context.Context, projectID uuid.UUID) ([]ListVHostNamesRow, error)
 	ListVulnCheckedHosts(ctx context.Context, scanID uuid.UUID) ([]uuid.UUID, error)
 	ListVulnerabilities(ctx context.Context, arg ListVulnerabilitiesParams) ([]ListVulnerabilitiesRow, error)
 	ListVulnerabilitySightings(ctx context.Context, vulnerabilityID uuid.UUID) ([]ListVulnerabilitySightingsRow, error)
@@ -213,6 +221,7 @@ type Querier interface {
 	UpsertRelationship(ctx context.Context, arg UpsertRelationshipParams) error
 	UpsertScreenshot(ctx context.Context, arg UpsertScreenshotParams) error
 	UpsertToolStatus(ctx context.Context, arg UpsertToolStatusParams) error
+	UpsertVHost(ctx context.Context, arg UpsertVHostParams) error
 	UpsertVulnerability(ctx context.Context, arg UpsertVulnerabilityParams) (UpsertVulnerabilityRow, error)
 	UpsertWorker(ctx context.Context, arg UpsertWorkerParams) error
 	VulnerabilityCounts(ctx context.Context, projectID *uuid.UUID) ([]VulnerabilityCountsRow, error)

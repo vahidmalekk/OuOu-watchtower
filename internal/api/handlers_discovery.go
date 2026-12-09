@@ -635,6 +635,18 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request, _ *Princ
 		s.internalError(w, r, "load screenshot info", err)
 		return
 	}
+	// Web server addresses that serve this name although DNS does not point it at them.
+	vh, err := s.q.ListAssetVHosts(ctx, id)
+	if err != nil {
+		s.internalError(w, r, "load virtual hosts", err)
+		return
+	}
+	vhd := make([]map[string]any, 0, len(vh))
+	for _, v := range vh {
+		vhd = append(vhd, map[string]any{"ip": v.Ip, "port": v.Port, "scheme": v.Scheme, "kind": v.Kind, "status": v.Status, "title": v.Title,
+			"bytes": v.Bytes, "first_seen_at": v.FirstSeenAt, "last_seen_at": v.LastSeenAt})
+	}
+	out["vhosts"] = vhd
 	vulns, err := s.q.ListVulnerabilities(ctx, db.ListVulnerabilitiesParams{AssetID: &id, RowLimit: 200})
 	if err != nil {
 		s.internalError(w, r, "load vulnerabilities", err)

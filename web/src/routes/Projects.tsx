@@ -239,8 +239,8 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
   const toggleTool = (id: string, on: boolean) =>
     setF((x) => {
       const tools = { ...x.tools, [id]: on }
-      if ((id === 'nuclei' || id === 'screenshot') && on) tools.httpx = true
-      if (id === 'httpx' && !on) { tools.nuclei = false; tools.screenshot = false }
+      if ((id === 'nuclei' || id === 'screenshot' || id === 'vhost') && on) tools.httpx = true
+      if (id === 'httpx' && !on) { tools.nuclei = false; tools.screenshot = false; tools.vhost = false }
       return { ...x, tools }
     })
 
@@ -533,7 +533,7 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
                           checked={f.tools[t.id] ?? false}
                           onChange={(e) => toggleTool(t.id, e.target.checked)}
                           label={<>{t.name} <Tag>{toolKind[t.intrusiveness] ?? 'active'}</Tag></>}
-                          description={t.id === 'nuclei' ? <>{t.description} Needs httpx to find the web servers: ticking Nuclei also ticks httpx.</> : t.id === 'screenshot' ? <>{t.description} Needs httpx to find the web pages: ticking Screenshots also ticks httpx.</> : t.description}
+                          description={t.id === 'nuclei' ? <>{t.description} Needs httpx to find the web servers: ticking Nuclei also ticks httpx.</> : t.id === 'screenshot' ? <>{t.description} Needs httpx to find the web pages: ticking Screenshots also ticks httpx.</> : t.id === 'vhost' ? <>{t.description} Needs httpx to find the web servers: ticking it also ticks httpx.</> : t.description}
                         />
                       )
                     })}

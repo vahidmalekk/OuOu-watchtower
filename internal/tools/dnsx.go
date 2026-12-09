@@ -19,6 +19,7 @@ import (
 //	dnsx -json -omit-raw -a -d <domain> -w <wordlist>    (brute force)
 //	dnsx exits 0 even when queries fail; failures appear only as missing lines and a warning on stderr.
 var dnsxOptions = []Option{
+	{Key: "authoritative", Label: "Ask each domain's own name servers first", Help: "Before a scan resolves anything, Watchtower looks up the name servers of every authorized domain (what dig NS example.com shows) and sends that domain's queries straight to them: the wildcard check, the brute force and the resolution of hostnames. Their answers are first-hand and are not rate-limited the way public resolvers are. Whatever they cannot answer, such as an alias that leaves the domain, goes to the resolvers below. Off: only the resolvers below are used.", Type: "bool", Default: true},
 	{Key: "resolvers", Label: "Resolvers", Help: "DNS servers to query, one per line (IP or IP:port). Leave empty to use dnsx's built-in public resolver list.", Type: "list", Item: "resolver", Max: 20, Default: []string{}},
 	{Key: "extra_cdn_ranges", Label: "Additional CDN/WAF ranges", Help: "Address ranges of CDN or WAF providers that are not recognised automatically, one per line as provider=range, for example mycdn=203.0.113.0/24. Hosts in these ranges are shown as behind that provider and are not port-scanned. ArvanCloud's published ranges are already built in.", Type: "list", Item: "cdnrange", Max: 200, Default: []string{}},
 	{Key: "threads", Label: "Concurrency", Help: "Concurrent DNS queries.", Type: "int", Min: 1, Max: 200, Default: 25},
@@ -121,6 +122,41 @@ func DnsxRecordsInvocation(binDir, dir string, hosts []string, cfg Config) (Invo
 	// -cdn classifies the answer addresses against known CDN/WAF ranges (an offline lookup).
 	args := append(dnsxCommon(cfg), "-a", "-aaaa", "-cname", "-mx", "-ns", "-txt", "-cdn")
 	return Invocation{Path: binDir + "/dnsx", Args: args, Dir: dir, Stdin: strings.NewReader(list)}, nil
+}
+
+// DnsxLookupInvocation asks for one record type ("ns" or "a") of hosts. It is how a scan finds the
+// name servers of the authorized domains and their addresses.
+func DnsxLookupInvocation(binDir, dir string, hosts []string, cfg Config, recordType string) (Invocation, error) {
+	if recordType != "ns" && recordType != "a" {
+		return Invocation{}, errors.New("refusing to run dnsx: unsupported record type")
+	}
+	list, err := hostList(hosts)
+	if err != nil {
+		return Invocation{}, err
+	}
+	args := append(dnsxCommon(cfg), "-"+recordType)
+	return Invocation{Path: binDir + "/dnsx", Args: args, Dir: dir, Stdin: strings.NewReader(list)}, nil
+}
+
+// WithResolvers returns a copy of a dnsx configuration that queries exactly these servers. Entries
+// that are not an IP address (optionally with a port) are dropped; with none left the configuration
+// is returned unchanged.
+func WithResolvers(cfg Config, servers []string) Config {
+	var ok []string
+	for _, s := range servers {
+		if resolverRe.MatchString(s) {
+			ok = append(ok, s)
+		}
+	}
+	if len(ok) == 0 {
+		return cfg
+	}
+	out := Config{}
+	for k, v := range cfg {
+		out[k] = v
+	}
+	out["resolvers"] = ok
+	return out
 }
 
 // DnsxNXDomainInvocation reports which of hosts authoritatively do not exist.

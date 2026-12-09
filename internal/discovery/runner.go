@@ -19,7 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -31,6 +34,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/time/rate"
 
 	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/scope"
@@ -38,6 +42,7 @@ import (
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
+	"github.com/watchtower-easm/watchtower/internal/vhost"
 )
 
 // Causes a worker attaches to the scan context.
@@ -67,6 +72,9 @@ type Config struct {
 	WaybackURL string
 	// ScreenshotURL is the address of the screenshot service. Empty: the step is not run.
 	ScreenshotURL string
+	// NameServerPort overrides the port on which the domains' own name servers are asked (tests).
+	// Zero: 53.
+	NameServerPort int
 }
 
 // Runner executes scans.
@@ -93,7 +101,7 @@ type plan struct {
 	// counts, when set, replaces the per-line tally for tools whose output lines are not results
 	// one to one (Amass prints relationships, several per hostname).
 	counts func() (findings, rejected int)
-	kind   string // wildcard | subfinder | crtsh | wayback | amass | brute | records | liveness
+	kind   string // nameservers | wildcard | subfinder | crtsh | wayback | amass | brute | records | liveness | ports | http | vhost | …
 	module string
 	tool   string
 	input  string
@@ -117,6 +125,9 @@ type run struct {
 	assets    map[string]db.Asset
 	seen      map[string]bool
 	wildcard  map[string]map[string]bool // seed -> wildcard answer addresses
+	// auth holds, per authorized hostname, the addresses of the name servers that answer
+	// authoritatively for its zone. Empty for a domain: the configured resolvers are used.
+	auth map[string][]string
 	counters  map[string]int
 	events    map[string]int
 	warnings  []string
@@ -135,7 +146,7 @@ func (x *run) warn(format string, a ...any) {
 // state; the caller persists the outcome with Finalize.
 func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
 	x := &run{Runner: r, scan: scan, cfg: map[string]tools.Config{}, versions: map[string]string{}, keys: map[string][]string{},
-		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{},
+		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{}, auth: map[string][]string{},
 		counters: map[string]int{}, events: map[string]int{},
 		log: r.Log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())}
 	plans, err := x.prepare(ctx)
@@ -265,6 +276,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	sub, _ := tools.Lookup("subfinder")
 	dnsx, _ := tools.Lookup("dnsx")
 	brute, _ := tools.Lookup("dnsx-bruteforce")
+	if x.cfg["dnsx"].Bool("authoritative") {
+		add("nameservers", dnsx, "find the domains' own name servers")
+	}
 	if len(seeds) > 0 {
 		add("wildcard", dnsx, "wildcard check")
 	}
@@ -285,6 +299,8 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	httpx, _ := tools.Lookup("httpx")
 	add("ports", naabu, "scan open ports")
 	add("http", httpx, "probe HTTP")
+	vh, _ := tools.Lookup("vhost")
+	add("vhost", vh, "look for virtual hosts")
 	shot, _ := tools.Lookup("screenshot")
 	add("screenshot", shot, "take screenshots")
 	// Vulnerability checks (level 3): templates are updated first, every time.
@@ -358,6 +374,12 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 	for _, p := range plans {
 		if p.skip != "" {
 			x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, p.skip)
+		}
+	}
+	for _, p := range byKind("nameservers") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Finding the domains' own name servers")
+			x.runNameServers(ctx, p)
 		}
 	}
 	for _, p := range byKind("wildcard") {
@@ -435,6 +457,14 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 			x.runHTTP(ctx, p)
 		}
 	}
+	for _, p := range byKind("vhost") {
+		if ctx.Err() != nil || p.state != "PENDING" {
+			continue
+		}
+		// The check starts from the web addresses the HTTP probe found in this scan or an earlier one.
+		x.step(ctx, "Looking for virtual hosts")
+		x.runVHosts(ctx, p)
+	}
 	for _, p := range byKind("screenshot") {
 		if ctx.Err() == nil && p.state == "PENDING" {
 			x.step(ctx, "Taking screenshots")
@@ -474,25 +504,45 @@ func (x *run) runTool(ctx context.Context, p *plan, build func(dir string) (tool
 // when set, may correct the final state and returns the detail text stored with the execution.
 func (x *run) runToolT(ctx context.Context, p *plan, timeout time.Duration, build func(dir string) (tools.Invocation, error),
 	onLine func([]byte) bool, after func(state *string, res tools.Result) string) (string, tools.Result) {
+	x.startExec(ctx, p)
+	state, res, findings, rejected, ran := x.invoke(ctx, p, timeout, build, onLine)
+	if !ran {
+		x.finish(ctx, p, "FAILED", res, 0, 0, "")
+		return "FAILED", res
+	}
+	detail := ""
+	if after != nil {
+		detail = after(&state, res)
+	}
+	if p.counts != nil {
+		findings, rejected = p.counts()
+	}
+	x.finish(ctx, p, state, res, findings, rejected, detail)
+	return state, res
+}
+
+func (x *run) startExec(ctx context.Context, p *plan) {
 	if err := x.Q.StartToolExecution(ctx, db.StartToolExecutionParams{ToolVersion: x.versions[p.tool], ID: p.id}); err != nil {
 		x.log.Error("could not mark tool execution started", "error", err.Error())
 	}
+}
+
+// invoke runs one invocation of a plan's tool and counts its output lines. It does not touch the
+// execution row, so a step that needs several invocations can combine them (see multi). ran is false
+// when the program could not even be started.
+func (x *run) invoke(ctx context.Context, p *plan, timeout time.Duration, build func(dir string) (tools.Invocation, error),
+	onLine func([]byte) bool) (state string, res tools.Result, findings, rejected int, ran bool) {
 	dir, err := os.MkdirTemp("", "wt-run-")
 	if err != nil {
-		res := tools.Result{ExitCode: -1, Err: err}
-		x.finish(ctx, p, "FAILED", res, 0, 0, "")
-		return "FAILED", res
+		return "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, false
 	}
 	defer os.RemoveAll(dir)
 	inv, err := build(dir)
 	if err != nil {
-		res := tools.Result{ExitCode: -1, Err: err}
-		x.finish(ctx, p, "FAILED", res, 0, 0, "")
-		return "FAILED", res
+		return "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, false
 	}
 	started := time.Now()
-	var findings, rejected int
-	res := tools.Run(ctx, inv, timeout, func(line []byte) error {
+	res = tools.Run(ctx, inv, timeout, func(line []byte) error {
 		if onLine == nil {
 			return nil
 		}
@@ -504,7 +554,7 @@ func (x *run) runToolT(ctx context.Context, p *plan, timeout time.Duration, buil
 		return nil
 	}, x.redact)
 	rejected += res.Oversized
-	state := "COMPLETED"
+	state = "COMPLETED"
 	switch {
 	case res.Cancelled:
 		state = "CANCELLED"
@@ -515,15 +565,33 @@ func (x *run) runToolT(ctx context.Context, p *plan, timeout time.Duration, buil
 	}
 	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
 		"findings", findings, "rejected", rejected, "duration_ms", time.Since(started).Milliseconds(), "exit_code", res.ExitCode)
-	detail := ""
-	if after != nil {
-		detail = after(&state, res)
+	return state, res, findings, rejected, true
+}
+
+// multi combines the invocations of one step into one outcome: the worst state wins.
+type multi struct {
+	state    string
+	res      tools.Result
+	rejected int
+}
+
+var stateRank = map[string]int{"": -1, "COMPLETED": 0, "FAILED": 1, "TIMED_OUT": 2, "CANCELLED": 3}
+
+func (m *multi) add(state string, res tools.Result, rejected int) {
+	m.rejected += rejected
+	stderr := strings.TrimSpace(m.res.Stderr + "\n" + res.Stderr)
+	if stateRank[state] > stateRank[m.state] {
+		m.state, m.res = state, res
 	}
-	if p.counts != nil {
-		findings, rejected = p.counts()
+	m.res.Stderr = stderr
+}
+
+// final is the state of the step; a step that had nothing to run completed.
+func (m *multi) final() string {
+	if m.state == "" {
+		return "COMPLETED"
 	}
-	x.finish(ctx, p, state, res, findings, rejected, detail)
-	return state, res
+	return m.state
 }
 
 func (x *run) finish(ctx context.Context, p *plan, state string, res tools.Result, findings, rejected int, detail string) {
@@ -595,29 +663,24 @@ func (x *run) runWildcard(ctx context.Context, p *plan) {
 			hosts = append(hosts, h)
 		}
 	}
-	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, hosts, x.cfg["dnsx"])
-	}, func(line []byte) bool {
-		f, ok := tools.ParseDnsxLine(line)
-		if !ok {
-			return false
-		}
-		s, known := probe[strings.TrimSuffix(strings.ToLower(f.Host), ".")]
-		if !known {
-			return false
-		}
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		if x.wildcard[s] == nil {
-			x.wildcard[s] = map[string]bool{}
-		}
+	x.startExec(ctx, p)
+	var m multi
+	results, _, _ := x.resolve(ctx, p, hosts, &m)
+	answered := 0
+	for h, f := range results {
+		s := probe[h]
 		for _, t := range []string{"A", "AAAA", "CNAME"} {
 			for _, v := range f.Records[t] {
+				if x.wildcard[s] == nil {
+					x.wildcard[s] = map[string]bool{}
+				}
 				x.wildcard[s][strings.ToLower(strings.TrimSuffix(v, "."))] = true
 			}
 		}
-		return true
-	})
+		answered++
+	}
+	state := m.final()
+	x.finish(ctx, p, state, m.res, answered, m.rejected, "")
 	if state != "COMPLETED" {
 		x.warn("wildcard DNS check did not complete; results may include wildcard matches")
 		return
@@ -666,7 +729,18 @@ func (x *run) matchesWildcard(host string, f tools.Finding) bool {
 			}
 		}
 	}
-	return n > 0
+	if n > 0 {
+		return true
+	}
+	// An answer without addresses comes from the domain's own name server when the wildcard is an
+	// alias that leaves the zone: such a server returns the alias and nothing more. The alias is the
+	// wildcard answer then.
+	for _, v := range f.Records["CNAME"] {
+		if set[strings.ToLower(strings.TrimSuffix(v, "."))] {
+			return true
+		}
+	}
+	return false
 }
 
 func (x *run) runSubfinder(ctx context.Context, p *plan) {
@@ -821,8 +895,10 @@ func (x *run) runBrute(ctx context.Context, p *plan) {
 		return
 	}
 	filtered := 0
+	// The domain's own name servers answer first-hand and without the rate limits of public resolvers.
+	own := x.authFor(p.input)
 	x.runToolT(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
-		return tools.DnsxBruteInvocation(x.Cfg.BinDir, dir, p.input, x.cfg["dnsx-bruteforce"], words)
+		return tools.DnsxBruteInvocation(x.Cfg.BinDir, dir, p.input, tools.WithResolvers(x.cfg["dnsx-bruteforce"], own), words)
 	}, func(line []byte) bool {
 		f, ok := tools.ParseDnsxLine(line)
 		if !ok {
@@ -842,6 +918,9 @@ func (x *run) runBrute(ctx context.Context, p *plan) {
 		return x.ingestHost(ctx, p, h, nil)
 	}, func(state *string, res tools.Result) string {
 		detail := fmt.Sprintf("%d words tried.", len(words))
+		if len(own) > 0 {
+			detail = fmt.Sprintf("%d words tried at the domain's own name servers.", len(words))
+		}
 		if filtered > 0 {
 			detail += fmt.Sprintf(" %d of the names that resolved only match the domain's wildcard answer (it answers for any name) and were discarded.", filtered)
 		}
@@ -991,8 +1070,8 @@ func (x *run) event(ctx context.Context, typ, severity string, a *db.Asset, summ
 	if a != nil {
 		assetID = &a.ID
 		key = fmt.Sprintf("%s|%s|%d|%s", typ, a.ID, a.Generation, dedupExtra)
-		// A vulnerability is worth reporting whenever it is first seen, the first scan included.
-		baseline = x.scan.IsBaseline && !strings.HasPrefix(typ, "VULNERABILITY_")
+		// A vulnerability or a virtual host is worth reporting whenever it is first seen, the first scan included.
+		baseline = x.scan.IsBaseline && !strings.HasPrefix(typ, "VULNERABILITY_") && typ != "VHOST_FOUND"
 	}
 	sum := sha256.Sum256([]byte(key))
 	toJSON := func(v any) []byte {
@@ -1062,28 +1141,21 @@ func (x *run) runRecords(ctx context.Context, p *plan) ([]db.ListResolvableHosts
 			verifiedBefore++
 		}
 	}
-	results := map[string]tools.Finding{}
-	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, hosts, x.cfg["dnsx"])
-	}, func(line []byte) bool {
-		f, ok := tools.ParseDnsxLine(line)
-		if !ok {
-			return false
-		}
-		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
-		if _, known := byHost[h]; !known || len(f.Records) == 0 {
-			return false
-		}
-		x.mu.Lock()
-		results[h] = f
-		x.mu.Unlock()
-		return true
-	})
+	x.startExec(ctx, p)
+	var m multi
+	results, partial, firstHand := x.resolve(ctx, p, hosts, &m)
+	state := m.final()
+	detail := ""
+	if firstHand > 0 && !strings.Contains(m.res.Stderr, "failed to resolve") {
+		detail = fmt.Sprintf("%d of %d hostnames have records; %d were answered by their domain's own name servers.", len(results), len(hosts), firstHand)
+	}
+	x.finish(ctx, p, state, m.res, len(results), m.rejected, detail)
 	completed := state == "COMPLETED"
-	// Positive answers are valid evidence even from a run that later failed.
+	// Positive answers are valid evidence even from a run that later failed. An answer that may be
+	// incomplete (see resolve) never counts against a stored record.
 	for _, h := range hosts {
 		if f, ok := results[h]; ok {
-			x.applyResolution(ctx, p, byHost[h], f, completed)
+			x.applyResolution(ctx, p, byHost[h], f, completed && !partial[h])
 		}
 	}
 	x.count("hosts_checked", len(hosts))
@@ -1114,7 +1186,8 @@ func (x *run) reportedPassively(ctx context.Context, assetID uuid.UUID) bool {
 		return false
 	}
 	for _, s := range srcs {
-		if !strings.HasPrefix(s.ToolID, "dnsx") {
+		// The virtual host scan tries names itself, some of them guessed: it is not an outside report.
+		if !strings.HasPrefix(s.ToolID, "dnsx") && s.ToolID != "vhost" {
 			return true
 		}
 	}
@@ -1695,6 +1768,633 @@ func (x *run) runScreenshots(ctx context.Context, p *plan) {
 	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
 		"findings", taken.Load(), "rejected", failed.Load(), "duration_ms", time.Since(started).Milliseconds())
 	x.finish(ctx, p, state, res, int(taken.Load()), int(failed.Load()), detail+".")
+}
+
+// ---------- the domains' own name servers ----------
+
+// authFor returns the name servers to ask about host: those of the closest authorized domain above
+// it whose servers were found and answer for the zone. Nil: use the configured resolvers.
+func (x *run) authFor(host string) []string {
+	best := ""
+	for t := range x.auth {
+		if (host == t || strings.HasSuffix(host, "."+t)) && len(t) > len(best) {
+			best = t
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	return x.auth[best]
+}
+
+// maxOwnServers bounds how many of a zone's name servers are used.
+const maxOwnServers = 6
+
+// runNameServers finds, for every authorized domain, the name servers of the zone it belongs to
+// (what "dig NS example.com" shows), their addresses, and which of them really answer for the zone.
+// The later DNS steps send each domain's queries to those servers. Nothing here is required for a
+// scan to work: without usable name servers every query goes to the configured resolvers as before.
+func (x *run) runNameServers(ctx context.Context, p *plan) {
+	x.startExec(ctx, p)
+	cfg := x.cfg["dnsx"]
+	targets := x.scope.Hosts()
+	// A subdomain target is usually not a zone of its own: look up the names above it too, up to the
+	// registrable domain, and take the closest one that has name servers.
+	chain := map[string][]string{}
+	askSet := map[string]bool{}
+	var ask []string
+	for _, t := range targets {
+		root := scope.RootDomain(t)
+		for h := t; ; {
+			chain[t] = append(chain[t], h)
+			if !askSet[h] {
+				askSet[h] = true
+				ask = append(ask, h)
+			}
+			i := strings.IndexByte(h, '.')
+			if h == root || i < 0 || len(h[i+1:]) < len(root) {
+				break
+			}
+			h = h[i+1:]
+		}
+	}
+	sort.Strings(ask)
+	var m multi
+	nsOf := map[string][]string{}
+	state, res, found, rejected, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxLookupInvocation(x.Cfg.BinDir, dir, ask, cfg, "ns")
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+		if !askSet[h] {
+			return false
+		}
+		var names []string
+		for _, v := range f.Records["NS"] {
+			if n, err := scope.CanonicalHost(v); err == nil {
+				names = append(names, n)
+			}
+		}
+		if len(names) == 0 {
+			return true // an ordinary answer: this name is not the top of a zone
+		}
+		sort.Strings(names)
+		x.mu.Lock()
+		nsOf[h] = names
+		x.mu.Unlock()
+		return true
+	})
+	_ = found
+	m.add(state, res, rejected)
+	zoneOf := map[string]string{}
+	serverSet := map[string]bool{}
+	for _, t := range targets {
+		for _, h := range chain[t] {
+			if len(nsOf[h]) > 0 {
+				zoneOf[t] = h
+				for _, n := range nsOf[h] {
+					serverSet[n] = true
+				}
+				break
+			}
+		}
+	}
+	if state != "COMPLETED" || len(serverSet) == 0 {
+		detail := ""
+		if state == "COMPLETED" {
+			detail = "No name servers were found for the authorized domains; the configured resolvers are used."
+		}
+		x.finish(ctx, p, state, m.res, 0, m.rejected, detail)
+		return
+	}
+	servers := keys(serverSet)
+	addrOf := map[string][]string{}
+	state, res, _, rejected, _ = x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxLookupInvocation(x.Cfg.BinDir, dir, servers, cfg, "a")
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+		if !serverSet[h] {
+			return false
+		}
+		var addrs []string
+		for _, v := range f.Records["A"] {
+			if a, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil && a.Unmap().Is4() {
+				addrs = append(addrs, a.Unmap().String())
+			}
+		}
+		sort.Strings(addrs)
+		x.mu.Lock()
+		addrOf[h] = addrs
+		x.mu.Unlock()
+		return len(addrs) > 0
+	})
+	m.add(state, res, rejected)
+	if state != "COMPLETED" {
+		x.finish(ctx, p, m.final(), m.res, 0, m.rejected, "")
+		return
+	}
+	// Which of the listed servers really answer for the zone? The addresses come from DNS data, so
+	// they are also held to the rule for every other probe: no internal address unless allowed.
+	port := x.Cfg.NameServerPort
+	if port == 0 {
+		port = 53
+	}
+	type check struct{ zone, ip string }
+	var checks []check
+	seenCheck := map[check]bool{}
+	internal := 0
+	for _, zone := range keys(setOfValues(zoneOf)) {
+		for _, n := range nsOf[zone] {
+			for _, ip := range addrOf[n] {
+				c := check{zone, ip}
+				if seenCheck[c] {
+					continue
+				}
+				seenCheck[c] = true
+				if internalAddr(ip) && !x.Cfg.AllowInternalProbe {
+					internal++
+					continue
+				}
+				checks = append(checks, c)
+			}
+		}
+	}
+	good := map[string][]string{}
+	var gmu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 16)
+	for _, c := range checks {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(c check) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if tools.AnswersForZone(ctx, net.JoinHostPort(c.ip, fmt.Sprint(port)), c.zone, 3*time.Second) {
+				gmu.Lock()
+				good[c.zone] = append(good[c.zone], c.ip)
+				gmu.Unlock()
+			}
+		}(c)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		x.finish(ctx, p, "CANCELLED", tools.Result{ExitCode: -1, Err: ctx.Err(), Cancelled: true}, 0, m.rejected, "")
+		return
+	}
+	var parts []string
+	used := 0
+	for _, zone := range keys(setOfValues(zoneOf)) {
+		ips := good[zone]
+		sort.Strings(ips)
+		if len(ips) > maxOwnServers {
+			ips = ips[:maxOwnServers]
+		}
+		if len(ips) == 0 {
+			parts = append(parts, zone+": none of its name servers answered for it")
+			continue
+		}
+		used++
+		for i, ip := range ips {
+			if port != 53 {
+				ips[i] = net.JoinHostPort(ip, fmt.Sprint(port))
+			}
+		}
+		good[zone] = ips
+		parts = append(parts, fmt.Sprintf("%s: %d (%s)", zone, len(ips), strings.Join(nsOf[zone], ", ")))
+	}
+	for _, t := range targets {
+		if ips := good[zoneOf[t]]; zoneOf[t] != "" && len(ips) > 0 {
+			x.auth[t] = ips
+		}
+	}
+	x.count("zones_with_own_name_servers", used)
+	detail := "Name servers that answer for their zone — " + strings.Join(parts, "; ") + "."
+	if internal > 0 {
+		detail += fmt.Sprintf(" %d address(es) are internal and were not used.", internal)
+	}
+	if used == 0 {
+		detail += " The configured resolvers are used."
+	}
+	x.finish(ctx, p, "COMPLETED", m.res, used, m.rejected, detail)
+}
+
+func setOfValues(m map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for _, v := range m {
+		if v != "" {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+// resolve collects the DNS records of hosts for plan p, in up to two rounds. Names under a domain
+// whose own name servers are known are asked there first. Such a server answers only for its own
+// zone: for an alias that leaves the zone it returns the alias without addresses, and for a part of
+// the zone that is delegated elsewhere it returns nothing. So every name that came back without an
+// address, or not at all, is then asked at the configured resolvers, together with the names of
+// domains whose name servers are not known, and the two answers are combined.
+//
+// It returns the answers by hostname, the hostnames whose answer may be incomplete (the first round
+// answered in part and the second did not answer), and how many names got a first-hand answer.
+func (x *run) resolve(ctx context.Context, p *plan, hosts []string, m *multi) (map[string]tools.Finding, map[string]bool, int) {
+	collect := func(into map[string]tools.Finding, asked map[string]bool) func([]byte) bool {
+		return func(line []byte) bool {
+			f, ok := tools.ParseDnsxLine(line)
+			if !ok {
+				return false
+			}
+			h := strings.TrimSuffix(strings.ToLower(f.Host), ".")
+			if !asked[h] || len(f.Records) == 0 {
+				return false
+			}
+			x.mu.Lock()
+			into[h] = f
+			x.mu.Unlock()
+			return true
+		}
+	}
+	setOf := func(hs []string) map[string]bool {
+		out := make(map[string]bool, len(hs))
+		for _, h := range hs {
+			out[h] = true
+		}
+		return out
+	}
+	groups := map[string][]string{}
+	servers := map[string][]string{}
+	var rest []string
+	for _, h := range hosts {
+		ns := x.authFor(h)
+		if len(ns) == 0 {
+			rest = append(rest, h)
+			continue
+		}
+		k := strings.Join(ns, ",")
+		groups[k] = append(groups[k], h)
+		servers[k] = ns
+	}
+	first := map[string]tools.Finding{}
+	inPart := map[string]bool{}
+	groupKeys := make([]string, 0, len(groups))
+	for k := range groups {
+		groupKeys = append(groupKeys, k)
+	}
+	sort.Strings(groupKeys)
+	for _, k := range groupKeys {
+		hs := groups[k]
+		got := map[string]tools.Finding{}
+		state, res, _, rejected, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+			return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, hs, tools.WithResolvers(x.cfg["dnsx"], servers[k]))
+		}, collect(got, setOf(hs)))
+		m.add(state, res, rejected)
+		for _, h := range hs {
+			f, ok := got[h]
+			if ok {
+				first[h] = f
+			}
+			if !ok || (len(f.Records["A"]) == 0 && len(f.Records["AAAA"]) == 0) {
+				rest = append(rest, h)
+				inPart[h] = ok
+			}
+		}
+	}
+	second := map[string]tools.Finding{}
+	if len(rest) > 0 {
+		state, res, _, rejected, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+			return tools.DnsxRecordsInvocation(x.Cfg.BinDir, dir, rest, x.cfg["dnsx"])
+		}, collect(second, setOf(rest)))
+		m.add(state, res, rejected)
+	}
+	results := map[string]tools.Finding{}
+	partial := map[string]bool{}
+	for _, h := range hosts {
+		f1, ok1 := first[h]
+		f2, ok2 := second[h]
+		switch {
+		case ok1 && ok2:
+			results[h] = tools.MergeFindings(f1, f2)
+		case ok1:
+			results[h] = f1
+			partial[h] = inPart[h]
+		case ok2:
+			results[h] = f2
+		}
+	}
+	return results, partial, len(first)
+}
+
+// ---------- virtual hosts (intrusiveness level 2) ----------
+
+type vhostTarget struct {
+	ep    vhost.Endpoint
+	rank  int
+	seeds map[string]bool
+}
+
+// webEndpoint turns a web address the HTTP probe found on host into an endpoint at ip, with a rank:
+// HTTPS on 443 is the best place to look for other sites, then HTTP on 80, then other ports.
+func webEndpoint(raw, host, ip string) (vhost.Endpoint, int, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), host) {
+		return vhost.Endpoint{}, 0, false
+	}
+	tlsOn := u.Scheme == "https"
+	port := 80
+	if tlsOn {
+		port = 443
+	}
+	if ps := u.Port(); ps != "" {
+		n := 0
+		if _, err := fmt.Sscanf(ps, "%d", &n); err != nil || n < 1 || n > 65535 {
+			return vhost.Endpoint{}, 0, false
+		}
+		port = n
+	}
+	rank := 3
+	switch {
+	case tlsOn && port == 443:
+		rank = 0
+	case !tlsOn && port == 80:
+		rank = 1
+	case tlsOn:
+		rank = 2
+	}
+	return vhost.Endpoint{IP: ip, Port: port, TLS: tlsOn}, rank, true
+}
+
+// runVHosts looks for sites that the project's own web servers serve under a name DNS does not point
+// at them. It only contacts addresses that verified, in-scope hostnames resolve to and that are not
+// behind a CDN or WAF (probeHosts has already left out internal addresses), and it only sends names
+// that are in the project's scope.
+func (x *run) runVHosts(ctx context.Context, p *plan) {
+	x.startExec(ctx, p)
+	started := time.Now()
+	fail := func(err error) { x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "") }
+	cfg := x.cfg["vhost"]
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	aliases, err := x.Q.ListThirdPartyAliases(ctx, x.project.ID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	thirdParty := map[uuid.UUID]bool{}
+	for _, a := range aliases {
+		thirdParty[a.AssetID] = true
+	}
+	names, err := x.Q.ListVHostNames(ctx, x.project.ID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	seeds := x.scope.Seeds()
+	byIP := map[string]*vhostTarget{}
+	var order []string
+	for _, r := range rows {
+		// Behind a CDN the address is the provider's; an alias of a third party's name is served by
+		// that third party. Neither is the project's own server.
+		if r.CdnName != "" || r.HttpUp == nil || !*r.HttpUp || thirdParty[r.ID] {
+			continue
+		}
+		var endpoints []httpEndpoint
+		_ = json.Unmarshal(r.HttpEndpoints, &endpoints)
+		urls := []string{r.HttpUrl}
+		for _, e := range endpoints {
+			urls = append(urls, e.URL)
+		}
+		for _, ip := range r.Ips {
+			t := byIP[ip]
+			if t == nil {
+				t = &vhostTarget{rank: 99, seeds: map[string]bool{}}
+				byIP[ip] = t
+				order = append(order, ip)
+			}
+			if s := seedOf(r.Value, seeds); s != "" {
+				t.seeds[s] = true
+			}
+			for _, u := range urls {
+				if ep, rank, ok := webEndpoint(u, r.Value, ip); ok && (rank < t.rank || (rank == t.rank && ep.Port < t.ep.Port)) {
+					t.ep, t.rank = ep, rank
+				}
+			}
+		}
+	}
+	var targets []*vhostTarget
+	for _, ip := range order {
+		if t := byIP[ip]; t.rank < 99 {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "No address to check: no web server of this project answers outside a CDN/WAF.")
+		return
+	}
+	left := 0
+	if limit := max(1, cfg.Int("max_addresses")); len(targets) > limit {
+		mrand.Shuffle(len(targets), func(i, j int) { targets[i], targets[j] = targets[j], targets[i] })
+		left = len(targets) - limit
+		targets = targets[:limit]
+	}
+	known := map[string]db.ListVHostNamesRow{}
+	for _, n := range names {
+		known[n.Value] = n
+	}
+	var words []string
+	if cfg.Bool("use_wordlist") {
+		words = tools.BruteWords(x.bruteCfg)
+	}
+	zoneOf := func(h string) string {
+		if s := seedOf(h, seeds); s != "" {
+			return s
+		}
+		return scope.RootDomain(h)
+	}
+	candidates := func(t *vhostTarget) []vhost.Candidate {
+		var out []vhost.Candidate
+		for _, n := range names {
+			live := n.Status == "active" && n.Verification == "verified"
+			here := false
+			for _, ip := range n.Ips {
+				here = here || ip == t.ep.IP
+			}
+			if live && here {
+				continue // DNS already points this name here: nothing hidden about it
+			}
+			out = append(out, vhost.Candidate{Host: n.Value, Zone: zoneOf(n.Value)})
+		}
+		for _, s := range keys(t.seeds) {
+			for _, w := range words {
+				h := w + "." + s
+				if _, is := known[h]; is {
+					continue
+				}
+				if c, err := scope.CanonicalHost(h); err != nil || c != h || x.scope.ClassifyHost(h) != scope.InScope {
+					continue
+				}
+				out = append(out, vhost.Candidate{Host: h, Zone: s, Guess: true})
+			}
+		}
+		if len(out) > tools.MaxVHostCandidates {
+			out = out[:tools.MaxVHostCandidates]
+		}
+		return out
+	}
+
+	limiter := rate.NewLimiter(rate.Limit(max(1, cfg.Int("rate_limit"))), 1)
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(max(1, cfg.Int("max_minutes")))*time.Minute)
+	defer cancel()
+	opt := vhost.Options{Timeout: time.Duration(cfg.Int("timeout_seconds")) * time.Second, Threads: cfg.Int("threads"),
+		Wait: func(c context.Context) error {
+			r := limiter.Reserve()
+			t := time.NewTimer(r.Delay())
+			defer t.Stop()
+			select {
+			case <-t.C:
+				return nil
+			case <-c.Done():
+				r.Cancel()
+				return c.Err()
+			}
+		}}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var checked, unreachable, cut, stopped, flooded, requests, hidden, origin int
+	var stopReason string
+	var addresses []string
+	sem := make(chan struct{}, 4)
+	for _, t := range targets {
+		addresses = append(addresses, t.ep.IP+":"+fmt.Sprint(t.ep.Port))
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(t *vhostTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if tctx.Err() != nil {
+				mu.Lock()
+				cut++
+				mu.Unlock()
+				return
+			}
+			res, err := vhost.Scan(tctx, t.ep, candidates(t), opt)
+			mu.Lock()
+			defer mu.Unlock()
+			requests += res.Requests
+			if err != nil {
+				unreachable++
+				return
+			}
+			for _, h := range res.Hits {
+				switch x.recordVHost(ctx, p, t.ep, h, known) {
+				case "hidden":
+					hidden++
+				case "origin":
+					origin++
+				}
+			}
+			if res.Flooded {
+				flooded++
+			}
+			switch {
+			case res.Stopped == "":
+				checked++
+				// A complete look at this address: what it no longer answers for is removed.
+				_, _ = x.Q.DeleteStaleVHostsAt(ctx, db.DeleteStaleVHostsAtParams{ProjectID: x.project.ID, Ip: t.ep.IP, Port: int32(t.ep.Port), ScanID: &x.scan.ID})
+			case tctx.Err() != nil:
+				cut++
+			default:
+				stopped++
+				stopReason = res.Stopped
+			}
+		}(t)
+	}
+	wg.Wait()
+	if ctx.Err() == nil && left == 0 && cut == 0 {
+		// Every address of the project was looked at: results at addresses that are no longer its
+		// web servers are removed.
+		_, _ = x.Q.DeleteVHostsNotAt(ctx, db.DeleteVHostsNotAtParams{ProjectID: x.project.ID, Addresses: addresses})
+	}
+	found := hidden + origin
+	x.count("vhost_addresses_checked", checked)
+	x.count("vhosts_found", found)
+	detail := fmt.Sprintf("%d address(es) checked with %d requests: %d hidden site(s), %d name(s) served directly although DNS points elsewhere", checked, requests, hidden, origin)
+	if unreachable > 0 {
+		detail += fmt.Sprintf("; %d did not answer", unreachable)
+	}
+	if stopped > 0 {
+		detail += fmt.Sprintf("; %d given up (%s)", stopped, stopReason)
+	}
+	if flooded > 0 {
+		detail += fmt.Sprintf("; on %d the guessed names were discarded because too many of them looked like sites", flooded)
+	}
+	if cut > 0 {
+		detail += fmt.Sprintf("; %d not finished within the time limit", cut)
+	}
+	if left > 0 {
+		detail += fmt.Sprintf("; %d left for a later scan (limit per scan)", left)
+	}
+	state, res := "COMPLETED", tools.Result{}
+	if ctx.Err() != nil {
+		state, res = "CANCELLED", tools.Result{ExitCode: -1, Err: ctx.Err(), Cancelled: true}
+	}
+	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
+		"findings", found, "rejected", unreachable, "duration_ms", time.Since(started).Milliseconds())
+	x.finish(ctx, p, state, res, found, unreachable, detail+".")
+}
+
+// recordVHost stores one virtual host and reports it once. It returns the kind: "hidden" when the
+// name does not resolve, "origin" when it resolves to other addresses. Callers serialise calls.
+func (x *run) recordVHost(ctx context.Context, p *plan, ep vhost.Endpoint, h vhost.Hit, known map[string]db.ListVHostNamesRow) string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var asset db.Asset
+	kind := "hidden"
+	var elsewhere []string
+	if n, ok := known[h.Host]; ok {
+		asset = db.Asset{ID: n.ID, ProjectID: x.project.ID, Type: n.Type, Value: n.Value, Generation: n.Generation}
+		if n.Status == "active" && n.Verification == "verified" && len(n.Ips) > 0 {
+			kind, elsewhere = "origin", n.Ips
+		}
+	} else {
+		a, _, err := x.ensureAsset(ctx, typeOf(h.Host), h.Host, scope.InScope, nil, false)
+		if err != nil {
+			x.log.Error("could not store asset", "error", err.Error())
+			return ""
+		}
+		asset = a
+		if seed := seedOf(h.Host, x.scope.Seeds()); seed != "" && seed != h.Host {
+			if rootAsset, ok := x.assets[assetKey(typeOf(seed), seed)]; ok {
+				_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: a.ID, ToAssetID: rootAsset.ID, Type: "subdomain_of"})
+			}
+		}
+	}
+	_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: asset.ID, ToolID: p.tool, Provider: ""})
+	addr := net.JoinHostPort(ep.IP, fmt.Sprint(ep.Port))
+	x.observe(ctx, p, asset, map[string]any{"address": addr, "scheme": ep.Scheme(), "kind": kind, "status": h.Status, "title": truncate(h.Title, 200)})
+	if err := x.Q.UpsertVHost(ctx, db.UpsertVHostParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, AssetID: asset.ID, Ip: ep.IP,
+		Port: int32(ep.Port), Scheme: ep.Scheme(), Kind: kind, Status: int32(h.Status), Title: truncate(h.Title, 200), Bytes: int32(h.Bytes),
+		ScanID: &x.scan.ID}); err != nil {
+		x.log.Error("could not store a virtual host", "error", err.Error())
+		return ""
+	}
+	summary := fmt.Sprintf("Hidden site: %s is served by %s (HTTP %d) but does not resolve in DNS", h.Host, addr, h.Status)
+	if kind == "origin" {
+		summary = fmt.Sprintf("%s is also served directly by %s (HTTP %d), although DNS points it at %s", h.Host, addr, h.Status, strings.Join(elsewhere, ", "))
+	}
+	x.event(ctx, "VHOST_FOUND", "medium", &asset, summary, nil,
+		map[string]any{"host": h.Host, "address": addr, "scheme": ep.Scheme(), "kind": kind, "status": h.Status, "title": truncate(h.Title, 200)},
+		map[string]any{"module": p.module, "tool": p.tool}, addr)
+	return kind
 }
 
 // ---------- active probing (intrusiveness level 2) ----------

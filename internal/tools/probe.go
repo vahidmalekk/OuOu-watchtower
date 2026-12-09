@@ -17,7 +17,7 @@ import (
 //         "webserver":"nginx/1.30.6","tech":["Nginx:1.30.6","PHP:8.3.1"],"host_ip":"…","failed":false}
 //     -> {"input":"dead.example.com","url":"http://dead.example.com","status_code":0,"failed":true,"error":"…"}
 //        (with -probe, hosts that did not answer are reported too). CDN/WAF: "cdn":true,"cdn_name":"cloudflare".
-//   naabu -json -s c -list <file> -p 80,443 | -tp 100
+//   naabu -json -s c -list <file> -p 80,443 | -tp 1000 | -tp 100
 //     -> {"host":"web.example.com","ip":"203.0.113.9","port":80,"protocol":"tcp"}   (open ports only)
 //   Both exit 0 when nothing answers.
 
@@ -57,7 +57,7 @@ var naabuDescriptor = Descriptor{
 	DefaultEnabled: true,
 	DisableEffect:  "Open ports are no longer discovered or monitored, and services cannot be guessed from port numbers.",
 	Options: []Option{
-		{Key: "top_1000", Label: "Scan the 1000 most common ports", Help: "Off: the 100 most common ports (faster, quieter).", Type: "bool", Default: false},
+		{Key: "top_1000", Label: "Scan the 1000 most common ports", Help: "On by default. Off: only the 100 most common ports (about ten times faster and quieter).", Type: "bool", Default: true},
 		{Key: "ports", Label: "Scan exactly these ports", Help: "Overrides the choice above. One port or range per line, for example 22, 80, 8000-8100.", Type: "list", Item: "port", Max: 100, Default: []string{}},
 		{Key: "rate", Label: "Rate (connection attempts/second)", Help: "Lower values are gentler on the target and on this host.", Type: "int", Min: 10, Max: 5000, Default: 300},
 		{Key: "workers", Label: "Concurrency", Help: "Parallel workers.", Type: "int", Min: 1, Max: 100, Default: 25},

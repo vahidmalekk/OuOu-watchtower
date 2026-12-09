@@ -265,6 +265,7 @@ export interface AssetDetail {
   assessment?: Assessment
   vulnerabilities: Vulnerability[]
   screenshot?: { available: boolean; url: string; taken_at: string | null; tried_at: string; error: string }
+  vhosts?: { ip: string; port: number; scheme: 'http' | 'https'; kind: 'hidden' | 'origin'; status: number; title: string; bytes: number; first_seen_at: string; last_seen_at: string }[]
 }
 
 export interface Screenshot {

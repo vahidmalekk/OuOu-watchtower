@@ -95,6 +95,7 @@ export const eventLabels: Record<string, string> = {
   PORT_OPENED: 'Port opened',
   PORT_CLOSED: 'Port closed',
   HTTP_STATUS_CHANGED: 'HTTP status changed',
+  VHOST_FOUND: 'Virtual host found',
   SCAN_COMPLETED: 'Scan completed',
   SCAN_FAILED: 'Scan failed',
   TOOL_FAILED: 'Tool failed',

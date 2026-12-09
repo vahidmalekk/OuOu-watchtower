@@ -30,6 +30,7 @@ const (
 	ModuleHTTPProbe     = "http-probe"
 	ModuleVulnScan      = "vuln-scan"
 	ModuleScreenshot    = "screenshot"
+	ModuleVHost         = "vhost-scan"
 )
 
 // Module describes a discovery module for the API and UI.
@@ -45,6 +46,7 @@ var Modules = []Module{
 	{ModuleDNSResolve, "DNS resolution and monitoring", "Resolves discovered hostnames, collects DNS records, verifies that assets exist and detects changes."},
 	{ModulePortScan, "Port scanning", "Finds open TCP ports on verified hostnames that are not behind a CDN or WAF. Runs only in projects that permit active probing."},
 	{ModuleHTTPProbe, "HTTP probing and technology detection", "Checks which hostnames answer HTTP, with status, title, web server and recognised technologies. Runs only in projects that permit active probing."},
+	{ModuleVHost, "Virtual host scanning", "Looks for sites that a web server serves under a name DNS does not point at it. Runs only in projects that permit active probing."},
 	{ModuleScreenshot, "Screenshots", "Takes a picture of every web page that answers, for a quick look at what each host serves. Runs only in projects that permit active probing."},
 	{ModuleVulnScan, "Vulnerability checks", "Updates the Nuclei templates, then checks every in-scope hostname that answers HTTP for known vulnerabilities and misconfigurations. Runs only in projects that permit vulnerability checks."},
 }
@@ -91,7 +93,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, naabuDescriptor, httpxDescriptor, screenshotDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.
@@ -319,6 +321,37 @@ func Detect(ctx context.Context, d Descriptor, binDir string) Installation {
 		inst.Details["sources"] = subfinderSources(ctx, binDir)
 	}
 	return inst
+}
+
+// MergeFindings combines two answers about the same hostname: the records of both, without
+// duplicates. It is used when a name's own name servers answered only in part (an authoritative
+// server does not follow an alias out of its zone) and a resolver supplied the rest.
+func MergeFindings(a, b Finding) Finding {
+	out := a
+	out.Records = map[string][]string{}
+	for _, f := range []Finding{a, b} {
+		for typ, vals := range f.Records {
+			for _, v := range vals {
+				dup := false
+				for _, have := range out.Records[typ] {
+					dup = dup || strings.EqualFold(strings.TrimSuffix(have, "."), strings.TrimSuffix(v, "."))
+				}
+				if !dup {
+					out.Records[typ] = append(out.Records[typ], v)
+				}
+			}
+		}
+	}
+	if out.Host == "" {
+		out.Host = b.Host
+	}
+	if out.Status == "" {
+		out.Status = b.Status
+	}
+	if out.CDNName == "" {
+		out.CDNName = b.CDNName
+	}
+	return out
 }
 
 // Finding is a tool-agnostic, not-yet-validated result emitted by an adapter.

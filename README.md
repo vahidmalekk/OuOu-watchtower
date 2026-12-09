@@ -33,8 +33,9 @@ worker and a headless browser in a container of its own, normalises their output
 |---|---|
 | **Projects and scope** | Authorised domains, hostnames, IP addresses and CIDR ranges, exclusions (also by pattern), a scan interval, and a per-project choice of which tools may run. |
 | **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), the Wayback Machine, OWASP Amass and DNS brute force with a built-in or your own word list, with wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
-| **DNS monitoring** | A, AAAA, CNAME, MX, NS and TXT records, CDN/WAF recognition, and a careful "is it really gone?" check before anything is marked inactive. |
-| **Host profiles** | Open TCP ports (naabu), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`. |
+| **DNS monitoring** | A, AAAA, CNAME, MX, NS and TXT records, CDN/WAF recognition, and a careful "is it really gone?" check before anything is marked inactive. Each domain's queries go to that domain's own name servers first (found the way `dig NS example.com` finds them and checked before use); the resolvers you configure answer whatever those cannot. |
+| **Host profiles** | Open TCP ports (naabu, the 1000 most common by default), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`, and every hostname has a button that opens it in a new tab. |
+| **Virtual hosts** | On every web server address that is not behind a CDN or WAF, the same request is repeated with each known hostname of the project and a word list as the `Host` header. Names that get a page of their own are reported: hidden sites that do not resolve in DNS, and origin servers that answer directly for a name whose DNS points at a CDN. |
 | **Screenshots** | A picture of every web page that answers, taken by a headless browser in its own container. Shown in a gallery, in each host's details and in Telegram messages. |
 | **Vulnerability assessment** | Nuclei with a template policy (severities, tags, excluded templates), a browsable template catalogue, findings with history, "accept risk" and "false positive" decisions, automatic resolution and reopening, and a per-project report that also says which hosts were *not* checked and why. |
 | **Change events** | New and rediscovered assets, DNS and address changes, ports and services, new and resolved vulnerabilities. A failed or partial scan is never treated as evidence that something disappeared. |
@@ -97,13 +98,14 @@ passive-only project never sends a packet towards its targets.
 |---|---|---|
 | 0 | Passive: third-party data only | Subfinder, crt.sh, Wayback Machine |
 | 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass |
-| 2 | Connects to the hosts | naabu (ports), httpx (HTTP), screenshots |
+| 2 | Connects to the hosts | naabu (ports), httpx (HTTP), virtual host scan, screenshots |
 | 3 | Vulnerability checks | Nuclei |
 
 ```mermaid
 flowchart TD
     start([Scan starts:<br/>schedule or button]) --> scope[Load project scope,<br/>tools and settings]
-    scope --> wild[Wildcard DNS check]
+    scope --> ns[Find each domain's<br/>own name servers]
+    ns --> wild[Wildcard DNS check]
     wild --> enum
 
     subgraph enum["Subdomain enumeration (in parallel)"]
@@ -122,7 +124,8 @@ flowchart TD
     l2 -- no --> diff
     l2 -- yes --> ports[naabu: open ports<br/>hosts behind a CDN are skipped]
     ports --> http[httpx: status, title,<br/>server, technologies]
-    http --> shots[Screenshots of the<br/>pages that answered]
+    http --> vh[Virtual host scan of addresses<br/>that are not behind a CDN]
+    vh --> shots[Screenshots of the<br/>pages that answered]
     shots --> l3{Vulnerability<br/>checks permitted?}
     l3 -- no --> diff
     l3 -- yes --> upd[Update Nuclei templates]

@@ -137,6 +137,22 @@ type HostScreenshot struct {
 	Error     string
 }
 
+type HostVhost struct {
+	ID          uuid.UUID
+	ProjectID   uuid.UUID
+	AssetID     uuid.UUID
+	Ip          string
+	Port        int32
+	Scheme      string
+	Kind        string
+	Status      int32
+	Title       string
+	Bytes       int32
+	FirstSeenAt time.Time
+	LastSeenAt  time.Time
+	ScanID      *uuid.UUID
+}
+
 type Identity struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID

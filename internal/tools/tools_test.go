@@ -2,12 +2,15 @@ package tools
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestValidateConfig(t *testing.T) {
@@ -305,13 +308,14 @@ func TestProbeAdapters(t *testing.T) {
 	}
 	ncfg, _ := Validate(naabuDescriptor, map[string]any{})
 	n, _ := NaabuInvocation("/b", dir, []string{"203.0.113.9", "2001:db8::9"}, ncfg)
-	if a := strings.Join(n.Args, " "); !strings.Contains(a, "-s c") || !strings.Contains(a, "-ec") || !strings.Contains(a, "-tp 100") || !strings.Contains(a, "-rate 300") || !strings.Contains(a, "-timeout 1000ms") {
+	// The default is the 1000 most common ports.
+	if a := strings.Join(n.Args, " ") + " "; !strings.Contains(a, "-s c") || !strings.Contains(a, "-ec") || !strings.Contains(a, "-tp 1000 ") || !strings.Contains(a, "-rate 300") || !strings.Contains(a, "-timeout 1000ms") {
 		t.Errorf("naabu default argv: %s", a)
 	}
-	ncfg, _ = Validate(naabuDescriptor, map[string]any{"top_1000": true})
+	ncfg, _ = Validate(naabuDescriptor, map[string]any{"top_1000": false})
 	n, _ = NaabuInvocation("/b", dir, []string{"203.0.113.9"}, ncfg)
-	if !strings.Contains(strings.Join(n.Args, " "), "-tp 1000") {
-		t.Error("top_1000 not applied")
+	if a := strings.Join(n.Args, " ") + " "; !strings.Contains(a, "-tp 100 ") || strings.Contains(a, "-tp 1000") {
+		t.Errorf("top_1000 switched off must scan the 100 most common ports: %s", a)
 	}
 	ncfg, errs = Validate(naabuDescriptor, map[string]any{"ports": []any{"22", "8000-8100", "443"}})
 	if errs != nil {
@@ -451,5 +455,130 @@ func TestParseTemplate(t *testing.T) {
 	}
 	if n, ok := ParseTemplate("dns/x.yaml", []byte("id: x\ninfo:\n  name: n\n  tags:\n    - a\n    - b\ndns:\n  - name: q\n")); !ok || n.Protocol != "dns" || n.Severity != "unknown" || len(n.Tags) != 2 {
 		t.Errorf("list tags / dns: %+v", n)
+	}
+}
+
+// nameServer is a UDP DNS server for AnswersForZone: it answers the SOA question for zone, with the
+// "authoritative answer" flag as given, and refuses everything else.
+func nameServer(t *testing.T, zone string, authoritative bool) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := p.Question()
+			if err != nil {
+				continue
+			}
+			out := dnsmessage.Message{Header: dnsmessage.Header{ID: h.ID, Response: true, RCode: dnsmessage.RCodeRefused}, Questions: []dnsmessage.Question{q}}
+			if q.Name.String() == zone+"." && q.Type == dnsmessage.TypeSOA {
+				out.Header.RCode, out.Header.Authoritative = dnsmessage.RCodeSuccess, authoritative
+				out.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeSOA, Class: dnsmessage.ClassINET, TTL: 60},
+					Body:   &dnsmessage.SOAResource{NS: dnsmessage.MustNewName("ns1.example.com."), MBox: dnsmessage.MustNewName("hostmaster.example.com."), Serial: 7},
+				}}
+			}
+			if packed, err := out.Pack(); err == nil {
+				_, _ = conn.WriteTo(packed, from)
+			}
+		}
+	}()
+	return conn.LocalAddr().String()
+}
+
+func TestAnswersForZone(t *testing.T) {
+	ctx := context.Background()
+	own := nameServer(t, "example.com", true)
+	if !AnswersForZone(ctx, own, "example.com", 2*time.Second) {
+		t.Error("the zone's own name server was not accepted")
+	}
+	if AnswersForZone(ctx, own, "other.example", 2*time.Second) {
+		t.Error("a server that refuses the zone was accepted")
+	}
+	// A resolver knows the answer too, but it is not the zone's own server.
+	if AnswersForZone(ctx, nameServer(t, "example.com", false), "example.com", 2*time.Second) {
+		t.Error("an answer without the authoritative flag was accepted")
+	}
+	// Nothing listens here.
+	dead, _ := net.ListenPacket("udp", "127.0.0.1:0")
+	addr := dead.LocalAddr().String()
+	dead.Close()
+	start := time.Now()
+	if AnswersForZone(ctx, addr, "example.com", time.Second) || time.Since(start) > 5*time.Second {
+		t.Error("a dead server was accepted, or took too long to give up on")
+	}
+	if AnswersForZone(ctx, own, "not a zone", time.Second) {
+		t.Error("an invalid zone name was accepted")
+	}
+}
+
+func TestOwnNameServerHelpers(t *testing.T) {
+	cfg, _ := Validate(dnsxDescriptor, map[string]any{"resolvers": []any{"9.9.9.9"}})
+	if !cfg.Bool("authoritative") {
+		t.Error("asking the domains' own name servers must be on by default")
+	}
+	// Only addresses reach the command line; with none left the configuration is untouched.
+	own := WithResolvers(cfg, []string{"203.0.113.53", "203.0.113.54:5353", "ns1.example.com", "1.1.1.1 -o /tmp/x"})
+	if got := strings.Join(own.List("resolvers"), ","); got != "203.0.113.53,203.0.113.54:5353" {
+		t.Errorf("resolvers = %q", got)
+	}
+	if got := strings.Join(cfg.List("resolvers"), ","); got != "9.9.9.9" {
+		t.Errorf("the original configuration was changed: %q", got)
+	}
+	if got := strings.Join(WithResolvers(cfg, []string{"bad"}).List("resolvers"), ","); got != "9.9.9.9" {
+		t.Errorf("with no usable server the configured resolvers stay: %q", got)
+	}
+	dir := t.TempDir()
+	inv, err := DnsxLookupInvocation("/b", dir, []string{"example.com"}, own, "ns")
+	if a := strings.Join(inv.Args, " "); err != nil || !strings.HasSuffix(a, " -ns") || !strings.Contains(a, "-r 203.0.113.53,203.0.113.54:5353") {
+		t.Errorf("ns lookup: %v %s", err, a)
+	}
+	if _, err := DnsxLookupInvocation("/b", dir, []string{"example.com"}, own, "txt -o x"); err == nil {
+		t.Error("an unsupported record type was accepted")
+	}
+	if _, err := DnsxLookupInvocation("/b", dir, []string{"exa mple.com"}, own, "a"); err == nil {
+		t.Error("an unsafe hostname was accepted")
+	}
+
+	// A name server's partial answer and a resolver's answer for the same name are combined.
+	m := MergeFindings(
+		Finding{Host: "shop.example.com", Status: "NOERROR", Records: map[string][]string{"CNAME": {"shops.provider.example"}}},
+		Finding{Host: "shop.example.com", Records: map[string][]string{"CNAME": {"Shops.Provider.Example."}, "A": {"198.51.100.7"}}, CDNName: "provider"})
+	if strings.Join(m.Records["CNAME"], ",") != "shops.provider.example" || strings.Join(m.Records["A"], ",") != "198.51.100.7" || m.CDNName != "provider" || m.Status != "NOERROR" {
+		t.Errorf("merged: %+v", m)
+	}
+}
+
+func TestVHostDescriptor(t *testing.T) {
+	d, ok := Lookup("vhost")
+	if !ok || !d.Builtin || d.Intrusiveness != Probe || !d.DefaultEnabled || d.Module != ModuleVHost {
+		t.Fatalf("descriptor: %+v", d)
+	}
+	cfg, errs := Validate(d, map[string]any{})
+	if errs != nil || !cfg.Bool("use_wordlist") || cfg.Int("max_addresses") != 40 || cfg.Int("rate_limit") != 40 || cfg.Int("max_minutes") != 20 {
+		t.Errorf("defaults: %v %v", cfg, errs)
+	}
+	if _, errs := Validate(d, map[string]any{"rate_limit": float64(100000)}); errs == nil {
+		t.Error("an unbounded request rate was accepted")
+	}
+	if inst := Detect(context.Background(), d, "/nonexistent"); !inst.Installed {
+		t.Errorf("a built-in tool needs no program: %+v", inst)
+	}
+	// A project that permits probing gets room for the port scan and this step.
+	if ScanTimeout(30*time.Minute, Probe) != 90*time.Minute || ScanTimeout(30*time.Minute, DNS) != 30*time.Minute || ScanTimeout(30*time.Minute, Vuln) <= 13*time.Hour {
+		t.Error("scan time limits")
 	}
 }

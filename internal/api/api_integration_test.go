@@ -820,7 +820,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 
 	// --- tools: settings are validated against the schema; there is no way to pass raw arguments ---
 	toolsList := admin.want(200, "GET", "/api/v1/tools", nil).json(t)["items"].([]any)
-	if len(toolsList) != 10 || toolsList[0].(map[string]any)["health"] != "unknown" {
+	if len(toolsList) != 11 || toolsList[0].(map[string]any)["health"] != "unknown" {
 		t.Errorf("tools: %d, first health %v (no worker is running in this test)", len(toolsList), toolsList[0].(map[string]any)["health"])
 	}
 	for _, cfg := range []map[string]any{{"threads": 99999}, {"extra_args": "--output /etc/cron.d/x"}, {"resolvers": []string{"8.8.8.8; id"}}, {"resolvers": []string{"-r"}}, {"rate_limit": "fast"}} {

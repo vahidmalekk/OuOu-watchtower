@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
-import { Boxes, Cloud, Download, History, Radar, Search, Server, ShieldCheck } from 'lucide-react'
+import { Boxes, Cloud, Download, ExternalLink, History, Radar, Search, Server, ShieldCheck } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
 import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextField, cx, td, th, useToast } from '../components/ui'
@@ -11,6 +11,67 @@ import { AssessmentSection, FindingDetails, findingState, severityOrder, TriageD
 import { ScreenshotFigure } from './Screenshots'
 
 const linkCls = 'font-medium text-link underline underline-offset-2'
+
+/**
+ * The web address to open for a hostname: the one the HTTP probe found, or else HTTPS on the name.
+ * The stored address comes from a scan, so anything that is not plain http(s) is ignored.
+ */
+function hostLink(a: { value: string; type: string; profile?: HostProfile | null }): string | null {
+  if (a.type !== 'subdomain' && a.type !== 'root_domain') return null
+  const found = a.profile?.http_up ? a.profile.http_url : ''
+  return /^https?:\/\/[^\s"'<>]+$/i.test(found) ? found : `https://${a.value}`
+}
+
+/** A link that looks like a small button and opens the host's web page in a new tab. */
+function OpenHostLink({ a, label = 'Open' }: { a: { value: string; type: string; profile?: HostProfile | null }; label?: string }) {
+  const href = hostLink(a)
+  if (!href) return null
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      title={href}
+      className="inline-flex min-h-8 items-center justify-center gap-2 rounded-md border border-border-strong bg-surface px-2.5 text-[0.8125rem] font-medium whitespace-nowrap text-text transition-colors hover:bg-raised"
+    >
+      <ExternalLink aria-hidden className="size-4" />
+      {label}
+      <span className="sr-only"> {a.value} in a new tab</span>
+    </a>
+  )
+}
+
+/** Sites a web server serves under this name although DNS does not point the name at it. */
+function VHostList({ host, items }: { host: string; items: NonNullable<AssetDetail['vhosts']> }) {
+  return (
+    <div className="flex flex-col gap-2 text-[0.8125rem]">
+      <ul className="flex flex-col gap-2">
+        {items.map((v) => {
+          const std = (v.scheme === 'https' && v.port === 443) || (v.scheme === 'http' && v.port === 80)
+          const url = `${v.scheme}://${host}${std ? '' : `:${v.port}`}/`
+          return (
+            <li key={`${v.ip}:${v.port}`} className="flex flex-col gap-1">
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <Tag>{v.kind === 'origin' ? 'Served directly' : 'Hidden site'}</Tag>
+                <span className="font-mono break-all">{v.scheme}://{v.ip}:{v.port}</span>
+                <span className="num font-mono">→ {v.status}</span>
+                {v.title && <span className="text-muted">“{v.title}”</span>}
+              </span>
+              <span className="text-muted">
+                {v.kind === 'origin'
+                  ? 'DNS points this name at other addresses (usually a CDN or WAF), but this address serves it too: the protection in front can be bypassed by going there directly.'
+                  : 'This name does not resolve in DNS, but this address serves a site of its own for it.'}
+                {' '}First seen {utc(v.first_seen_at)}, last seen {utc(v.last_seen_at)} UTC.
+              </span>
+              <code className="block overflow-x-auto rounded-md border border-border bg-bg px-2 py-1 font-mono text-[0.75rem] whitespace-pre">curl -sk --resolve {host}:{v.port}:{v.ip} {url}</code>
+            </li>
+          )
+        })}
+      </ul>
+      <p className="text-[0.75rem] text-muted">Found by asking the address for this name and comparing the answer with the answer for names that do not exist. The command shows the page from your own computer.</p>
+    </div>
+  )
+}
 
 /** Filters live in the URL so a filtered view can be bookmarked and shared. */
 function useUrlFilters<T extends Record<string, string>>(defaults: T): [T, (patch: Partial<T>) => void] {
@@ -610,6 +671,12 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
               ...(d.asset.attributes.wildcard_dns ? [{ term: 'Note', value: 'This zone answers for any name (wildcard DNS).' }] : []),
             ]}
           />
+          {hostLink(d.asset) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <OpenHostLink a={{ ...d.asset, profile: d.profile }} label="Open in a new tab" />
+              <span className="font-mono text-[0.75rem] break-all text-muted">{hostLink({ ...d.asset, profile: d.profile })}</span>
+            </div>
+          )}
           {d.profile && section('Host profile', <><HostProfileSection p={d.profile} /><p className="mt-2 text-[0.75rem] text-muted">A service name with a question mark is the usual service for that port number, not a verified identification.</p></>)}
           {section(
             `Found by (${d.sources.length})`,
@@ -625,6 +692,7 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
               </ul>
             ),
           )}
+          {d.vhosts && d.vhosts.length > 0 && section(`Virtual hosts (${d.vhosts.length})`, <VHostList host={d.asset.value} items={d.vhosts} />)}
           {d.screenshot && section(
             'Screenshot',
             d.screenshot.available ? (
@@ -758,7 +826,7 @@ export function AssetsPage() {
           {sel('Status', 'status', [['', 'Active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
           {sel('Verification', 'verification', [['', 'Verified and unverified'], ['verified', 'Verified by DNS'], ['unverified', 'Unverified']])}
           {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded by you'], ['all', 'Any scope']])}
-          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx']])}
+          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx'], ['vhost', 'Virtual host scan']])}
           {sel('First seen', 'new_within_hours', [['', 'Any time'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']])}
           <SelectField label="Technology or service" value={f.service} onChange={(e) => setF({ service: e.target.value })} hint={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : undefined}>
             <option value="">Any</option>
@@ -844,11 +912,14 @@ export function AssetsPage() {
                       <td className={td}><StatusBadge status={a.verification} /></td>
                       <td className={td}><StatusBadge status={a.scope_status} /></td>
                       <td className={td + ' text-right whitespace-nowrap'}>
+                        <span className="inline-flex items-center justify-end gap-2">
+                        <OpenHostLink a={a} />
                         {canOperate && a.scope_status === 'out_of_scope' && (a.type === 'subdomain' || a.type === 'root_domain') && (
                           <Button size="sm" icon={Radar} onClick={() => setPromoting(a)} aria-label={`Add ${a.value} to the scope and scan it`}>
                             Scan this
                           </Button>
                         )}
+                        </span>
                       </td>
                     </tr>
                   ))}

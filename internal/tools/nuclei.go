@@ -13,11 +13,15 @@ import (
 	"time"
 )
 
-// ScanTimeout is the time limit of a whole scan: the configured base, plus room for the
-// vulnerability check in projects that permit it (that step has its own, configurable limit).
+// ScanTimeout is the time limit of a whole scan: the configured base, plus room for the port scan
+// and the virtual host scan in projects that permit active probing, plus room for the vulnerability
+// check in projects that permit it (those steps have their own, configurable limits).
 func ScanTimeout(base time.Duration, maxIntrusiveness int32) time.Duration {
-	if int(maxIntrusiveness) >= Vuln {
-		return base + 12*time.Hour + 30*time.Minute
+	switch {
+	case int(maxIntrusiveness) >= Vuln:
+		return base + 13*time.Hour + 30*time.Minute
+	case int(maxIntrusiveness) >= Probe:
+		return base + time.Hour
 	}
 	return base
 }

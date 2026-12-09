@@ -2,6 +2,7 @@ package testdb
 
 import (
 	"encoding/json"
+	"net"
 	"strings"
 	"sync"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // The pipeline tests replace the real tool binaries with these scripts, which replay output that
@@ -54,14 +57,19 @@ esac
 echo "$*" >> "$dir/dnsx.argv"
 [ -f "$dir/dnsx.sleep" ] && sleep 60
 if [ -f "$dir/dnsx.fail" ]; then echo "[WRN] could not reach any resolver" >&2; exit 1; fi
+# Asked with explicit resolvers (-r), it answers from the *.auth.jsonl files when they exist: what a
+# domain's own name servers would say, as opposed to a recursive resolver.
+auth=""
+case " $* " in *" -r "*) auth=1 ;; esac
 case " $* " in
   *" -w "*) cat "$dir/brute.jsonl" 2>/dev/null; exit 0 ;;
   *" -rcode "*) f=nxdomain.jsonl ;;
-  *) f=records.jsonl ;;
+  *) f=records.jsonl; [ -n "$auth" ] && [ -f "$dir/records.auth.jsonl" ] && f=records.auth.jsonl ;;
 esac
+w=wildcard.jsonl; [ -n "$auth" ] && [ -f "$dir/wildcard.auth.jsonl" ] && w=wildcard.auth.jsonl
 while read -r h; do
   case "$h" in
-    wt-*) [ -f "$dir/wildcard.jsonl" ] && sed "s/HOST/$h/" "$dir/wildcard.jsonl" ;;
+    wt-*) [ -f "$dir/$w" ] && sed "s/HOST/$h/" "$dir/$w" ;;
     *) grep -F "\"host\":\"$h\"" "$dir/$f" 2>/dev/null ;;
   esac
 done
@@ -217,4 +225,50 @@ func Put(t *testing.T, dir, name, content string) {
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// FakeNameServer starts a DNS server on a loopback UDP port that answers authoritatively for the
+// given zones, the way a domain's own name server does: asked for the SOA record of one of them it
+// returns it with the "authoritative answer" flag; anything else is refused. It returns the port.
+func FakeNameServer(t *testing.T, zones ...string) int {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	own := map[string]bool{}
+	for _, z := range zones {
+		own[z+"."] = true
+	}
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := p.Question()
+			if err != nil {
+				continue
+			}
+			out := dnsmessage.Message{Header: dnsmessage.Header{ID: h.ID, Response: true, RCode: dnsmessage.RCodeRefused}, Questions: []dnsmessage.Question{q}}
+			if own[q.Name.String()] && q.Type == dnsmessage.TypeSOA {
+				out.Header.RCode, out.Header.Authoritative = dnsmessage.RCodeSuccess, true
+				out.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeSOA, Class: dnsmessage.ClassINET, TTL: 300},
+					Body:   &dnsmessage.SOAResource{NS: dnsmessage.MustNewName("ns1." + q.Name.String()), MBox: dnsmessage.MustNewName("hostmaster." + q.Name.String()), Serial: 1, Refresh: 3600, Retry: 600, Expire: 86400, MinTTL: 300},
+				}}
+			}
+			if packed, err := out.Pack(); err == nil {
+				_, _ = conn.WriteTo(packed, from)
+			}
+		}
+	}()
+	return conn.LocalAddr().(*net.UDPAddr).Port
 }

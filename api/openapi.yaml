@@ -344,6 +344,11 @@ paths:
   /assets/{id}:
     get:
       summary: One asset with sources, relationships, observations and change history
+      description: >-
+        For a hostname the answer also has `vhosts`: the web server addresses that serve a site for this
+        name although DNS does not point the name at them. Each entry has `ip`, `port`, `scheme`,
+        `kind` (`hidden`: the name does not resolve; `origin`: it resolves elsewhere), `status`, `title`,
+        `bytes`, `first_seen_at` and `last_seen_at`.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: Asset detail }

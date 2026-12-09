@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +54,9 @@ func newHarness(t *testing.T) *harness {
 		if !installed[d.ID].Installed {
 			t.Fatalf("fake %s not detected: %+v", d.ID, installed[d.ID])
 		}
-		if err := h.q.EnsureTool(context.Background(), db.EnsureToolParams{ID: d.ID, Enabled: true, Config: []byte("{}")}); err != nil {
+		// The virtual host scan makes real connections to the addresses hosts resolve to. The tests
+		// that are not about it use documentation addresses, so it is off unless a test turns it on.
+		if err := h.q.EnsureTool(context.Background(), db.EnsureToolParams{ID: d.ID, Enabled: d.ID != "vhost", Config: []byte("{}")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1538,5 +1544,249 @@ func TestScreenshotsOfWebPages(t *testing.T) {
 	s = h.scan(p1.ID)
 	if _, planned := h.execs(s.ID)["screenshot:take screenshots"]; planned {
 		t.Error("screenshots were planned in a project without active probing")
+	}
+}
+
+func TestOwnNameServersAreAskedFirst(t *testing.T) {
+	h := newHarness(t)
+	port := testdb.FakeNameServer(t, "own.test")
+	h.runner.Cfg.AllowInternalProbe = true // the stand-in name server is on a loopback address
+	h.runner.Cfg.NameServerPort = port
+	p := h.project("Own", 1, 3, []string{"own.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", strings.Join([]string{
+		`{"host":"www.own.test","input":"own.test","sources":["crtsh"]}`,
+		`{"host":"shop.own.test","input":"own.test","sources":["crtsh"]}`,
+		`{"host":"legacy.own.test","input":"own.test","sources":["crtsh"]}`,
+	}, "\n")+"\n")
+	// What a recursive resolver says. ns2 is listed for the zone but nothing answers there.
+	testdb.Put(t, h.bin, "records.jsonl", rec("own.test", "a", "192.0.2.1", "ns", "ns1.own.test,ns2.own.test")+
+		rec("ns1.own.test", "a", "127.0.0.1")+rec("ns2.own.test", "a", "127.0.0.2")+
+		rec("shop.own.test", "cname", "shops.provider.example", "a", "198.51.100.7")+rec("legacy.own.test", "a", "192.0.2.30"))
+	// What the domain's own name server says: nothing about the alias target outside its zone, and
+	// nothing at all about legacy (think of a part of the zone that is delegated elsewhere).
+	testdb.Put(t, h.bin, "records.auth.jsonl", rec("own.test", "a", "192.0.2.1")+rec("www.own.test", "a", "192.0.2.10")+
+		rec("shop.own.test", "cname", "shops.provider.example"))
+	testdb.Put(t, h.bin, "brute.jsonl", rec("www.own.test", "a", "192.0.2.10"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s\n%s", s.State, s.Stats, h.logs)
+	}
+	ex := h.execs(s.ID)
+	ns := ex["dnsx:find the domains' own name servers"]
+	if ns.State != "COMPLETED" || ns.Findings != 1 || !strings.Contains(ns.Detail, "own.test: 1 (ns1.own.test, ns2.own.test)") {
+		t.Errorf("name server step: %+v", ns)
+	}
+	own := fmt.Sprintf("-r 127.0.0.1:%d ", port)
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	var atOwn, brute, withBroken int
+	for _, line := range strings.Split(string(argv), "\n") {
+		if strings.Contains(line+" ", own) {
+			atOwn++
+			if strings.Contains(line, " -w ") {
+				brute++
+			}
+		}
+		if strings.Contains(line, "127.0.0.2") {
+			withBroken++
+		}
+	}
+	if atOwn < 3 || brute != 1 || withBroken != 0 {
+		t.Errorf("queries at the domain's own name server: %d (brute force %d), at the broken one: %d\n%s", atOwn, brute, withBroken, argv)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	for _, name := range []string{"www.own.test", "shop.own.test", "legacy.own.test"} {
+		if hosts[name].Verification != "verified" {
+			t.Errorf("%s: %+v", name, hosts[name])
+		}
+	}
+	// www: answered first-hand. shop: the alias first-hand, its address from the resolver. legacy: the resolver alone.
+	for name, want := range map[string]string{"www.own.test": "192.0.2.10", "shop.own.test": "198.51.100.7", "legacy.own.test": "192.0.2.30"} {
+		if got := strings.Join(h.profile(p.ID, name).Ips, ","); got != want {
+			t.Errorf("%s resolves to %q, want %q", name, got, want)
+		}
+	}
+	if n := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND type='dns_record' AND value='shop.own.test CNAME shops.provider.example'`, p.ID); n != 1 {
+		t.Errorf("the alias the name server returned is not stored (%d)", n)
+	}
+	if rr := ex["dnsx:resolve hostnames"]; rr.State != "COMPLETED" || !strings.Contains(rr.Detail, "answered by their domain's own name servers") {
+		t.Errorf("resolution step: %+v", rr)
+	}
+
+	// Switched off: every query goes to the configured resolvers again.
+	if _, err := h.q.UpdateTool(context.Background(), db.UpdateToolParams{Enabled: true, Config: []byte(`{"authoritative": false}`), ID: "dnsx"}); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(h.bin, "dnsx.argv"))
+	s = h.scan(p.ID)
+	argv, _ = os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	if _, planned := h.execs(s.ID)["dnsx:find the domains' own name servers"]; planned || strings.Contains(string(argv), " -r ") {
+		t.Errorf("with the option off no name server is looked up or asked: planned=%v\n%s", planned, argv)
+	}
+}
+
+func TestWildcardAliasIsRecognisedAtTheOwnNameServer(t *testing.T) {
+	h := newHarness(t)
+	port := testdb.FakeNameServer(t, "walias.test")
+	h.runner.Cfg.AllowInternalProbe = true
+	h.runner.Cfg.NameServerPort = port
+	p := h.project("WAlias", 1, 3, []string{"walias.test"}, nil, nil)
+	testdb.Put(t, h.bin, "records.jsonl", rec("walias.test", "a", "192.0.2.1", "ns", "ns1.walias.test")+rec("ns1.walias.test", "a", "127.0.0.1")+
+		rec("real.walias.test", "a", "192.0.2.201"))
+	testdb.Put(t, h.bin, "records.auth.jsonl", rec("walias.test", "a", "192.0.2.1")+rec("real.walias.test", "a", "192.0.2.201"))
+	// The zone answers every name with an alias to a provider. The name server returns only the alias;
+	// a resolver also returns the provider's address.
+	testdb.Put(t, h.bin, "wildcard.auth.jsonl", `{"host":"HOST","cname":["lb.provider.example"],"status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "wildcard.jsonl", `{"host":"HOST","cname":["lb.provider.example"],"a":["192.0.2.200"],"status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "brute.jsonl", rec("www.walias.test", "cname", "lb.provider.example")+rec("api.walias.test", "cname", "lb.provider.example")+rec("real.walias.test", "a", "192.0.2.201"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("state %s: %s\n%s", s.State, s.Stats, h.logs)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	if _, ok := hosts["www.walias.test"]; ok {
+		t.Error("a guessed name that only matches the wildcard alias must not become an asset")
+	}
+	if hosts["real.walias.test"].Verification != "verified" {
+		t.Errorf("a name with its own address is real: %+v", hosts["real.walias.test"])
+	}
+	if ex := h.execs(s.ID)["dnsx-bruteforce:walias.test"]; ex.Findings != 1 || ex.Rejected != 2 {
+		t.Errorf("brute force: %+v", ex)
+	}
+}
+
+func TestVirtualHostScan(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.runner.Cfg.AllowInternalProbe = true // the stand-in web server is on a loopback address
+	var mu sync.Mutex
+	asked := map[string]int{}
+	intranetUp := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.Host)
+		mu.Lock()
+		asked[host]++
+		up := intranetUp
+		mu.Unlock()
+		switch {
+		case host == "intranet.vh.test" && up:
+			fmt.Fprint(w, "<html><title>Staff Intranet</title>"+strings.Repeat("staff ", 100)+"</html>")
+		case host == "shop.vh.test":
+			fmt.Fprint(w, "<html><title>Shop origin</title>"+strings.Repeat("shop ", 200)+"</html>")
+		case host == "admin.vh.test":
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, "<html><title>Admin</title></html>")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, "<html><title>Not found</title>no site for %s</html>", host)
+		}
+	}))
+	defer srv.Close()
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+
+	for id, cfg := range map[string]string{
+		"vhost":           `{"rate_limit": 500, "timeout_seconds": 5}`,
+		"dnsx-bruteforce": `{"use_builtin": false, "custom_words": ["admin", "dev"]}`,
+	} {
+		if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte(cfg), ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := h.project("VH", 2, 3, []string{"vh.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", strings.Join([]string{
+		`{"host":"web.vh.test","input":"vh.test","sources":["crtsh"]}`,
+		`{"host":"intranet.vh.test","input":"vh.test","sources":["crtsh"]}`,
+		`{"host":"shop.vh.test","input":"vh.test","sources":["crtsh"]}`,
+	}, "\n")+"\n")
+	// web is the project's own server. shop is behind a CDN. intranet does not resolve.
+	testdb.Put(t, h.bin, "records.jsonl", rec("vh.test", "a", "203.0.113.5")+rec("web.vh.test", "a", "127.0.0.1")+
+		`{"host":"shop.vh.test","a":["104.16.0.1"],"cdn":true,"cdn-name":"cloudflare","status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"127.0.0.1","port":`+portStr+`,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"web.vh.test:` + portStr + `","url":"http://web.vh.test:` + portStr + `","status_code":200,"title":"Web","failed":false}`,
+		`{"input":"shop.vh.test","url":"https://shop.vh.test","status_code":200,"title":"Shop","cdn":true,"cdn_name":"cloudflare","failed":false}`,
+	}, "\n")+"\n")
+
+	s1 := h.scan(p.ID)
+	if s1.State != "COMPLETED" {
+		t.Fatalf("scan 1: %s %s %s\n%s", s1.State, s1.Error, s1.Stats, h.logs)
+	}
+	ex := h.execs(s1.ID)["vhost:look for virtual hosts"]
+	if ex.State != "COMPLETED" || ex.Findings != 3 || !strings.Contains(ex.Detail, "1 address(es) checked") || !strings.Contains(ex.Detail, "2 hidden site(s), 1 name(s) served directly") {
+		t.Fatalf("vhost step: %+v\n%s", ex, h.logs)
+	}
+	stored := func() []string {
+		rows, err := h.pool.Query(ctx, `SELECT a.value, v.kind, v.ip, v.port, v.scheme, v.status, v.title FROM host_vhosts v JOIN assets a ON a.id = v.asset_id WHERE v.project_id=$1 ORDER BY a.value`, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var host, kind, ip, scheme, title string
+			var port, status int
+			if err := rows.Scan(&host, &kind, &ip, &port, &scheme, &status, &title); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprintf("%s %s %s://%s:%d %d %s", host, kind, scheme, ip, port, status, title))
+		}
+		return out
+	}
+	at := "http://127.0.0.1:" + portStr
+	wantEq(t, "virtual hosts after scan 1", stored(), []string{
+		"admin.vh.test hidden " + at + " 401 Admin",
+		"intranet.vh.test hidden " + at + " 200 Staff Intranet",
+		"shop.vh.test origin " + at + " 200 Shop origin",
+	})
+	// The guessed name became an asset, attributed to this tool, and is not treated as resolving.
+	admin := h.assets(p.ID, "subdomain")["admin.vh.test"]
+	if admin.Verification != "unverified" || admin.ScopeStatus != "in_scope" {
+		t.Errorf("admin.vh.test: %+v", admin)
+	}
+	if n := h.one(`SELECT count(*) FROM asset_sources WHERE asset_id=$1 AND tool_id='vhost'`, admin.ID); n != 1 {
+		t.Errorf("admin.vh.test sources from the virtual host scan: %d", n)
+	}
+	// Reported even in a project's first scan, once per name and address.
+	var found []string
+	for _, e := range h.events(p.ID, &s1.ID, true) {
+		if strings.HasPrefix(e, "VHOST_FOUND") {
+			found = append(found, e)
+		}
+	}
+	wantEq(t, "events", found, []string{"VHOST_FOUND admin.vh.test", "VHOST_FOUND intranet.vh.test", "VHOST_FOUND shop.vh.test"})
+	mu.Lock()
+	if asked["web.vh.test"] != 0 {
+		t.Errorf("web.vh.test already resolves to this address and must not be tried (%d requests)", asked["web.vh.test"])
+	}
+	if asked["dev.vh.test"] == 0 || asked["vh.test"] == 0 {
+		t.Errorf("every other known name and every word must be tried: %v", asked)
+	}
+	for host := range asked {
+		if host != "vh.test" && !strings.HasSuffix(host, ".vh.test") {
+			t.Errorf("a name outside the project's scope was sent: %q", host)
+		}
+	}
+	intranetUp = false
+	mu.Unlock()
+
+	// Second scan: the intranet site is gone from the server, the others are still there.
+	s2 := h.scan(p.ID)
+	if s2.State != "COMPLETED" {
+		t.Fatalf("scan 2: %s %s", s2.State, s2.Stats)
+	}
+	wantEq(t, "virtual hosts after scan 2", stored(), []string{
+		"admin.vh.test hidden " + at + " 401 Admin",
+		"shop.vh.test origin " + at + " 200 Shop origin",
+	})
+	for _, e := range h.events(p.ID, &s2.ID, false) {
+		if strings.HasPrefix(e, "VHOST_FOUND") {
+			t.Errorf("a virtual host that was already reported is reported again: %s", e)
+		}
+	}
+	// A project that does not permit probing never runs the step.
+	passive := h.project("VHPassive", 1, 3, []string{"vhp.test"}, nil, nil)
+	testdb.Put(t, h.bin, "records.jsonl", rec("vhp.test", "a", "127.0.0.1"))
+	s3 := h.scan(passive.ID)
+	if _, planned := h.execs(s3.ID)["vhost:look for virtual hosts"]; planned {
+		t.Error("the virtual host scan must not run in a project limited to DNS")
 	}
 }

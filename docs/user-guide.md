@@ -24,6 +24,15 @@ ship inside the worker image; nothing is installed by hand.
 - **Enable / Disable** switches a tool off for every project. The dialog says what you lose.
 - **Settings** are limited to the listed fields and validated; there is no free-form argument box.
 - dnsx **Resolvers**: leave empty to use dnsx's public resolver list, or enter your own (one IP per line).
+- dnsx **Ask each domain's own name servers first** (on by default): at the start of a scan Watchtower
+  looks up the name servers of every authorized domain — what `dig NS example.com +short` prints — and
+  keeps the ones that really answer for the zone. The wildcard check, the brute force and the
+  resolution of hostnames for that domain are then sent straight to them. Their answers are first-hand
+  and they do not rate-limit the way public resolvers do. A name server only answers for its own zone,
+  so whatever it cannot answer (an alias that leaves the domain, a part of the zone that is delegated
+  elsewhere) is asked again at the resolvers. The scan's first step, "find the domains' own name
+  servers", lists which servers are used. The check that a name is really gone still goes to the
+  resolvers, as a second opinion.
 
 ## 3. Add API keys (API Credentials page, administrators)
 
@@ -146,8 +155,42 @@ Filters: **Technology or service** (for example `nginx`, or `postgresql` for hos
 address into Search. A service name that comes from a port number is a guess — the asset's detail view
 marks it with a question mark. DNS records have their own "DNS record" column (type and value).
 
-To set which ports are scanned: Tools → naabu → "Scan exactly these ports", or switch to the 1000 most
-common ports (default: the 100 most common).
+To set which ports are scanned: Tools → naabu. The default is the 1000 most common ports; switch
+"Scan the 1000 most common ports" off for the 100 most common (about ten times faster), or list exact
+ports under "Scan exactly these ports".
+
+**Open** (the button at the end of each hostname's row, and at the top of its detail view) opens the
+host in a new browser tab: the address the HTTP probe found, or `https://` plus the name if it has not
+answered a probe. The request comes from your own browser, not from Watchtower.
+
+### Virtual hosts
+
+A web server can serve many sites on one address and picks the site by the name in the request. The
+**Virtual host scan** (Tools page; runs in projects that permit probing) looks for sites that are served
+under a name DNS does not point at that server:
+
+- It takes every address that a verified, in-scope hostname resolves to, that answered the HTTP probe
+  and that is **not behind a CDN or WAF** (there the address belongs to the provider). Hosts that are an
+  alias of a third party's name are left out for the same reason.
+- On each address it asks for the same page under every hostname known for the project — including
+  names that no longer resolve — and under the words of the dnsx brute force list (the built-in list
+  plus your own words) for the domains that address serves. Only names inside the project's scope are
+  sent, and every connection goes to that one address; no redirect is followed.
+- An answer counts only if it differs from the answer for made-up names of the same domain, is the same
+  when asked again, and made-up names still get the reference answer afterwards. If a large share of
+  guessed names look like sites, the guesses on that address are discarded as unreliable.
+
+Results appear in the hostname's detail view under **Virtual hosts**, as an event (*Virtual host found*,
+also in a project's first scan) and under the asset filter "Found by → Virtual host scan":
+
+| Result | Meaning |
+|---|---|
+| Hidden site | The name does not resolve in DNS, but the address serves a site of its own for it |
+| Served directly | DNS points the name elsewhere (usually a CDN or WAF), but this address serves it too, so the protection in front can be bypassed |
+
+The detail view shows a `curl --resolve` command that fetches the page from your own computer. Settings:
+addresses per scan (40), requests per second (40), a time limit (20 minutes; what is not reached is
+checked in a later scan) and whether the word list is used.
 
 How to read an asset:
 
