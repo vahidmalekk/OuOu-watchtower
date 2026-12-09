@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,7 +141,8 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 3 * time.Second
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	var diag limitedBuffer
+	cmd.Stdout, cmd.Stderr = io.Discard, &diag
 	runErr := cmd.Run()
 	// The browser leaves helper processes behind even after a clean exit. Left alone they pile up until
 	// the container may not start another process (seen in the first real run: 14 pictures, then
@@ -150,6 +152,11 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 	}
 	f, err := os.Open(png)
 	if err != nil {
+		// The browser says why a page did not load, for example net::ERR_CONNECTION_CLOSED when the
+		// site (or a firewall in front of it) drops the connection.
+		if m := loadFailedRe.FindSubmatch(diag.Bytes()); m != nil {
+			return nil, fmt.Errorf("the site did not serve the page to the browser (%s)", strings.ToLower(strings.TrimPrefix(string(m[1]), "ERR_")))
+		}
 		switch {
 		case ctx.Err() != nil:
 			return nil, errors.New("the page did not finish loading in time")
@@ -171,6 +178,18 @@ func (a *Agent) Shot(ctx context.Context, req Request) ([]byte, error) {
 		return nil, errors.New("the picture is too large")
 	}
 	return out.Bytes(), nil
+}
+
+var loadFailedRe = regexp.MustCompile(`Page load failed: net::(ERR_[A-Z0-9_]{3,60})`)
+
+// limitedBuffer keeps the first 64 KiB written to it: enough for the browser's own error lines.
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := 64<<10 - b.Len(); room > 0 {
+		b.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
 }
 
 func clamp(v, lo, hi, def int) int {

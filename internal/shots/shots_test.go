@@ -139,6 +139,7 @@ for a in "$@"; do case "$a" in --screenshot=*) out="${a#--screenshot=}";; esac; 
 case "` + mode + `" in
   hang) sleep 60 ;;
   fail) exit 1 ;;
+  closed) echo "[1:1:ERROR:headless_command_handler.cc:403] Page load failed: net::ERR_CONNECTION_CLOSED" >&2 ;;
   *) cp "$dir/page.png" "$out" ;;
 esac
 `
@@ -190,7 +191,7 @@ func TestAgentTakesAPictureThroughTheProxy(t *testing.T) {
 	}
 
 	// A page that never finishes is cut off, and a browser that fails is reported.
-	for mode, want := range map[string]string{"hang": "did not finish loading in time", "fail": "could not open the page"} {
+	for mode, want := range map[string]string{"hang": "did not finish loading in time", "fail": "could not open the page", "closed": "did not serve the page to the browser (connection_closed)"} {
 		b := &Agent{Chrome: fakeBrowser(t, mode), Permit: publicOnly}
 		if err := b.Start(); err != nil {
 			t.Fatal(err)
