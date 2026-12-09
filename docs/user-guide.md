@@ -311,6 +311,26 @@ memory per container. A worker derives its scan slots from its own CPU and memor
 **Back up both volumes together**: `pgdata` (database) and `secrets` (database passwords and the master
 key). Without the master key the stored API keys and notification secrets cannot be decrypted.
 
+### Worker usage limits (Workers page)
+
+**Usage limits** on the Workers page sets how much work the workers take on. An administrator can change
+it; everyone can see it. Leave a field empty to use the value the installation was started with.
+
+| Setting | What it controls | A change applies |
+|---|---|---|
+| Scans at once, per worker | How many scans one worker runs at the same time; 0 = each worker decides from its CPU and memory | within a few seconds |
+| Scans at once, all workers together | Upper bound over every worker; further scans wait in the queue | within a few seconds |
+| Tools in parallel, per scan | How many subdomain sources one scan runs at once | to scans that start afterwards |
+| Hostnames per scan | Upper bound on the hostnames one scan resolves and probes | to scans that start afterwards |
+| Time limit per tool run | How long one run of a tool may take | to scans that start afterwards |
+| Time limit per scan | The base time limit of a scan (probing and vulnerability checks add their own allowance) | to scans queued afterwards |
+
+No restart is needed, and a scan that is already running finishes under the limits it started with. To
+make the server work less, lower the scans at once and the tools in parallel; raise them when the server
+has CPU and memory to spare (the Overview shows both). The CPU and memory a worker *container* may use
+are not set here: they are in the `.env` file (`WATCHTOWER_WORKER_CPUS`, `WATCHTOWER_WORKER_MEMORY`) and
+need the containers to be recreated.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |

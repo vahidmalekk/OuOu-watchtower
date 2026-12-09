@@ -64,6 +64,27 @@ func (q *Queries) GetTool(ctx context.Context, id string) (Tool, error) {
 	return i, err
 }
 
+const getWorkerSettings = `-- name: GetWorkerSettings :one
+SELECT id, max_concurrent_scans, cluster_max_running_scans, max_tools_per_scan, max_hosts_per_scan, tool_timeout_minutes, scan_timeout_minutes, updated_at, updated_by FROM worker_settings WHERE id
+`
+
+func (q *Queries) GetWorkerSettings(ctx context.Context) (WorkerSetting, error) {
+	row := q.db.QueryRow(ctx, getWorkerSettings)
+	var i WorkerSetting
+	err := row.Scan(
+		&i.ID,
+		&i.MaxConcurrentScans,
+		&i.ClusterMaxRunningScans,
+		&i.MaxToolsPerScan,
+		&i.MaxHostsPerScan,
+		&i.ToolTimeoutMinutes,
+		&i.ScanTimeoutMinutes,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
+	)
+	return i, err
+}
+
 const heartbeatWorker = `-- name: HeartbeatWorker :exec
 UPDATE workers SET last_heartbeat_at = now(), slots_used = $1 WHERE id = $2
 `
@@ -254,6 +275,52 @@ func (q *Queries) ListWorkers(ctx context.Context) ([]Worker, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const setWorkerSettings = `-- name: SetWorkerSettings :exec
+UPDATE worker_settings
+SET max_concurrent_scans = $1, cluster_max_running_scans = $2,
+    max_tools_per_scan = $3, max_hosts_per_scan = $4,
+    tool_timeout_minutes = $5, scan_timeout_minutes = $6,
+    updated_at = now(), updated_by = $7
+WHERE id
+`
+
+type SetWorkerSettingsParams struct {
+	MaxConcurrentScans     *int32
+	ClusterMaxRunningScans *int32
+	MaxToolsPerScan        *int32
+	MaxHostsPerScan        *int32
+	ToolTimeoutMinutes     *int32
+	ScanTimeoutMinutes     *int32
+	UpdatedBy              *uuid.UUID
+}
+
+func (q *Queries) SetWorkerSettings(ctx context.Context, arg SetWorkerSettingsParams) error {
+	_, err := q.db.Exec(ctx, setWorkerSettings,
+		arg.MaxConcurrentScans,
+		arg.ClusterMaxRunningScans,
+		arg.MaxToolsPerScan,
+		arg.MaxHostsPerScan,
+		arg.ToolTimeoutMinutes,
+		arg.ScanTimeoutMinutes,
+		arg.UpdatedBy,
+	)
+	return err
+}
+
+const setWorkerSlots = `-- name: SetWorkerSlots :exec
+UPDATE workers SET slots_total = $1 WHERE id = $2
+`
+
+type SetWorkerSlotsParams struct {
+	SlotsTotal int32
+	ID         string
+}
+
+func (q *Queries) SetWorkerSlots(ctx context.Context, arg SetWorkerSlotsParams) error {
+	_, err := q.db.Exec(ctx, setWorkerSlots, arg.SlotsTotal, arg.ID)
+	return err
 }
 
 const updateTool = `-- name: UpdateTool :one

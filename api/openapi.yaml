@@ -588,6 +588,41 @@ paths:
       summary: Worker processes, their capacity and the tools each one has installed
       responses:
         "200": { description: Workers }
+  /workers/settings:
+    get:
+      summary: How much work the workers take on
+      description: >-
+        One item per setting — scans at once per worker (`max_concurrent_scans`, 0 = automatic), scans at
+        once over all workers (`cluster_max_running_scans`), tools in parallel per scan
+        (`max_tools_per_scan`), hostnames per scan (`max_hosts_per_scan`), and the time limits per tool
+        run and per scan in minutes (`tool_timeout_minutes`, `scan_timeout_minutes`) — with its range,
+        the `default` the deployment was started with, the `value` set here (null = the default
+        applies) and the `effective` value the workers use.
+      responses:
+        "200": { description: Settings }
+    put:
+      summary: Change how much work the workers take on (administrator)
+      description: >-
+        Every setting must be sent: a whole number in its range, or null for the default. Workers pick
+        the change up within a few seconds, without a restart; scans that are already running finish
+        under the limits they started with. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [max_concurrent_scans, cluster_max_running_scans, max_tools_per_scan, max_hosts_per_scan, tool_timeout_minutes, scan_timeout_minutes]
+              properties:
+                max_concurrent_scans: { type: integer, nullable: true, minimum: 0, maximum: 16 }
+                cluster_max_running_scans: { type: integer, nullable: true, minimum: 1, maximum: 64 }
+                max_tools_per_scan: { type: integer, nullable: true, minimum: 1, maximum: 8 }
+                max_hosts_per_scan: { type: integer, nullable: true, minimum: 100, maximum: 200000 }
+                tool_timeout_minutes: { type: integer, nullable: true, minimum: 1, maximum: 240 }
+                scan_timeout_minutes: { type: integer, nullable: true, minimum: 5, maximum: 1440 }
+      responses:
+        "200": { description: The settings as stored }
+        "422": { $ref: "#/components/responses/Problem" }
 components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: wt_session }

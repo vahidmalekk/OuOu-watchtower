@@ -433,3 +433,71 @@ func TestNotificationDeliveryRetriesAndNeverBlocksScans(t *testing.T) {
 		t.Error("a webhook URL (a secret) appeared in the worker log")
 	}
 }
+
+func TestWorkerFollowsSettingsChangedInTheUI(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.cfg.Worker.MaxConcurrentScans = 2
+	e.cfg.Worker.ClusterMaxRunningScans = 4
+	w, _ := e.start()
+	slots := func() int32 {
+		var n int32
+		e.pool.QueryRow(ctx, `SELECT slots_total FROM workers WHERE id=$1`, w.ID).Scan(&n)
+		return n
+	}
+	waitSlots := func(want int32) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if slots() == want {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("scan slots = %d, want %d\n%s", slots(), want, e.logs.String())
+	}
+	waitSlots(2) // from the configuration
+	// An administrator allows one scan at a time: the running worker follows without a restart.
+	if _, err := e.pool.Exec(ctx, `UPDATE worker_settings SET max_concurrent_scans = 1`); err != nil {
+		t.Fatal(err)
+	}
+	waitSlots(1)
+	if !strings.Contains(e.logs.String(), "worker limits changed") {
+		t.Error("the change was not logged")
+	}
+	var peak atomic.Int32
+	stopSampling := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopSampling:
+				return
+			default:
+				var n int32
+				e.pool.QueryRow(ctx, `SELECT count(*) FROM scans WHERE state='RUNNING'`).Scan(&n)
+				if n > peak.Load() {
+					peak.Store(n)
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
+	}()
+	var ids []uuid.UUID
+	for i := 0; i < 4; i++ {
+		ids = append(ids, e.queue(e.project("s"+string(rune('a'+i)))))
+	}
+	for _, id := range ids {
+		if s := e.waitState(id, 90*time.Second, "COMPLETED", "FAILED", "PARTIALLY_COMPLETED"); s.State != "COMPLETED" {
+			t.Errorf("scan %s: %s", id, s.State)
+		}
+	}
+	close(stopSampling)
+	if p := peak.Load(); p != 1 {
+		t.Errorf("peak concurrently running scans = %d, want 1", p)
+	}
+	// Emptied again: back to the configured value. A stored value outside its range is ignored.
+	if _, err := e.pool.Exec(ctx, `UPDATE worker_settings SET max_concurrent_scans = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	waitSlots(2)
+}

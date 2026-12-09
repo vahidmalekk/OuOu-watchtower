@@ -125,7 +125,7 @@ func (s *Server) handleStartScan(w http.ResponseWriter, r *http.Request, p *Prin
 		return
 	}
 	scan, err := s.q.CreateScan(r.Context(), db.CreateScanParams{ID: uuid.Must(uuid.NewV7()), ProjectID: project.ID, Trigger: "manual",
-		IsBaseline: !project.BaselineDone, RequestedBy: &p.User.ID, TimeoutSeconds: int32(tools.ScanTimeout(s.cfg.Worker.ScanTimeout, project.MaxIntrusiveness) / time.Second),
+		IsBaseline: !project.BaselineDone, RequestedBy: &p.User.ID, TimeoutSeconds: int32(tools.ScanTimeout(s.workerLimits(r.Context()).ScanTimeout, project.MaxIntrusiveness) / time.Second),
 		MaxAttempts: int32(s.cfg.Worker.ScanMaxAttempts)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeProblem(w, r, http.StatusConflict, "This project already has a scan queued or running.", nil)
@@ -734,7 +734,7 @@ func (s *Server) handlePromoteAsset(w http.ResponseWriter, r *http.Request, p *P
 	out := map[string]any{"target": t.Value, "project_id": a.ProjectID, "scan_started": false}
 	if project.Status != "archived" {
 		scan, err := s.q.CreateScan(ctx, db.CreateScanParams{ID: uuid.Must(uuid.NewV7()), ProjectID: a.ProjectID, Trigger: "manual",
-			IsBaseline: !project.BaselineDone, RequestedBy: &p.User.ID, TimeoutSeconds: int32(tools.ScanTimeout(s.cfg.Worker.ScanTimeout, project.MaxIntrusiveness) / time.Second),
+			IsBaseline: !project.BaselineDone, RequestedBy: &p.User.ID, TimeoutSeconds: int32(tools.ScanTimeout(s.workerLimits(r.Context()).ScanTimeout, project.MaxIntrusiveness) / time.Second),
 			MaxAttempts: int32(s.cfg.Worker.ScanMaxAttempts)})
 		switch {
 		case errors.Is(err, pgx.ErrNoRows): // a scan is already active; it or the next one will pick the new target up

@@ -22,6 +22,7 @@ import (
 	"github.com/watchtower-easm/watchtower/internal/auth"
 	"github.com/watchtower-easm/watchtower/internal/config"
 	"github.com/watchtower-easm/watchtower/internal/discovery"
+	"github.com/watchtower-easm/watchtower/internal/limits"
 	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/shots"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
@@ -41,7 +42,10 @@ type Worker struct {
 	box      *secretbox.Box
 	log      *slog.Logger
 	version  string
-	slots    int
+	// slots is how many scans this worker runs at once; limits holds the current effective limits.
+	// Both follow the settings in the database (see refreshLimits).
+	slots    atomic.Int32
+	limits   atomic.Pointer[limits.Limits]
 	cpus     float64
 	memory   int64
 	runner   *discovery.Runner
@@ -51,6 +55,7 @@ type Worker struct {
 	installed map[string]tools.Installation
 	running   map[string]context.CancelCauseFunc
 	updating  atomic.Bool
+	active    atomic.Int32 // scans claimed and not yet finished
 }
 
 // memoryLimit returns the container memory limit, or total system memory when there is none.
@@ -120,16 +125,51 @@ func New(cfg config.Config, pool *pgxpool.Pool, box *secretbox.Box, log *slog.Lo
 		cpus: cpuLimit(), memory: memoryLimit(), installed: map[string]tools.Installation{}, running: map[string]context.CancelCauseFunc{},
 		notifyCf: notify.Settings{Policy: &notify.Policy{Allow: allow, AllowHTTP: cfg.Notify.AllowHTTP},
 			TelegramAPIBase: cfg.Notify.TelegramAPIBase, Timeout: cfg.Notify.Timeout}}
-	w.slots = cfg.Worker.MaxConcurrentScans
-	if w.slots <= 0 {
-		w.slots = AutoSlots(w.cpus, w.memory)
-	}
 	w.log = log.With("worker_id", w.ID)
+	w.applyLimits(limits.FromConfig(cfg.Worker))
 	w.runner = &discovery.Runner{Pool: pool, Q: w.q, Box: box, Log: w.log, Installed: w.installedSnapshot, WorkerID: w.ID,
 		Cfg: discovery.Config{BinDir: cfg.Worker.BinDir, ToolTimeout: cfg.Worker.ToolTimeout,
 			MaxToolsPerScan: cfg.Worker.MaxToolsPerScan, MaxHostsPerScan: cfg.Worker.MaxHostsPerScan,
 			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL, WaybackURL: cfg.Worker.WaybackURL, ScreenshotURL: cfg.Worker.ScreenshotURL}}
+	w.runner.Limits = func() (int, int, time.Duration) {
+		l := w.limits.Load()
+		return l.MaxToolsPerScan, l.MaxHostsPerScan, l.ToolTimeout
+	}
 	return w, nil
+}
+
+// applyLimits makes l the limits this worker works within. It returns whether the number of scan
+// slots changed.
+func (w *Worker) applyLimits(l limits.Limits) bool {
+	slots := l.MaxConcurrentScans
+	if slots <= 0 {
+		slots = AutoSlots(w.cpus, w.memory)
+	}
+	w.limits.Store(&l)
+	return w.slots.Swap(int32(slots)) != int32(slots)
+}
+
+// refreshLimits reads the settings an administrator may have changed in the UI. A database error
+// leaves the current limits in place.
+func (w *Worker) refreshLimits(ctx context.Context) {
+	l, err := limits.Load(ctx, w.q, limits.FromConfig(w.cfg.Worker))
+	if err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("could not read the worker settings; keeping the current limits", "error", err.Error())
+		}
+		return
+	}
+	old := *w.limits.Load()
+	slotsChanged := w.applyLimits(l)
+	if l != old {
+		w.log.Info("worker limits changed", "scan_slots", w.slots.Load(), "cluster_max_running_scans", l.ClusterMaxRunningScans,
+			"max_tools_per_scan", l.MaxToolsPerScan, "max_hosts_per_scan", l.MaxHostsPerScan, "tool_timeout", l.ToolTimeout.String())
+	}
+	if slotsChanged {
+		if err := w.q.SetWorkerSlots(ctx, db.SetWorkerSlotsParams{SlotsTotal: w.slots.Load(), ID: w.ID}); err != nil && ctx.Err() == nil {
+			w.log.Warn("could not record the scan slots", "error", err.Error())
+		}
+	}
 }
 
 func (w *Worker) installedSnapshot() map[string]tools.Installation {
@@ -173,11 +213,10 @@ func (w *Worker) detectTools(ctx context.Context) {
 	}
 }
 
-func (w *Worker) used() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return len(w.running)
-}
+// used is the number of scans this worker has claimed and not finished. It is counted from the
+// moment of the claim, not from when the scan's goroutine starts, so the claim loop can never take
+// more scans than there are slots.
+func (w *Worker) used() int { return int(w.active.Load()) }
 
 // Run blocks until ctx is cancelled, then shuts down gracefully.
 func (w *Worker) Run(ctx context.Context) error {
@@ -186,13 +225,14 @@ func (w *Worker) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := w.q.UpsertWorker(ctx, db.UpsertWorkerParams{ID: w.ID, Hostname: w.ID, Version: w.version, SlotsTotal: int32(w.slots),
+	w.refreshLimits(ctx)
+	if err := w.q.UpsertWorker(ctx, db.UpsertWorkerParams{ID: w.ID, Hostname: w.ID, Version: w.version, SlotsTotal: w.slots.Load(),
 		Cpus: w.cpus, MemoryBytes: w.memory}); err != nil {
 		return err
 	}
 	w.detectTools(ctx)
-	w.log.Info("worker started", "slots", w.slots, "cpus", w.cpus, "memory_bytes", w.memory, "version", w.version,
-		"cluster_max_running_scans", w.cfg.Worker.ClusterMaxRunningScans)
+	w.log.Info("worker started", "slots", w.slots.Load(), "cpus", w.cpus, "memory_bytes", w.memory, "version", w.version,
+		"cluster_max_running_scans", w.limits.Load().ClusterMaxRunningScans)
 
 	var scans sync.WaitGroup
 	heartbeat := time.NewTicker(w.cfg.Worker.HeartbeatInterval)
@@ -227,15 +267,18 @@ loop:
 		case <-redetect.C:
 			w.detectTools(ctx)
 		case <-poll.C:
+			w.refreshLimits(ctx)
 			// Backpressure: never claim more than the free slots, however deep the queue is.
-			for w.used() < w.slots {
+			for w.used() < int(w.slots.Load()) {
 				scan, ok := w.claim(ctx)
 				if !ok {
 					break
 				}
 				scans.Add(1)
+				w.active.Add(1)
 				go func() {
 					defer scans.Done()
+					defer w.active.Add(-1)
 					w.runScan(ctx, scan)
 				}()
 			}
@@ -272,7 +315,7 @@ func (w *Worker) claim(ctx context.Context) (db.Scan, bool) {
 		return db.Scan{}, false
 	}
 	scan, err := w.q.WithTx(tx).ClaimScan(ctx, db.ClaimScanParams{WorkerID: w.ID, LeaseSeconds: int32(w.cfg.Worker.LeaseDuration / time.Second),
-		MaxRunning: int32(w.cfg.Worker.ClusterMaxRunningScans)})
+		MaxRunning: int32(w.limits.Load().ClusterMaxRunningScans)})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 			w.log.Warn("claim failed", "error", err.Error())

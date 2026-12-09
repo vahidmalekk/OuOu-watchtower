@@ -87,6 +87,7 @@ type Querier interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserForUpdate(ctx context.Context, id uuid.UUID) (User, error)
 	GetVulnerability(ctx context.Context, id uuid.UUID) (GetVulnerabilityRow, error)
+	GetWorkerSettings(ctx context.Context) (WorkerSetting, error)
 	HeartbeatWorker(ctx context.Context, arg HeartbeatWorkerParams) error
 	IncrementAssetMiss(ctx context.Context, id uuid.UUID) (int32, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
@@ -205,6 +206,8 @@ type Querier interface {
 	SetTelegramSubscriberStatus(ctx context.Context, arg SetTelegramSubscriberStatusParams) (TelegramSubscriber, error)
 	SetUserLock(ctx context.Context, arg SetUserLockParams) error
 	SetVulnerabilityTriage(ctx context.Context, arg SetVulnerabilityTriageParams) (int64, error)
+	SetWorkerSettings(ctx context.Context, arg SetWorkerSettingsParams) error
+	SetWorkerSlots(ctx context.Context, arg SetWorkerSlotsParams) error
 	SourceDistribution(ctx context.Context, projectID *uuid.UUID) ([]SourceDistributionRow, error)
 	StartToolExecution(ctx context.Context, arg StartToolExecutionParams) error
 	StopTelegramSubscriber(ctx context.Context, arg StopTelegramSubscriberParams) (int64, error)

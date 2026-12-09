@@ -464,3 +464,15 @@ type Worker struct {
 	Cpus            float64
 	MemoryBytes     int64
 }
+
+type WorkerSetting struct {
+	ID                     bool
+	MaxConcurrentScans     *int32
+	ClusterMaxRunningScans *int32
+	MaxToolsPerScan        *int32
+	MaxHostsPerScan        *int32
+	ToolTimeoutMinutes     *int32
+	ScanTimeoutMinutes     *int32
+	UpdatedAt              time.Time
+	UpdatedBy              *uuid.UUID
+}

@@ -50,3 +50,17 @@ SELECT provider, secret FROM credentials ORDER BY provider;
 
 -- name: DeleteCredential :execrows
 DELETE FROM credentials WHERE provider = $1;
+
+-- name: GetWorkerSettings :one
+SELECT * FROM worker_settings WHERE id;
+
+-- name: SetWorkerSettings :exec
+UPDATE worker_settings
+SET max_concurrent_scans = sqlc.narg(max_concurrent_scans), cluster_max_running_scans = sqlc.narg(cluster_max_running_scans),
+    max_tools_per_scan = sqlc.narg(max_tools_per_scan), max_hosts_per_scan = sqlc.narg(max_hosts_per_scan),
+    tool_timeout_minutes = sqlc.narg(tool_timeout_minutes), scan_timeout_minutes = sqlc.narg(scan_timeout_minutes),
+    updated_at = now(), updated_by = sqlc.narg(updated_by)
+WHERE id;
+
+-- name: SetWorkerSlots :exec
+UPDATE workers SET slots_total = sqlc.arg(slots_total) WHERE id = sqlc.arg(id);

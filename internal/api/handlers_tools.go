@@ -817,7 +817,7 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request, _ *Pr
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "queue": map[string]any{"queued": counts.Queued, "running": counts.Running},
-		"cluster_max_running_scans": s.cfg.Worker.ClusterMaxRunningScans, "server_time": time.Now().UTC()})
+		"cluster_max_running_scans": s.workerLimits(ctx).ClusterMaxRunningScans, "server_time": time.Now().UTC()})
 }
 
 // handleMeta returns static reference data for forms.

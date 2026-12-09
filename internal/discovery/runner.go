@@ -87,6 +87,9 @@ type Runner struct {
 	Installed func() map[string]tools.Installation
 	// WorkerID names this worker in the Nuclei installation state.
 	WorkerID string
+	// Limits, when set, supplies the limits for a scan that is about to start (they can be changed
+	// while the worker runs). Values that are not positive leave the configured one in place.
+	Limits func() (maxTools, maxHosts int, toolTimeout time.Duration)
 }
 
 // Outcome is the result of a scan run.
@@ -145,6 +148,21 @@ func (x *run) warn(format string, a ...any) {
 // Run executes a claimed scan to completion and returns its outcome. It does not change the scan's
 // state; the caller persists the outcome with Finalize.
 func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
+	if r.Limits != nil {
+		// This scan works on its own copy, so a change during the scan never applies halfway.
+		rc := *r
+		tools, hosts, timeout := r.Limits()
+		if tools > 0 {
+			rc.Cfg.MaxToolsPerScan = tools
+		}
+		if hosts > 0 {
+			rc.Cfg.MaxHostsPerScan = hosts
+		}
+		if timeout > 0 {
+			rc.Cfg.ToolTimeout = timeout
+		}
+		r = &rc
+	}
 	x := &run{Runner: r, scan: scan, cfg: map[string]tools.Config{}, versions: map[string]string{}, keys: map[string][]string{},
 		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{}, auth: map[string][]string{},
 		counters: map[string]int{}, events: map[string]int{},

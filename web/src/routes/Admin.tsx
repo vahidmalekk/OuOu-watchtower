@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, ChevronDown, Cpu, KeyRound, Plus, Send, Users, Wrench } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Alert, Button, Card, CheckField, DataList, Dialog, EmptyState, ErrorState, FormError, PageHeader, SelectField, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, TextField, td, th, useFocusFirstInvalid, useToast } from '../components/ui'
-import { api, ApiError, type Channel, type CredentialProvider, type Delivery, type Page, type Project, type TelegramSubscriber, type Tool, type WorkerInfo } from '../lib/api'
+import { api, ApiError, type Channel, type CredentialProvider, type Delivery, type Page, type Project, type TelegramSubscriber, type Tool, type WorkerInfo, type WorkerSetting } from '../lib/api'
 import { bytes, duration, eventLabels, relative, utc } from '../lib/format'
 import { useUser } from '../lib/session'
 
@@ -729,6 +729,94 @@ export function NotificationsPage() {
 
 /* ---------- workers ---------- */
 
+/** How much work the workers take on. Administrators can change it; a change needs no restart. */
+function WorkerSettingsCard() {
+  const admin = useUser().role === 'admin'
+  const qc = useQueryClient()
+  const toast = useToast()
+  const q = useQuery({ queryKey: ['worker-settings'], queryFn: () => api<{ items: WorkerSetting[]; updated_at: string | null }>('GET', '/workers/settings') })
+  const [form, setForm] = useState<Record<string, string>>({})
+  const [errs, setErrs] = useState<Record<string, string>>({})
+  const items = q.data?.items
+  useEffect(() => {
+    if (items) setForm(Object.fromEntries(items.map((i) => [i.key, i.value === null ? '' : String(i.value)])))
+  }, [items])
+  const save = useMutation({
+    mutationFn: (payload: Record<string, number | null>) => api<{ items: WorkerSetting[] }>('PUT', '/workers/settings', payload),
+    onSuccess: () => {
+      setErrs({})
+      toast('success', 'Saved. The workers pick the change up within a few seconds.')
+      void qc.invalidateQueries({ queryKey: ['worker-settings'] })
+      void qc.invalidateQueries({ queryKey: ['workers'] })
+    },
+    onError: (e) => {
+      const f = fieldErrors(e)
+      if (Object.keys(f).length) setErrs(f)
+      else toast('error', e instanceof Error ? e.message : 'The settings could not be saved.')
+    },
+  })
+  if (q.isPending) return <Card title="Usage limits"><Skeleton className="h-24 w-full" /></Card>
+  if (q.error || !items) return <Card title="Usage limits"><ErrorState error={q.error} onRetry={() => void q.refetch()} /></Card>
+  const shown = (i: WorkerSetting, n: number) => (i.key === 'max_concurrent_scans' && n === 0 ? 'automatic (from each worker’s CPU and memory)' : `${n} ${i.unit}`)
+  const dirty = items.some((i) => (form[i.key] ?? '') !== (i.value === null ? '' : String(i.value)))
+  const submit = () => {
+    const payload: Record<string, number | null> = {}
+    const bad: Record<string, string> = {}
+    for (const i of items) {
+      const raw = (form[i.key] ?? '').trim()
+      if (raw === '') {
+        payload[i.key] = null
+        continue
+      }
+      const n = Number(raw)
+      if (!/^\d+$/.test(raw) || n < i.min || n > i.max) bad[i.key] = `Enter a whole number between ${i.min} and ${i.max}, or leave it empty for the default.`
+      else payload[i.key] = n
+    }
+    if (Object.keys(bad).length) {
+      setErrs(bad)
+      return
+    }
+    save.mutate(payload)
+  }
+  return (
+    <Card title="Usage limits">
+      <p className="mb-4 max-w-3xl text-[0.8125rem] text-muted">
+        How much work the workers take on. Leave a field empty to use the value this installation was started with.
+        {admin ? ' Changes need no restart.' : ' Only an administrator can change these.'} The CPU and memory a worker container may use are set where the containers are started (the <span className="font-mono">.env</span> file), not here.
+      </p>
+      <form
+        className="grid gap-x-6 gap-y-4 md:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
+        {items.map((i) => (
+          <TextField
+            key={i.key}
+            label={i.label}
+            inputMode="numeric"
+            mono
+            disabled={!admin}
+            value={form[i.key] ?? ''}
+            onChange={(e) => { setForm((f) => ({ ...f, [i.key]: e.target.value })); setErrs((x) => ({ ...x, [i.key]: '' })) }}
+            placeholder={`default: ${i.key === 'max_concurrent_scans' && i.default === 0 ? '0 (automatic)' : i.default}`}
+            error={errs[i.key]}
+            hint={<>{i.help} Allowed: {i.min}–{i.max}. In use now: <span className="font-medium">{shown(i, i.effective)}</span>. A change applies {i.applies}.</>}
+          />
+        ))}
+        {admin && (
+          <div className="flex flex-wrap items-center gap-3 md:col-span-2">
+            <Button type="submit" variant="primary" busy={save.isPending} disabled={!dirty}>Save limits</Button>
+            <Button disabled={!items.some((i) => (form[i.key] ?? '') !== '')} onClick={() => { setForm(Object.fromEntries(items.map((i) => [i.key, '']))); setErrs({}) }}>Clear all (use defaults)</Button>
+            {q.data.updated_at && <span className="text-[0.75rem] text-muted">Last changed {utc(q.data.updated_at)} UTC</span>}
+          </div>
+        )}
+      </form>
+    </Card>
+  )
+}
+
 export function WorkersPage() {
   const q = useQuery({ queryKey: ['workers'], queryFn: () => api<{ items: WorkerInfo[]; queue: { queued: number; running: number }; cluster_max_running_scans: number; server_time: string }>('GET', '/workers'), refetchInterval: 5000 })
   return (
@@ -747,6 +835,7 @@ export function WorkersPage() {
               { term: 'Scans queued', value: String(q.data.queue.queued), mono: true },
             ]} />
           </Card>
+          <WorkerSettingsCard />
           <Card title="Worker processes" flush>
             {q.data.items.length === 0 ? (
               <EmptyState icon={Cpu} title="No worker has registered yet" />

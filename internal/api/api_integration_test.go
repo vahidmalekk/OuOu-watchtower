@@ -491,7 +491,7 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"PUT /api/v1/notification-channels/{id}": "operator", "DELETE /api/v1/notification-channels/{id}": "operator",
 		"POST /api/v1/notification-channels/{id}/test": "operator", "GET /api/v1/notification-deliveries": "operator",
 		"GET /api/v1/notification-channels/{id}/subscribers": "operator", "PATCH /api/v1/notification-channels/{id}/subscribers/{chat_id}": "operator",
-		"GET /api/v1/notification-deliveries/{id}": "operator", "GET /api/v1/workers": "viewer",
+		"GET /api/v1/notification-deliveries/{id}": "operator", "GET /api/v1/workers": "viewer", "GET /api/v1/workers/settings": "viewer", "PUT /api/v1/workers/settings": "admin",
 	}
 	clients := map[string]*client{"anonymous": e.client(), "viewer": e.client(), "operator": e.client(), "admin": admin}
 	clients["viewer"].login("viewer@example.com", "Password-for-viewer")
@@ -1280,4 +1280,121 @@ func TestAlerts(t *testing.T) {
 	admin.want(400, "GET", "/api/v1/alerts?kind=everything", nil)
 	admin.want(400, "GET", "/api/v1/alerts?project_id=not-a-uuid", nil)
 	e.client().want(401, "GET", "/api/v1/alerts", nil)
+}
+
+func TestWorkerSettings(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := e.setupAdmin()
+	ctx := context.Background()
+	type item struct {
+		Key       string `json:"key"`
+		Min       int    `json:"min"`
+		Max       int    `json:"max"`
+		Default   int    `json:"default"`
+		Value     *int   `json:"value"`
+		Effective int    `json:"effective"`
+	}
+	read := func(body []byte) map[string]item {
+		t.Helper()
+		var out struct {
+			Items     []item     `json:"items"`
+			UpdatedAt *time.Time `json:"updated_at"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]item{}
+		for _, i := range out.Items {
+			m[i.Key] = i
+		}
+		return m
+	}
+	// Nothing set: every value is the deployment's own.
+	got := read(admin.want(200, "GET", "/api/v1/workers/settings", nil).body)
+	if len(got) != 6 {
+		t.Fatalf("settings: %v", got)
+	}
+	for k, i := range got {
+		if i.Value != nil || i.Effective != i.Default || i.Max <= i.Min {
+			t.Errorf("%s before any change: %+v", k, i)
+		}
+	}
+	if d := got["cluster_max_running_scans"].Default; d != 4 || got["scan_timeout_minutes"].Default != 30 || got["tool_timeout_minutes"].Default != 15 {
+		t.Errorf("defaults: %+v", got)
+	}
+	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Limits", "targets": []map[string]any{{"value": "limits.example"}}}).json(t)["id"].(string)
+	timeoutOf := func() int {
+		t.Helper()
+		admin.want(202, "POST", "/api/v1/projects/"+pid+"/scans", nil)
+		var n int
+		if err := e.pool.QueryRow(ctx, `SELECT timeout_seconds FROM scans WHERE project_id=$1 ORDER BY id DESC LIMIT 1`, pid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.pool.Exec(ctx, `UPDATE scans SET state='CANCELLED', finished_at=now() WHERE project_id=$1`, pid); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := timeoutOf()
+
+	full := func(over map[string]any) map[string]any {
+		m := map[string]any{"max_concurrent_scans": nil, "cluster_max_running_scans": nil, "max_tools_per_scan": nil,
+			"max_hosts_per_scan": nil, "tool_timeout_minutes": nil, "scan_timeout_minutes": nil}
+		for k, v := range over {
+			m[k] = v
+		}
+		return m
+	}
+	// Out of range, not a whole number, a missing setting, an unknown one: nothing is stored.
+	for _, bad := range []map[string]any{
+		full(map[string]any{"max_concurrent_scans": 17}),
+		full(map[string]any{"cluster_max_running_scans": 0}),
+		full(map[string]any{"max_tools_per_scan": 2.5}),
+		full(map[string]any{"scan_timeout_minutes": "90"}),
+		full(map[string]any{"max_hosts_per_scan": 99}),
+		full(map[string]any{"cpu_limit": 4}),
+		{"max_concurrent_scans": 1},
+	} {
+		if r := admin.do("PUT", "/api/v1/workers/settings", bad); r.status != 422 {
+			t.Errorf("settings %v: status %d, want 422 (%s)", bad, r.status, r.body)
+		}
+	}
+	if got := read(admin.want(200, "GET", "/api/v1/workers/settings", nil).body); got["max_concurrent_scans"].Value != nil {
+		t.Errorf("a rejected change was stored: %+v", got)
+	}
+
+	got = read(admin.want(200, "PUT", "/api/v1/workers/settings", full(map[string]any{"max_concurrent_scans": 3, "cluster_max_running_scans": 7,
+		"max_tools_per_scan": 1, "scan_timeout_minutes": 90})).body)
+	if v := got["max_concurrent_scans"]; v.Value == nil || *v.Value != 3 || v.Effective != 3 {
+		t.Errorf("scans per worker: %+v", v)
+	}
+	if v := got["scan_timeout_minutes"]; v.Value == nil || *v.Value != 90 || v.Effective != 90 || v.Default != 30 {
+		t.Errorf("scan time limit: %+v", v)
+	}
+	if v := got["tool_timeout_minutes"]; v.Value != nil || v.Effective != 15 {
+		t.Errorf("a setting left empty keeps the default: %+v", v)
+	}
+	// The change reaches what uses it: new scans get the new time limit, the Workers page the new cap.
+	if after := timeoutOf(); after-before != 60*60 {
+		t.Errorf("scan time limit: %d s before, %d s after; want one hour more", before, after)
+	}
+	if c := admin.want(200, "GET", "/api/v1/workers", nil).json(t)["cluster_max_running_scans"]; c != float64(7) {
+		t.Errorf("cluster cap on the Workers page: %v", c)
+	}
+	if e.auditCount("worker.settings.update", "success") != 1 {
+		t.Error("the change is not in the audit log")
+	}
+	// 0 is a value of its own for scans per worker (automatic), and empty goes back to the default.
+	got = read(admin.want(200, "PUT", "/api/v1/workers/settings", full(map[string]any{"max_concurrent_scans": 0})).body)
+	if v := got["max_concurrent_scans"]; v.Value == nil || *v.Value != 0 {
+		t.Errorf("automatic: %+v", v)
+	}
+	if v := got["scan_timeout_minutes"]; v.Value != nil || v.Effective != 30 {
+		t.Errorf("back to the default: %+v", v)
+	}
+	if again := timeoutOf(); again != before {
+		t.Errorf("scan time limit after going back to the default: %d, want %d", again, before)
+	}
+	e.client().want(401, "GET", "/api/v1/workers/settings", nil)
+	e.client().want(401, "PUT", "/api/v1/workers/settings", full(nil))
 }

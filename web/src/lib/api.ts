@@ -255,6 +255,23 @@ export interface WatchEvent {
   baseline: boolean
 }
 
+export interface WorkerSetting {
+  key: string
+  label: string
+  help: string
+  unit: string
+  min: number
+  max: number
+  /** When a change takes effect. */
+  applies: string
+  /** What the deployment was started with. */
+  default: number
+  /** What is set here; null means the default applies. */
+  value: number | null
+  /** What the workers use. */
+  effective: number
+}
+
 export type AlertKind = 'new_port' | 'new_ip' | 'new_vulnerability' | 'http_status' | 'new_subdomain'
 
 export interface AlertItem {

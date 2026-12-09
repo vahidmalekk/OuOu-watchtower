@@ -436,6 +436,16 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   **Verified:** Go API test (validation, conflict, history, counts, non-alerts refused, reopen, audit,
   access control). **Not verified:** the page in a browser.
 
+- **2026-12-10, owner request — worker usage limits** (schema v13, table `worker_settings`, package
+  `internal/limits`): scans at once per worker and over all workers, tools in parallel per scan,
+  hostnames per scan and the time limits per tool run and per scan can be set on the Workers page
+  (`GET`/`PUT /api/v1/workers/settings`, administrator, audited); an empty value means the deployment's
+  own. Workers re-read the settings at every poll and apply them without a restart; a scan keeps the
+  limits it started with. **Bug found by the new test and fixed:** a worker counted a scan as running
+  only once its goroutine had started, so one poll could claim more scans than it had slots.
+  **Verified:** Go tests (limits, API endpoint, a running worker following a change). **Not verified:**
+  the form in a browser. Container CPU and memory limits remain deployment settings (`.env`).
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

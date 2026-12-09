@@ -95,13 +95,18 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The base time limit may have been changed in the UI since this process started.
+	scanTimeout := s.ScanTimeout
+	if row, err := q.GetWorkerSettings(ctx); err == nil && row.ScanTimeoutMinutes != nil && *row.ScanTimeoutMinutes >= 5 {
+		scanTimeout = time.Duration(*row.ScanTimeoutMinutes) * time.Minute
+	}
 	for _, p := range due {
 		next := time.Now().Add(time.Duration(*p.ScanIntervalSeconds) * time.Second)
 		if err := q.SetProjectNextScan(ctx, db.SetProjectNextScanParams{NextScanAt: &next, ID: p.ID}); err != nil {
 			return err
 		}
 		scan, err := q.CreateScan(ctx, db.CreateScanParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Trigger: "schedule",
-			IsBaseline: !p.BaselineDone, TimeoutSeconds: int32(tools.ScanTimeout(s.ScanTimeout, p.MaxIntrusiveness) / time.Second), MaxAttempts: s.MaxAttempts})
+			IsBaseline: !p.BaselineDone, TimeoutSeconds: int32(tools.ScanTimeout(scanTimeout, p.MaxIntrusiveness) / time.Second), MaxAttempts: s.MaxAttempts})
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			s.Log.Info("scheduled scan skipped: the project already has an active scan", "project_id", p.ID.String())

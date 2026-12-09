@@ -192,6 +192,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/notification-deliveries", s.authed(auth.RoleOperator, s.handleListDeliveries))
 	mux.HandleFunc("GET /api/v1/notification-deliveries/{id}", s.authed(auth.RoleOperator, s.handleGetDelivery))
 	mux.HandleFunc("GET /api/v1/workers", s.authed(auth.RoleViewer, s.handleListWorkers))
+	mux.HandleFunc("GET /api/v1/workers/settings", s.authed(auth.RoleViewer, s.handleGetWorkerSettings))
+	mux.HandleFunc("PUT /api/v1/workers/settings", s.authed(auth.RoleAdmin, s.handlePutWorkerSettings))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusNotFound, "No such API endpoint.", nil)
@@ -224,7 +226,7 @@ func Routes() []string {
 		"GET /api/v1/notification-channels", "POST /api/v1/notification-channels", "PUT /api/v1/notification-channels/{id}",
 		"DELETE /api/v1/notification-channels/{id}", "POST /api/v1/notification-channels/{id}/test",
 		"GET /api/v1/notification-channels/{id}/subscribers", "PATCH /api/v1/notification-channels/{id}/subscribers/{chat_id}",
-		"GET /api/v1/notification-deliveries", "GET /api/v1/notification-deliveries/{id}", "GET /api/v1/workers",
+		"GET /api/v1/notification-deliveries", "GET /api/v1/notification-deliveries/{id}", "GET /api/v1/workers", "GET /api/v1/workers/settings", "PUT /api/v1/workers/settings",
 	}
 }
 
