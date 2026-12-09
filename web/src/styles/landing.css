@@ -1,0 +1,308 @@
+/* The landing page (routes/Landing.tsx). Every colour is derived from the design tokens in
+   index.css, so the page follows the light and dark themes like the rest of the application. */
+.n3-root {
+  --n3-gutter: 20px;
+  --n3-nav-space: 76px; /* replaced by the measured height of the real nav */
+
+  /* Faces of the isometric object, brightest to darkest, and its lines. */
+  --n3-s0: color-mix(in srgb, var(--raised) 86%, var(--text));
+  --n3-s1: var(--raised);
+  --n3-s2: var(--surface);
+  --n3-s3: color-mix(in srgb, var(--surface) 55%, var(--bg));
+  --n3-edge: var(--border);
+  --n3-edge-strong: var(--border-strong);
+  --n3-slot: var(--text-subtle);
+  --n3-shadow: #000;
+  --n3-glint: #fff;
+  --n3-accent-hi: color-mix(in srgb, var(--accent) 60%, #fff);
+  --n3-accent-lo: color-mix(in srgb, var(--accent) 70%, #000);
+  --n3-card: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+[data-theme='light'] .n3-root {
+  --n3-s0: var(--bg);
+  --n3-s1: var(--surface);
+  --n3-s2: var(--raised);
+  --n3-s3: var(--border);
+  --n3-shadow: var(--text);
+}
+
+@media (min-width: 640px) {
+  .n3-root {
+    --n3-gutter: 32px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .n3-root {
+    --n3-gutter: 56px;
+  }
+}
+
+.n3-frame {
+  padding-left: var(--n3-gutter);
+  padding-right: var(--n3-gutter);
+}
+
+/* dvh, not vh: on mobile 100vh is the large viewport and would overflow under the URL bar. */
+.n3-hero {
+  min-height: calc(100dvh - var(--n3-nav-space));
+}
+
+@media (max-width: 1023px) {
+  .n3-hero {
+    min-height: 0;
+  }
+}
+
+.n3-h1 {
+  font-size: clamp(2.5rem, 1.1rem + 3.6vw, 4.35rem);
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+}
+
+/* Background: the page colour with one soft light behind the visual and a trace of the accent. */
+.n3-bg {
+  min-height: 100dvh;
+  background:
+    radial-gradient(ellipse 60% 70% at 74% 52%, color-mix(in srgb, var(--raised) 85%, transparent) 0%, transparent 70%),
+    radial-gradient(ellipse 40% 45% at 78% 58%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 70%),
+    var(--bg);
+}
+
+.n3-halo {
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--raised) 80%, transparent), transparent);
+}
+
+/* The floor grid runs under the whole hero: clearest beneath the visual and along the bottom,
+   dissolving toward the top left so the headline sits on a clean page. */
+.n3-floor,
+.n3-floor-lit {
+  --n3-floor-area: radial-gradient(ellipse 75% 80% at 72% 70%, #000 20%, transparent 100%);
+  --n3-floor-edges: linear-gradient(to left, transparent 0%, #000 22%), linear-gradient(to top, transparent 0%, #000 28%);
+
+  -webkit-mask-image: var(--n3-floor-area), var(--n3-floor-edges);
+  mask-image: var(--n3-floor-area), var(--n3-floor-edges);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+.n3-floor {
+  opacity: 0.55;
+}
+
+/* The spotlight: a soft round window onto an accent-coloured copy of the grid. Both move by
+   transform only, so following the cursor costs no repaints. */
+.n3-floor-spot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  transition: opacity 400ms ease;
+  will-change: transform, opacity;
+  -webkit-mask-image: radial-gradient(closest-side, #000 0%, transparent 100%);
+  mask-image: radial-gradient(closest-side, #000 0%, transparent 100%);
+}
+
+.n3-floor-lit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+[data-spot='on'] > .n3-floor-spot {
+  opacity: 0.7;
+}
+
+@media (max-width: 1023px) {
+  .n3-floor,
+  .n3-floor-lit {
+    --n3-floor-area: radial-gradient(ellipse 90% 60% at 50% 75%, #000 20%, transparent 100%);
+  }
+}
+
+/* The orbits and construction lines dissolve toward the copy instead of running under it. */
+.n3-fade-edge {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 14%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 14%);
+}
+
+@media (max-width: 1023px) {
+  .n3-fade-edge {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* Nav: backdrop-filter does not transition, so the background and border fade and the blur switches. */
+.n3-nav-bar {
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color 300ms ease,
+    border-color 300ms ease;
+}
+
+.n3-nav-bar-scrolled {
+  background-color: color-mix(in srgb, var(--bg) 80%, transparent);
+  border-bottom-color: var(--border);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+/* Label flip: a button's label turns over like a cube on hover. The button itself never moves. */
+.n3-flip {
+  perspective: 600px;
+}
+
+.n3-flip-box {
+  --d: 0.75em;
+  display: inline-grid;
+  transform-style: preserve-3d;
+  transform: translateZ(calc(var(--d) * -1)) rotateX(0deg);
+  transition: transform 550ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.n3-flip-face {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  height: 1.5em;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.5em;
+  backface-visibility: hidden;
+  transform: translateZ(var(--d));
+}
+
+.n3-flip-back {
+  transform: rotateX(-90deg) translateZ(var(--d));
+}
+
+.n3-flip:hover .n3-flip-box,
+.n3-flip:focus-visible .n3-flip-box {
+  transform: translateZ(calc(var(--d) * -1)) rotateX(90deg);
+}
+
+.n3-dot {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* Intro. Fill `backwards`, not `both`: a finished animation left filling would keep the header a
+   backdrop root and stop the nav bar's blur reaching the page. */
+.n3-rise {
+  animation: n3-rise 700ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.n3-drop {
+  animation: n3-drop 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.n3-enter {
+  animation: n3-enter 1100ms cubic-bezier(0.22, 1, 0.36, 1) 250ms backwards;
+}
+
+.n3-delay-1 {
+  animation-delay: 0.1s;
+}
+.n3-delay-2 {
+  animation-delay: 0.18s;
+}
+.n3-delay-3 {
+  animation-delay: 0.3s;
+}
+.n3-delay-4 {
+  animation-delay: 0.4s;
+}
+.n3-delay-5 {
+  animation-delay: 0.58s;
+}
+
+@keyframes n3-rise {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+}
+
+@keyframes n3-drop {
+  from {
+    opacity: 0;
+    translate: 0 -12px;
+  }
+}
+
+@keyframes n3-enter {
+  from {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+/* Core motion: slow, and never on the same property a script animates. */
+@keyframes n3-float {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-10px);
+  }
+}
+
+.n3-float {
+  animation: n3-float 6.5s ease-in-out infinite alternate;
+}
+
+@keyframes n3-seam {
+  from {
+    opacity: 0.78;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.n3-seam-pulse {
+  animation: n3-seam 4.8s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n3-flip-box {
+    transition: none;
+  }
+
+  .n3-flip:hover .n3-flip-box,
+  .n3-flip:focus-visible .n3-flip-box {
+    transform: translateZ(calc(var(--d) * -1));
+  }
+
+  .n3-rise,
+  .n3-drop,
+  .n3-enter,
+  .n3-float,
+  .n3-seam-pulse {
+    animation: none;
+  }
+}
+
+/* Stage cards: translucent surfaces that hide the lines behind the type. */
+.n3-stage-card {
+  border: 1px solid var(--border);
+  border-radius: 1.3em;
+  background: var(--n3-card);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 14px 34px -18px rgb(0 0 0 / 0.45);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  transition:
+    border-color 300ms ease,
+    box-shadow 300ms ease;
+}
+
+.n3-stage-card-lit {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 18px 38px -18px color-mix(in srgb, var(--accent) 55%, transparent);
+}

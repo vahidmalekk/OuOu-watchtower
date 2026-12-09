@@ -446,6 +446,18 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   **Verified:** Go tests (limits, API endpoint, a running worker following a change). **Not verified:**
   the form in a browser. Container CPU and memory limits remain deployment settings (`.env`).
 
+- **2026-12-10, owner request — landing page:** a public page at `/welcome` (`web/src/routes/Landing.tsx`,
+  `web/src/styles/landing.css`), shown to a visitor who is not signed in at the root address; deeper
+  addresses still go to sign-in. It is the hero the owner supplied (an isometric object that comes
+  apart into the five steps of a scan), rewritten for Watchtower's own content and coloured only from
+  the design tokens, so it follows both themes. The supplied third-party brand logos, the sample
+  figures and the external web font were left out; the stylesheet is a file, because the content
+  security policy forbids inline styles. New dependency: `motion` (MIT). **Verified** in Chrome through
+  Playwright on the deployed instance: both themes, rest and open state, 390/820/1100/1440 px wide
+  without horizontal scrolling, keyboard opening, sign-in and deep-link routing, no content-security
+  violations. **Not verified:** Safari and Firefox; the existing browser test suite (it expects the
+  root address to lead to sign-in when signed out).
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

@@ -18,6 +18,7 @@ import { NucleiPage } from './routes/Vulns'
 import { ScreenshotsPage } from './routes/Screenshots'
 import { ProjectDetailPage, ProjectFormPage, ProjectsPage } from './routes/Projects'
 import { LoginPage, SetupPage } from './routes/Auth'
+import { LandingPage } from './routes/Landing'
 import { OverviewPage } from './routes/Overview'
 import { AccountSettings, SettingsLayout, TokenSettings, UserSettings } from './routes/Settings'
 
@@ -29,7 +30,7 @@ const queryClient = new QueryClient({
       // A 401 on any data query means the session ended: go back to sign-in.
       if (error instanceof ApiError && error.status === 401 && query.queryKey[0] !== 'session') {
         queryClient.setQueryData(sessionQuery.queryKey, null)
-        if (!['/login', '/setup'].includes(window.location.pathname)) window.location.assign('/login')
+        if (!['/login', '/setup', '/welcome'].includes(window.location.pathname)) window.location.assign('/login')
       }
     },
   }),
@@ -71,16 +72,20 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
 
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: LoginPage })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: SetupPage })
+// The public landing page: what a visitor who is not signed in sees at the root address.
+const welcomeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/welcome', component: LandingPage })
 
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'app',
   component: AppShell,
-  beforeLoad: async ({ context }) => {
+  beforeLoad: async ({ context, location }) => {
     const session = await context.queryClient.fetchQuery(sessionQuery)
     if (!session) {
       const status = await context.queryClient.fetchQuery(setupStatusQuery)
-      throw redirect({ to: status.setup_required ? '/setup' : '/login' })
+      if (status.setup_required) throw redirect({ to: '/setup' })
+      // The root address shows the landing page; any deeper address goes straight to sign-in.
+      throw redirect({ to: location.pathname === '/' ? '/welcome' : '/login' })
     }
   },
 })
@@ -147,6 +152,7 @@ const usersRoute = createRoute({ getParentRoute: () => settingsRoute, path: '/us
 const routeTree = rootRoute.addChildren([
   loginRoute,
   setupRoute,
+  welcomeRoute,
   appRoute.addChildren([overviewRoute, projectsRoute, projectNewRoute, projectRoute, projectEditRoute, assetsRoute, vulnsRoute, screenshotsRoute, scansRoute, scanRoute, alertsRoute, eventsRoute, toolsRoute, nucleiRoute, credentialsRoute, notificationsRoute, workersRoute, auditRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, tokensRoute, usersRoute])]),
 ])
 
