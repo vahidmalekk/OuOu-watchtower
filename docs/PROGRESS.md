@@ -429,6 +429,13 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   tests (digest layout, API endpoint with filters, counts, paging and access control, card rules).
   **Not verified:** the page in the browser test suite; a real delivery of the new layout.
 
+- **2026-12-10, owner request — closing alerts** (schema v12, table `alert_closures`):
+  `POST /api/v1/alerts/{id}/close` with a reason (3–500 characters) and `/reopen` (operator, audited),
+  `GET /api/v1/alerts?state=closed` for the history; the Alerts page has a Close button with a reason
+  dialog, an Open / Closed (history) switch and Reopen; the link to the scan was removed from the rows.
+  **Verified:** Go API test (validation, conflict, history, counts, non-alerts refused, reopen, audit,
+  access control). **Not verified:** the page in a browser.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

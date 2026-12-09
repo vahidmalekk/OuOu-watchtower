@@ -3,8 +3,8 @@ import { Link, useParams } from '@tanstack/react-router'
 import { BellRing, Boxes, Cloud, Download, ExternalLink, Gauge, Globe, History, Network, Plug, Radar, Search, Server, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
-import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextField, cx, td, th, useToast } from '../components/ui'
-import { api, type AlertItem, type AlertKind, type AlertList, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
+import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, TextField, cx, td, th, useToast } from '../components/ui'
+import { api, ApiError, type AlertItem, type AlertKind, type AlertList, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
 import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
 import { useUser } from '../lib/session'
 import { AssessmentSection, FindingDetails, findingState, severityOrder, TriageDialog } from './Vulns'
@@ -442,9 +442,76 @@ function addedAddresses(a: AlertItem): string[] {
   return list(a.current.addresses).filter((x) => !before.has(x))
 }
 
+/** Asks why an alert is closed. The reason is kept with the alert in the history. */
+function CloseAlertDialog({ alert, onClose }: { alert: AlertItem | null; onClose: () => void }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (alert) {
+      setReason('')
+      setError('')
+    }
+  }, [alert])
+  const close = useMutation({
+    mutationFn: () => api('POST', `/alerts/${alert!.id}/close`, { reason: reason.trim() }),
+    onSuccess: () => {
+      toast('success', 'Alert closed. It is now in the history of closed alerts.')
+      void qc.invalidateQueries({ queryKey: ['alerts'] })
+      onClose()
+    },
+    onError: (e) => (e instanceof ApiError && e.fields.reason ? setError(e.fields.reason) : toast('error', e.message)),
+  })
+  const submit = () => {
+    if (reason.trim().length < 3) {
+      setError('Say why the alert is closed (at least 3 characters).')
+      return
+    }
+    close.mutate()
+  }
+  return (
+    <Dialog
+      open={alert !== null}
+      onClose={onClose}
+      title="Close this alert?"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={close.isPending} onClick={submit}>Close alert</Button>
+        </>
+      }
+    >
+      {alert && (
+        <div className="flex flex-col gap-4">
+          <p className="text-[0.8125rem]">
+            <span className="font-medium">{alertMeta[alert.kind]?.label ?? alert.kind}</span>
+            {alert.asset_value && <> on <span className="font-mono break-all">{alert.asset_value}</span></>}
+            <span className="mt-1 block text-muted">{alert.summary}</span>
+          </p>
+          <TextAreaField
+            label="Reason"
+            value={reason}
+            onChange={(e) => { setReason(e.target.value); setError('') }}
+            error={error}
+            rows={3}
+            maxLength={500}
+            hint="For example: expected change, fixed, false alarm. The reason, your name and the time are kept in the history of closed alerts, and the alert can be reopened from there."
+          />
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 export function AlertsPage() {
-  const [f, setF] = useUrlFilters({ project_id: '', kind: '' })
+  const [f, setF] = useUrlFilters({ project_id: '', kind: '', state: '' })
   const [open, setOpen] = useState<string | null>(null)
+  const [closing, setClosing] = useState<AlertItem | null>(null)
+  const canOperate = useUser().role !== 'viewer'
+  const qc = useQueryClient()
+  const toast = useToast()
+  const history = f.state === 'closed'
   const q = useInfiniteQuery({
     queryKey: ['alerts', 'list', f],
     initialPageParam: '',
@@ -452,15 +519,36 @@ export function AlertsPage() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     refetchInterval: 15_000,
   })
+  const reopen = useMutation({
+    mutationFn: (a: AlertItem) => api('POST', `/alerts/${a.id}/reopen`),
+    onSuccess: () => {
+      toast('success', 'Alert reopened.')
+      void qc.invalidateQueries({ queryKey: ['alerts'] })
+    },
+    onError: (e) => toast('error', e.message),
+  })
   const rows = q.data?.pages.flatMap((p) => p.items) ?? []
-  const counts = q.data?.pages[0]?.counts ?? []
+  const first = q.data?.pages[0]
+  const counts = first?.counts ?? []
+  const tab = (state: '' | 'closed', label: string, n: number | undefined) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={f.state === state}
+      onClick={() => setF({ state })}
+      className={cx('-mb-px border-b-2 px-3 py-2 text-sm font-medium', f.state === state ? 'border-accent text-text' : 'border-transparent text-muted hover:text-text')}
+    >
+      {label}
+      {n !== undefined && <span className="num ml-2 font-mono text-[0.75rem] text-muted">{n}</span>}
+    </button>
+  )
   return (
     <>
       <PageHeader
         title="Alerts"
-        description="The changes worth a look right away: new open ports, new IP addresses, new vulnerabilities, HTTP status changes and new subdomains. Only what changed after a project's first scan is listed. The same alerts are sent to your notification channels, first in the message after each scan."
+        description="The changes worth a look right away: new open ports, new IP addresses, new vulnerabilities, HTTP status changes and new subdomains. Only what changed after a project's first scan is listed. The same alerts are sent to your notification channels, first in the message after each scan. Close an alert when it is dealt with; closed alerts stay in the history with the reason."
       />
-      <ul className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Alerts by kind">
+      <ul className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Open alerts by kind">
         {(Object.keys(alertMeta) as AlertKind[]).map((k) => {
           const c = counts.find((x) => x.kind === k)
           const m = alertMeta[k]
@@ -478,14 +566,18 @@ export function AlertsPage() {
                   <m.icon aria-hidden className="size-4 text-muted" />
                   {m.label}
                 </span>
-                <span className="num font-mono text-2xl font-semibold">{c ? c.last_day : '–'}</span>
-                <span className="text-[0.75rem] text-muted">in the last 24 hours · {c ? c.last_week : '–'} in 7 days · {c ? c.total : '–'} in all</span>
+                <span className="num font-mono text-2xl font-semibold">{c ? c.total : '–'}</span>
+                <span className="text-[0.75rem] text-muted">open · {c ? c.last_day : '–'} from the last 24 hours · {c ? c.closed : '–'} closed</span>
               </button>
             </li>
           )
         })}
       </ul>
       <Card flush>
+        <div role="tablist" aria-label="Open or closed alerts" className="flex gap-1 border-b border-border px-3 pt-1">
+          {tab('', 'Open', first?.open)}
+          {tab('closed', 'Closed (history)', first?.closed)}
+        </div>
         <div className="grid gap-4 p-4 sm:grid-cols-2 lg:max-w-2xl">
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
           <SelectField label="Alert" value={f.kind} onChange={(e) => setF({ kind: e.target.value })}>
@@ -500,14 +592,18 @@ export function AlertsPage() {
         ) : q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
         ) : rows.length === 0 ? (
-          <EmptyState icon={BellRing} title={f.kind || f.project_id ? 'No alerts match' : 'No alerts yet'}>
-            Alerts appear when a scan after a project's first one finds a new open port, a new IP address, a new vulnerability, a changed HTTP status or a new subdomain.
-          </EmptyState>
+          history ? (
+            <EmptyState icon={BellRing} title="No closed alerts">Alerts you close appear here with the reason, who closed them and when.</EmptyState>
+          ) : (
+            <EmptyState icon={BellRing} title={f.kind || f.project_id ? 'No open alerts match' : 'No open alerts'}>
+              Alerts appear when a scan after a project's first one finds a new open port, a new IP address, a new vulnerability, a changed HTTP status or a new subdomain.
+            </EmptyState>
+          )
         ) : (
           <>
-            <TableRegion label="Alerts">
+            <TableRegion label={history ? 'Closed alerts' : 'Open alerts'}>
               <table className="w-full border-collapse">
-                <caption className="sr-only">Alerts, newest first</caption>
+                <caption className="sr-only">{history ? 'Closed alerts with the reason, newest alert first' : 'Open alerts, newest first'}</caption>
                 <thead>
                   <tr>
                     <th scope="col" className={th}>Time (UTC)</th>
@@ -515,6 +611,8 @@ export function AlertsPage() {
                     <th scope="col" className={th}>Host</th>
                     <th scope="col" className={th}>What happened</th>
                     <th scope="col" className={th}>Severity</th>
+                    {history && <th scope="col" className={th}>Closed</th>}
+                    {(history || canOperate) && <th scope="col" className={th}><span className="sr-only">Actions</span></th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -545,19 +643,36 @@ export function AlertsPage() {
                               New: {added.map((ip) => <Tag key={ip}>{ip}</Tag>)}
                             </span>
                           )}
-                          {a.scan_id && <Link to="/scans/$id" params={{ id: a.scan_id }} className={cx(linkCls, 'ml-2 text-[0.75rem]')}>scan<span className="sr-only"> that found this</span></Link>}
                         </td>
                         <td className={td}><SeverityBadge severity={a.severity} /></td>
+                        {history && (
+                          <td className={td + ' max-w-80 min-w-56'}>
+                            <span className="block [overflow-wrap:anywhere]">{a.close_reason}</span>
+                            <span className="mt-0.5 block text-[0.75rem] text-muted">
+                              {a.closed_by || 'a deleted user'} · <span className="num font-mono">{a.closed_at ? utc(a.closed_at) : ''}</span> UTC
+                            </span>
+                          </td>
+                        )}
+                        {(history || canOperate) && (
+                          <td className={td + ' text-right whitespace-nowrap'}>
+                            {canOperate && (history ? (
+                              <Button size="sm" busy={reopen.isPending && reopen.variables?.id === a.id} onClick={() => reopen.mutate(a)} aria-label={`Reopen the alert ${m?.label ?? a.kind} on ${a.asset_value}`}>Reopen</Button>
+                            ) : (
+                              <Button size="sm" onClick={() => setClosing(a)} aria-label={`Close the alert ${m?.label ?? a.kind} on ${a.asset_value}`}>Close</Button>
+                            ))}
+                          </td>
+                        )}
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
             </TableRegion>
-            <LoadMore shown={rows.length} noun="alerts" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+            <LoadMore shown={rows.length} noun={history ? 'closed alerts' : 'alerts'} hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
           </>
         )}
       </Card>
+      <CloseAlertDialog alert={closing} onClose={() => setClosing(null)} />
       <AssetDetailDialog id={open} onClose={() => setOpen(null)} onOpen={setOpen} />
     </>
   )

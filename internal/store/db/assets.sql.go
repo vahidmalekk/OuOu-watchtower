@@ -86,12 +86,32 @@ func (q *Queries) AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]Ass
 	return items, nil
 }
 
+const closeAlert = `-- name: CloseAlert :execrows
+INSERT INTO alert_closures (event_id, closed_by, reason) VALUES ($1, $2, $3)
+ON CONFLICT (event_id) DO NOTHING
+`
+
+type CloseAlertParams struct {
+	EventID  uuid.UUID
+	ClosedBy *uuid.UUID
+	Reason   string
+}
+
+func (q *Queries) CloseAlert(ctx context.Context, arg CloseAlertParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeAlert, arg.EventID, arg.ClosedBy, arg.Reason)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countAlerts = `-- name: CountAlerts :many
 SELECT e.type,
-       (count(*) FILTER (WHERE e.occurred_at > now() - interval '24 hours'))::int AS last_day,
-       (count(*) FILTER (WHERE e.occurred_at > now() - interval '7 days'))::int AS last_week,
-       count(*)::int AS total
-FROM events e
+       (count(*) FILTER (WHERE c.event_id IS NULL AND e.occurred_at > now() - interval '24 hours'))::int AS last_day,
+       (count(*) FILTER (WHERE c.event_id IS NULL AND e.occurred_at > now() - interval '7 days'))::int AS last_week,
+       (count(*) FILTER (WHERE c.event_id IS NULL))::int AS total,
+       (count(*) FILTER (WHERE c.event_id IS NOT NULL))::int AS closed
+FROM events e LEFT JOIN alert_closures c ON c.event_id = e.id
 WHERE e.baseline = false
   AND e.type = ANY($1::text[])
   AND (e.type <> 'IP_ADDRESS_CHANGED'
@@ -110,8 +130,10 @@ type CountAlertsRow struct {
 	LastDay  int32
 	LastWeek int32
 	Total    int32
+	Closed   int32
 }
 
+// Open alerts per type; closed counts the closed ones of the same type.
 func (q *Queries) CountAlerts(ctx context.Context, arg CountAlertsParams) ([]CountAlertsRow, error) {
 	rows, err := q.db.Query(ctx, countAlerts, arg.Types, arg.ProjectID)
 	if err != nil {
@@ -126,6 +148,7 @@ func (q *Queries) CountAlerts(ctx context.Context, arg CountAlertsParams) ([]Cou
 			&i.LastDay,
 			&i.LastWeek,
 			&i.Total,
+			&i.Closed,
 		); err != nil {
 			return nil, err
 		}
@@ -210,6 +233,42 @@ UPDATE assets SET status = 'inactive', generation = generation + 1 WHERE id = $1
 func (q *Queries) DeactivateAsset(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deactivateAsset, id)
 	return err
+}
+
+const getAlert = `-- name: GetAlert :one
+SELECT e.id, e.type, e.summary, e.project_id, (c.event_id IS NOT NULL)::bool AS closed
+FROM events e LEFT JOIN alert_closures c ON c.event_id = e.id
+WHERE e.id = $1 AND e.baseline = false
+  AND e.type = ANY($2::text[])
+  AND (e.type <> 'IP_ADDRESS_CHANGED'
+       OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
+`
+
+type GetAlertParams struct {
+	ID    uuid.UUID
+	Types []string
+}
+
+type GetAlertRow struct {
+	ID        uuid.UUID
+	Type      string
+	Summary   string
+	ProjectID uuid.UUID
+	Closed    bool
+}
+
+// One alert by its event, or no row when the event is not an alert.
+func (q *Queries) GetAlert(ctx context.Context, arg GetAlertParams) (GetAlertRow, error) {
+	row := q.db.QueryRow(ctx, getAlert, arg.ID, arg.Types)
+	var i GetAlertRow
+	err := row.Scan(
+		&i.ID,
+		&i.Type,
+		&i.Summary,
+		&i.ProjectID,
+		&i.Closed,
+	)
+	return i, err
 }
 
 const getAsset = `-- name: GetAsset :one
@@ -427,46 +486,56 @@ func (q *Queries) InsertObservation(ctx context.Context, arg InsertObservationPa
 
 const listAlerts = `-- name: ListAlerts :many
 SELECT e.id, e.project_id, e.type, e.severity, e.asset_id, e.scan_id, e.occurred_at, e.summary, e.previous, e.current,
-       p.name AS project_name, COALESCE(a.value, '')::text AS asset_value, COALESCE(a.type, '')::text AS asset_type
+       p.name AS project_name, COALESCE(a.value, '')::text AS asset_value, COALESCE(a.type, '')::text AS asset_type,
+       c.closed_at, COALESCE(c.reason, '')::text AS close_reason,
+       COALESCE(NULLIF(u.display_name, ''), u.email, '')::text AS closed_by_name
 FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN assets a ON a.id = e.asset_id
+     LEFT JOIN alert_closures c ON c.event_id = e.id LEFT JOIN users u ON u.id = c.closed_by
 WHERE e.baseline = false
   AND e.type = ANY($1::text[])
   AND (e.type <> 'IP_ADDRESS_CHANGED'
        OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
-  AND ($2::uuid IS NULL OR e.project_id = $2::uuid)
-  AND ($3::uuid IS NULL OR e.id < $3::uuid)
+  AND (c.event_id IS NOT NULL) = $2::bool
+  AND ($3::uuid IS NULL OR e.project_id = $3::uuid)
+  AND ($4::uuid IS NULL OR e.id < $4::uuid)
 ORDER BY e.id DESC
-LIMIT $4
+LIMIT $5
 `
 
 type ListAlertsParams struct {
 	Types     []string
+	Closed    bool
 	ProjectID *uuid.UUID
 	Before    *uuid.UUID
 	RowLimit  int32
 }
 
 type ListAlertsRow struct {
-	ID          uuid.UUID
-	ProjectID   uuid.UUID
-	Type        string
-	Severity    string
-	AssetID     *uuid.UUID
-	ScanID      *uuid.UUID
-	OccurredAt  time.Time
-	Summary     string
-	Previous    []byte
-	Current     []byte
-	ProjectName string
-	AssetValue  string
-	AssetType   string
+	ID           uuid.UUID
+	ProjectID    uuid.UUID
+	Type         string
+	Severity     string
+	AssetID      *uuid.UUID
+	ScanID       *uuid.UUID
+	OccurredAt   time.Time
+	Summary      string
+	Previous     []byte
+	Current      []byte
+	ProjectName  string
+	AssetValue   string
+	AssetType    string
+	ClosedAt     *time.Time
+	CloseReason  string
+	ClosedByName string
 }
 
 // Alerts are the events of the given types that happened after a project's first scan. An address
-// change is an alert only when it brought an address the host did not have before.
+// change is an alert only when it brought an address the host did not have before. closed selects
+// the alerts someone has closed (the history) instead of the open ones.
 func (q *Queries) ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListAlertsRow, error) {
 	rows, err := q.db.Query(ctx, listAlerts,
 		arg.Types,
+		arg.Closed,
 		arg.ProjectID,
 		arg.Before,
 		arg.RowLimit,
@@ -492,6 +561,9 @@ func (q *Queries) ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListA
 			&i.ProjectName,
 			&i.AssetValue,
 			&i.AssetType,
+			&i.ClosedAt,
+			&i.CloseReason,
+			&i.ClosedByName,
 		); err != nil {
 			return nil, err
 		}
@@ -1015,6 +1087,18 @@ UPDATE assets SET status = 'active', generation = generation + 1, missed_checks 
 func (q *Queries) ReactivateAsset(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, reactivateAsset, id)
 	return err
+}
+
+const reopenAlert = `-- name: ReopenAlert :execrows
+DELETE FROM alert_closures WHERE event_id = $1
+`
+
+func (q *Queries) ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenAlert, eventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setAssetAttributes = `-- name: SetAssetAttributes :exec

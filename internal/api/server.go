@@ -166,6 +166,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/assets/{id}/promote", s.authed(auth.RoleOperator, s.handlePromoteAsset))
 	mux.HandleFunc("GET /api/v1/events", s.authed(auth.RoleViewer, s.handleListEvents))
 	mux.HandleFunc("GET /api/v1/alerts", s.authed(auth.RoleViewer, s.handleListAlerts))
+	mux.HandleFunc("POST /api/v1/alerts/{id}/close", s.authed(auth.RoleOperator, s.handleCloseAlert))
+	mux.HandleFunc("POST /api/v1/alerts/{id}/reopen", s.authed(auth.RoleOperator, s.handleReopenAlert))
 	mux.HandleFunc("GET /api/v1/vulnerabilities", s.authed(auth.RoleViewer, s.handleListVulnerabilities))
 	mux.HandleFunc("GET /api/v1/vulnerabilities/{id}", s.authed(auth.RoleViewer, s.handleGetVulnerability))
 	mux.HandleFunc("PATCH /api/v1/vulnerabilities/{id}", s.authed(auth.RoleOperator, s.handleTriageVulnerability))
@@ -215,7 +217,7 @@ func Routes() []string {
 		"GET /api/v1/projects", "POST /api/v1/projects", "GET /api/v1/projects/{id}", "PUT /api/v1/projects/{id}", "DELETE /api/v1/projects/{id}",
 		"POST /api/v1/projects/{id}/scans", "POST /api/v1/targets/validate",
 		"GET /api/v1/scans", "GET /api/v1/scans/{id}", "POST /api/v1/scans/{id}/cancel",
-		"GET /api/v1/assets", "GET /api/v1/assets/export", "GET /api/v1/assets/services", "GET /api/v1/assets/{id}", "GET /api/v1/assets/{id}/screenshot", "GET /api/v1/screenshots", "POST /api/v1/assets/{id}/promote", "GET /api/v1/events", "GET /api/v1/alerts", "GET /api/v1/vulnerabilities", "GET /api/v1/vulnerabilities/{id}", "PATCH /api/v1/vulnerabilities/{id}",
+		"GET /api/v1/assets", "GET /api/v1/assets/export", "GET /api/v1/assets/services", "GET /api/v1/assets/{id}", "GET /api/v1/assets/{id}/screenshot", "GET /api/v1/screenshots", "POST /api/v1/assets/{id}/promote", "GET /api/v1/events", "GET /api/v1/alerts", "POST /api/v1/alerts/{id}/close", "POST /api/v1/alerts/{id}/reopen", "GET /api/v1/vulnerabilities", "GET /api/v1/vulnerabilities/{id}", "PATCH /api/v1/vulnerabilities/{id}",
 		"GET /api/v1/projects/{id}/vulnerability-report", "GET /api/v1/nuclei", "GET /api/v1/nuclei/templates", "POST /api/v1/nuclei/update",
 		"GET /api/v1/tools", "PATCH /api/v1/tools/{id}",
 		"GET /api/v1/credentials", "PUT /api/v1/credentials/{provider}", "DELETE /api/v1/credentials/{provider}",

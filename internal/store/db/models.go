@@ -10,6 +10,13 @@ import (
 	"github.com/google/uuid"
 )
 
+type AlertClosure struct {
+	EventID  uuid.UUID
+	ClosedBy *uuid.UUID
+	ClosedAt time.Time
+	Reason   string
+}
+
 type ApiToken struct {
 	ID         uuid.UUID
 	UserID     uuid.UUID

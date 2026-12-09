@@ -216,6 +216,12 @@ Only what changes after a project's first scan is an alert (the first scan is th
 vulnerabilities, which are always reported. The buttons at the top show how many alerts of each kind there
 were in the last 24 hours, in 7 days and in all; click one to see only that kind. Click a host for its details.
 
+**Closing an alert.** When an alert is dealt with, press **Close** on its row and write the reason
+(expected change, fixed, false alarm, …). It leaves the open list and the counts. The tab
+**Closed (history)** lists every closed alert with the reason, who closed it and when; **Reopen** puts
+one back. Closing needs the operator or administrator role and is recorded in the audit log. It does
+not change the event behind the alert, which stays on the Events page.
+
 The same alerts are sent to Telegram, Mattermost and webhook channels: the message after each scan starts
 with a block **🚨 ALERTS** in this order, followed by **OTHER CHANGES**. What a channel receives still
 follows its settings (Notifications page): its event types, its minimum severity — a changed status code

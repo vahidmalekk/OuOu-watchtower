@@ -385,11 +385,35 @@ paths:
       parameters:
         - { name: project_id, in: query, schema: { type: string, format: uuid } }
         - { name: kind, in: query, schema: { type: string, enum: [new_port, new_ip, new_vulnerability, http_status, new_subdomain] } }
+        - { name: state, in: query, description: "open (default) or closed: the history of closed alerts, each with closed_at, closed_by and close_reason", schema: { type: string, enum: [open, closed] } }
         - { name: before, in: query, schema: { type: string, format: uuid } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Alerts with cursor and counts per kind }
         "400": { $ref: "#/components/responses/Problem" }
+  /alerts/{id}/close:
+    post:
+      summary: Close an alert with a reason (operator)
+      description: The alert leaves the open list and appears in the history (state=closed). The event behind it is not changed. Audited.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 3, maxLength: 500 } } }
+      responses:
+        "200": { description: Closed }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /alerts/{id}/reopen:
+    post:
+      summary: Reopen a closed alert (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Open again }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /vulnerabilities:
     get:
       summary: Findings of the vulnerability check (Nuclei), most severe first, with open counts per severity

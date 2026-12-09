@@ -21,9 +21,11 @@ type Querier interface {
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
 	ClaimTelegramPoll(ctx context.Context) (NotificationChannel, error)
+	CloseAlert(ctx context.Context, arg CloseAlertParams) (int64, error)
 	CloseOpenToolExecutions(ctx context.Context, arg CloseOpenToolExecutionsParams) error
 	CountAPITokensByUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
+	// Open alerts per type; closed counts the closed ones of the same type.
 	CountAlerts(ctx context.Context, arg CountAlertsParams) ([]CountAlertsRow, error)
 	CountAssets(ctx context.Context, arg CountAssetsParams) (int64, error)
 	CountNucleiTemplates(ctx context.Context, arg CountNucleiTemplatesParams) (int32, error)
@@ -65,6 +67,8 @@ type Querier interface {
 	FinishToolExecution(ctx context.Context, arg FinishToolExecutionParams) error
 	GetActiveAPITokenByHash(ctx context.Context, tokenHash []byte) (ApiToken, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (Session, error)
+	// One alert by its event, or no row when the event is not an alert.
+	GetAlert(ctx context.Context, arg GetAlertParams) (GetAlertRow, error)
 	GetAsset(ctx context.Context, id uuid.UUID) (GetAssetRow, error)
 	GetAssetByKey(ctx context.Context, arg GetAssetByKeyParams) (Asset, error)
 	// What a Telegram card shows about one host.
@@ -106,7 +110,8 @@ type Querier interface {
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
 	// Alerts are the events of the given types that happened after a project's first scan. An address
-	// change is an alert only when it brought an address the host did not have before.
+	// change is an alert only when it brought an address the host did not have before. closed selects
+	// the alerts someone has closed (the history) instead of the open ones.
 	ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListAlertsRow, error)
 	ListAssetObservations(ctx context.Context, assetID uuid.UUID) ([]ListAssetObservationsRow, error)
 	// Open findings of one host that nobody has decided on, most severe first.
@@ -171,6 +176,7 @@ type Querier interface {
 	// Graceful shutdown: hand the scan back without consuming an attempt.
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
+	ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error)
 	RequestNucleiUpdate(ctx context.Context, userID *uuid.UUID) error
 	RequestScanCancel(ctx context.Context, id uuid.UUID) (int64, error)
 	RequeueExpiredScans(ctx context.Context) ([]uuid.UUID, error)

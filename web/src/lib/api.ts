@@ -272,12 +272,19 @@ export interface AlertItem {
   summary: string
   previous: Record<string, unknown>
   current: Record<string, unknown>
+  /** Set when the alert has been closed. */
+  closed_at: string | null
+  closed_by: string
+  close_reason: string
 }
 
 export interface AlertList {
   items: AlertItem[]
   next_cursor: string | null
-  counts: { kind: AlertKind; title: string; last_day: number; last_week: number; total: number }[]
+  /** Open alerts per kind (last_day, last_week, total) and how many of the kind are closed. */
+  counts: { kind: AlertKind; title: string; last_day: number; last_week: number; total: number; closed: number }[]
+  open: number
+  closed: number
 }
 
 export interface AssetDetail {

@@ -484,7 +484,7 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"PUT /api/v1/projects/{id}": "operator", "DELETE /api/v1/projects/{id}": "admin", "POST /api/v1/projects/{id}/scans": "operator", "POST /api/v1/targets/validate": "viewer",
 		"GET /api/v1/scans": "viewer", "GET /api/v1/scans/{id}": "viewer", "POST /api/v1/scans/{id}/cancel": "operator",
 		"GET /api/v1/vulnerabilities": "viewer", "GET /api/v1/vulnerabilities/{id}": "viewer", "PATCH /api/v1/vulnerabilities/{id}": "operator",
-		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer", "GET /api/v1/alerts": "viewer",
+		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer", "GET /api/v1/alerts": "viewer", "POST /api/v1/alerts/{id}/close": "operator", "POST /api/v1/alerts/{id}/reopen": "operator",
 		"GET /api/v1/tools": "viewer", "PATCH /api/v1/tools/{id}": "admin",
 		"GET /api/v1/credentials": "admin", "PUT /api/v1/credentials/{provider}": "admin", "DELETE /api/v1/credentials/{provider}": "admin",
 		"GET /api/v1/notification-channels": "operator", "POST /api/v1/notification-channels": "operator",
@@ -1206,6 +1206,77 @@ func TestAlerts(t *testing.T) {
 	if len(seen) != 6 || !seen["Port 25 is now open on mail.other.example"] {
 		t.Errorf("all projects: %d alerts %v", len(seen), seen)
 	}
+	// --- closing an alert, the history of closed alerts, and reopening ---
+	var listed struct {
+		Items []struct {
+			ID, Kind, Summary string
+			ClosedAt          *time.Time `json:"closed_at"`
+			ClosedBy          string     `json:"closed_by"`
+			CloseReason       string     `json:"close_reason"`
+		} `json:"items"`
+		Open   int `json:"open"`
+		Closed int `json:"closed"`
+		Counts []struct {
+			Kind          string
+			Total, Closed int
+		} `json:"counts"`
+	}
+	load := func(path string) {
+		t.Helper()
+		listed.Items, listed.Counts = nil, nil
+		if err := json.Unmarshal(admin.want(200, "GET", path, nil).body, &listed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load("/api/v1/alerts?project_id=" + pid + "&kind=new_port")
+	if len(listed.Items) != 1 || listed.Open != 5 || listed.Closed != 0 || listed.Items[0].ClosedAt != nil {
+		t.Fatalf("before closing: %+v", listed)
+	}
+	portAlert := listed.Items[0].ID
+	for _, bad := range []string{"", "  ", "ok", strings.Repeat("x", 501)} {
+		if r := admin.do("POST", "/api/v1/alerts/"+portAlert+"/close", map[string]string{"reason": bad}); r.status != 422 {
+			t.Errorf("reason %q: status %d, want 422", bad, r.status)
+		}
+	}
+	admin.want(200, "POST", "/api/v1/alerts/"+portAlert+"/close", map[string]string{"reason": "  Expected: the new admin port was opened on purpose.  "})
+	admin.want(409, "POST", "/api/v1/alerts/"+portAlert+"/close", map[string]string{"reason": "again, a second time"})
+	load("/api/v1/alerts?project_id=" + pid)
+	if len(listed.Items) != 4 || listed.Open != 4 || listed.Closed != 1 {
+		t.Errorf("open alerts after closing one: %d items, open %d, closed %d", len(listed.Items), listed.Open, listed.Closed)
+	}
+	for _, c := range listed.Counts {
+		if c.Kind == "new_port" && (c.Total != 0 || c.Closed != 1) {
+			t.Errorf("port count after closing: %+v", c)
+		}
+	}
+	load("/api/v1/alerts?project_id=" + pid + "&state=closed")
+	if len(listed.Items) != 1 || listed.Items[0].ID != portAlert || listed.Items[0].ClosedAt == nil ||
+		listed.Items[0].CloseReason != "Expected: the new admin port was opened on purpose." || listed.Items[0].ClosedBy == "" {
+		t.Errorf("history of closed alerts: %+v", listed.Items)
+	}
+	if e.auditCount("alert.close", "success") != 1 {
+		t.Error("closing an alert is not in the audit log")
+	}
+	// Things that are not alerts cannot be closed: an event of another type, one from a first scan, an unknown id.
+	var notAlert, baselineID string
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM events WHERE type='DNS_RECORD_ADDED' LIMIT 1`).Scan(&notAlert); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM events WHERE baseline AND type='PORT_OPENED' LIMIT 1`).Scan(&baselineID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{notAlert, baselineID, "018f0000-0000-7000-8000-000000000000", "nonsense"} {
+		admin.want(404, "POST", "/api/v1/alerts/"+id+"/close", map[string]string{"reason": "not an alert"})
+	}
+	// Reopening puts it back among the open alerts.
+	admin.want(200, "POST", "/api/v1/alerts/"+portAlert+"/reopen", nil)
+	admin.want(409, "POST", "/api/v1/alerts/"+portAlert+"/reopen", nil)
+	load("/api/v1/alerts?project_id=" + pid)
+	if len(listed.Items) != 5 || listed.Open != 5 || listed.Closed != 0 || e.auditCount("alert.reopen", "success") != 1 {
+		t.Errorf("after reopening: %d items, open %d, closed %d", len(listed.Items), listed.Open, listed.Closed)
+	}
+	admin.want(400, "GET", "/api/v1/alerts?state=archived", nil)
+	e.client().want(401, "POST", "/api/v1/alerts/"+portAlert+"/close", map[string]string{"reason": "no login"})
 	admin.want(400, "GET", "/api/v1/alerts?kind=everything", nil)
 	admin.want(400, "GET", "/api/v1/alerts?project_id=not-a-uuid", nil)
 	e.client().want(401, "GET", "/api/v1/alerts", nil)
