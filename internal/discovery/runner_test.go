@@ -1349,7 +1349,8 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 		t.Fatalf("the baseline queued %d deliveries", n)
 	}
 	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+
-		`{"host":"api.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+`{"host":"shop.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n")
+		`{"host":"api.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+`{"host":"shop.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n"+
+		`{"host":"later.cards.test","input":"cards.test","sources":["crtsh"]}`+"\n") // found, but does not resolve yet
 	testdb.Put(t, h.bin, "records.jsonl", rec("cards.test", "a", "192.0.2.1")+rec("www.cards.test", "a", "192.0.2.99")+
 		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4"))
 	s := h.scan(p.ID)
@@ -1372,9 +1373,12 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	}
 	cards := bodies(tgCards, "asset")
 	if len(cards) != 2 {
-		t.Fatalf("cards: %d, want one per new subdomain: %v", len(cards), cards)
+		t.Fatalf("cards: %d, want one per new subdomain that resolves: %v", len(cards), cards)
 	}
 	all := strings.Join(cards, "\n---\n")
+	if strings.Contains(all, "later.cards.test") || strings.Contains(all, "does not resolve yet") {
+		t.Errorf("a name that does not resolve must not get a card:\n%s", all)
+	}
 	for _, want := range []string{"🆕 <b>New subdomain</b>", "<code>api.cards.test</code>", "<code>shop.cards.test</code>", "<code>192.0.2.3</code>", "<code>192.0.2.4</code>",
 		"📁 Cards", "Vulnerabilities:</b> not checked in this project"} {
 		if !strings.Contains(all, want) {
@@ -1386,7 +1390,7 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	}
 	// The digest of that channel keeps everything else and does not repeat the new hosts.
 	dg := bodies(tgCards, "scan")
-	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "2 new subdomain(s) follow as separate messages") {
+	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "2 new subdomain(s) follow as separate messages") {
 		t.Errorf("digest of the card channel: %v", dg)
 	}
 	// Channels without cards are unchanged: one digest that lists the new hosts.
@@ -1402,6 +1406,17 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	h.scan(p.ID)
 	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 2 {
 		t.Errorf("cards after another scan without new hosts: %d", n)
+	}	// When the name starts to resolve it gets its card, once.
+	testdb.Put(t, h.bin, "records.jsonl", rec("cards.test", "a", "192.0.2.1")+rec("www.cards.test", "a", "192.0.2.99")+
+		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4")+rec("later.cards.test", "a", "192.0.2.5"))
+	h.scan(p.ID)
+	cards = bodies(tgCards, "asset")
+	if all := strings.Join(cards, "\n"); len(cards) != 3 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "<code>192.0.2.5</code>") {
+		t.Errorf("the name that now resolves should get its card: %v", cards)
+	}
+	h.scan(p.ID)
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 3 {
+		t.Errorf("cards after one more scan: %d", n)
 	}
 }
 

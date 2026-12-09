@@ -1591,17 +1591,40 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		digest := matched
 		var cards []notify.AssetCard
 		if notify.CardsEnabled(ch.Kind, chCfg) {
+			// A card is sent for a host that resolves. A name that was found but does not resolve has
+			// nothing to show yet: it stays in the digest, and gets its card in the scan in which it
+			// first resolves (its "verified" event), if this channel has not sent one for it before.
 			carded := map[uuid.UUID]bool{}
-			for i := len(matched) - 1; i >= 0 && len(cards) < notify.MaxCardsPerScan; i-- { // oldest first
-				e := matched[i]
-				if e.Type != "ASSET_DISCOVERED" || e.AssetID == nil || carded[*e.AssetID] {
+			wantsNew := notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, "ASSET_DISCOVERED", "medium")
+			for i := len(events) - 1; i >= 0 && len(cards) < notify.MaxCardsPerScan; i-- { // oldest first
+				e := events[i]
+				if e.AssetID == nil || carded[*e.AssetID] || (e.Baseline && !project.NotifyBaseline) {
+					continue
+				}
+				switch e.Type {
+				case "ASSET_DISCOVERED":
+					if !notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {
+						continue
+					}
+				case "ASSET_VERIFIED":
+					if !wantsNew || e.Baseline {
+						continue
+					}
+					sent, err := q.AssetCardSent(ctx, db.AssetCardSentParams{ChannelID: ch.ID, AssetID: *e.AssetID})
+					if err != nil {
+						return false, err
+					}
+					if sent {
+						continue
+					}
+				default:
 					continue
 				}
 				card, ok, err := notify.LoadAssetCard(ctx, q, *e.AssetID)
 				if err != nil {
 					return false, err
 				}
-				if ok {
+				if ok && len(card.IPs) > 0 {
 					carded[*e.AssetID] = true
 					cards = append(cards, card)
 				}
