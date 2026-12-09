@@ -484,7 +484,7 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"PUT /api/v1/projects/{id}": "operator", "DELETE /api/v1/projects/{id}": "admin", "POST /api/v1/projects/{id}/scans": "operator", "POST /api/v1/targets/validate": "viewer",
 		"GET /api/v1/scans": "viewer", "GET /api/v1/scans/{id}": "viewer", "POST /api/v1/scans/{id}/cancel": "operator",
 		"GET /api/v1/vulnerabilities": "viewer", "GET /api/v1/vulnerabilities/{id}": "viewer", "PATCH /api/v1/vulnerabilities/{id}": "operator",
-		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer",
+		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer", "GET /api/v1/alerts": "viewer",
 		"GET /api/v1/tools": "viewer", "PATCH /api/v1/tools/{id}": "admin",
 		"GET /api/v1/credentials": "admin", "PUT /api/v1/credentials/{provider}": "admin", "DELETE /api/v1/credentials/{provider}": "admin",
 		"GET /api/v1/notification-channels": "operator", "POST /api/v1/notification-channels": "operator",
@@ -1095,4 +1095,118 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 	if dash["projects"].(map[string]any)["total"] != float64(2) || dash["workers"].(map[string]any)["alive"] != float64(0) {
 		t.Errorf("dashboard: %v %v", dash["projects"], dash["workers"])
 	}
+}
+
+func TestAlerts(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := e.setupAdmin()
+	ctx := context.Background()
+	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Alerting", "targets": []map[string]any{{"value": "alerts.example"}}}).json(t)["id"].(string)
+	other := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Other", "targets": []map[string]any{{"value": "other.example"}}}).json(t)["id"].(string)
+	add := func(project, typ, sev, summary, prev, cur string, baseline bool, age string) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, `INSERT INTO events (id, project_id, type, severity, summary, previous, current, source, baseline, dedup_key, occurred_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb, $6::jsonb, '{}', $7, md5(random()::text), now() - $8::interval)`,
+			project, typ, sev, summary, prev, cur, baseline, age); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(pid, "PORT_OPENED", "medium", "Port 8443 is now open on api.alerts.example", `{"ports":[443]}`, `{"ports":[443,8443]}`, false, "1 hour")
+	add(pid, "IP_ADDRESS_CHANGED", "medium", "api.alerts.example now resolves to 192.0.2.9, 192.0.2.1 (was 192.0.2.1)", `{"addresses":["192.0.2.1"]}`, `{"addresses":["192.0.2.1","192.0.2.9"]}`, false, "2 hours")
+	// An address that only went away is a change, not a new address.
+	add(pid, "IP_ADDRESS_CHANGED", "medium", "www.alerts.example now resolves to 192.0.2.1 (was 192.0.2.1, 192.0.2.2)", `{"addresses":["192.0.2.1","192.0.2.2"]}`, `{"addresses":["192.0.2.1"]}`, false, "2 hours")
+	add(pid, "VULNERABILITY_FOUND", "high", "[high] Exposed panel on https://api.alerts.example", `{}`, `{}`, false, "3 days")
+	add(pid, "HTTP_STATUS_CHANGED", "low", "api.alerts.example now returns HTTP 403 (was 200)", `{"status":200}`, `{"status":403}`, false, "10 days")
+	add(pid, "ASSET_DISCOVERED", "medium", "New subdomain new.alerts.example — found by crtsh", `{}`, `{}`, false, "1 hour")
+	// From the first scan, and of a type that is not an alert: neither is listed.
+	add(pid, "ASSET_DISCOVERED", "medium", "New subdomain first.alerts.example — found by crtsh", `{}`, `{}`, true, "20 days")
+	add(pid, "PORT_OPENED", "medium", "Port 22 is now open on first.alerts.example", `{}`, `{}`, true, "20 days")
+	add(pid, "DNS_RECORD_ADDED", "low", "New DNS record: api.alerts.example A 192.0.2.9", `{}`, `{}`, false, "1 hour")
+	add(other, "PORT_OPENED", "medium", "Port 25 is now open on mail.other.example", `{}`, `{}`, false, "1 hour")
+
+	type alert struct{ Kind, Type, Summary, Severity, ProjectName string }
+	type count struct {
+		Kind                     string
+		LastDay, LastWeek, Total int
+	}
+	get := func(c *client, path string) ([]alert, map[string]count, string) {
+		t.Helper()
+		var out struct {
+			Items []struct {
+				ID, Kind, Type, Summary, Severity string
+				ProjectName                       string `json:"project_name"`
+			} `json:"items"`
+			Next   *string `json:"next_cursor"`
+			Counts []struct {
+				Kind     string `json:"kind"`
+				LastDay  int    `json:"last_day"`
+				LastWeek int    `json:"last_week"`
+				Total    int    `json:"total"`
+			} `json:"counts"`
+		}
+		if err := json.Unmarshal(c.want(200, "GET", path, nil).body, &out); err != nil {
+			t.Fatal(err)
+		}
+		var items []alert
+		for _, i := range out.Items {
+			items = append(items, alert{i.Kind, i.Type, i.Summary, i.Severity, i.ProjectName})
+		}
+		counts := map[string]count{}
+		for _, c := range out.Counts {
+			counts[c.Kind] = count{c.Kind, c.LastDay, c.LastWeek, c.Total}
+		}
+		next := ""
+		if out.Next != nil {
+			next = *out.Next
+		}
+		return items, counts, next
+	}
+	items, counts, _ := get(admin, "/api/v1/alerts?project_id="+pid)
+	kinds := map[string]int{}
+	for _, a := range items {
+		kinds[a.Kind]++
+		if a.ProjectName != "Alerting" || strings.Contains(a.Summary, "first.alerts.example") || strings.Contains(a.Summary, "www.alerts.example") || a.Type == "DNS_RECORD_ADDED" {
+			t.Errorf("not an alert of this project: %+v", a)
+		}
+	}
+	if len(items) != 5 || kinds["new_port"] != 1 || kinds["new_ip"] != 1 || kinds["new_vulnerability"] != 1 || kinds["http_status"] != 1 || kinds["new_subdomain"] != 1 {
+		t.Errorf("alerts: %d %v", len(items), kinds)
+	}
+	want := map[string]count{"new_port": {"new_port", 1, 1, 1}, "new_ip": {"new_ip", 1, 1, 1}, "new_vulnerability": {"new_vulnerability", 0, 1, 1},
+		"http_status": {"http_status", 0, 0, 1}, "new_subdomain": {"new_subdomain", 1, 1, 1}}
+	for k, w := range want {
+		if counts[k] != w {
+			t.Errorf("count of %s = %+v, want %+v", k, counts[k], w)
+		}
+	}
+	// One kind; the counts still cover every kind.
+	items, counts, _ = get(admin, "/api/v1/alerts?project_id="+pid+"&kind=http_status")
+	if len(items) != 1 || items[0].Kind != "http_status" || items[0].Severity != "low" || counts["new_port"].Total != 1 {
+		t.Errorf("kind filter: %+v %+v", items, counts)
+	}
+	// All projects, page by page, without repeats.
+	seen := map[string]bool{}
+	path := "/api/v1/alerts?limit=2"
+	for pages := 0; pages < 10; pages++ {
+		page, c, next := get(admin, path)
+		for _, a := range page {
+			if seen[a.Summary] {
+				t.Errorf("listed twice: %s", a.Summary)
+			}
+			seen[a.Summary] = true
+		}
+		if c["new_port"].Total != 2 {
+			t.Errorf("ports over all projects: %+v", c["new_port"])
+		}
+		if next == "" {
+			break
+		}
+		path = "/api/v1/alerts?limit=2&before=" + next
+	}
+	if len(seen) != 6 || !seen["Port 25 is now open on mail.other.example"] {
+		t.Errorf("all projects: %d alerts %v", len(seen), seen)
+	}
+	admin.want(400, "GET", "/api/v1/alerts?kind=everything", nil)
+	admin.want(400, "GET", "/api/v1/alerts?project_id=not-a-uuid", nil)
+	e.client().want(401, "GET", "/api/v1/alerts", nil)
 }

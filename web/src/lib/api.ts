@@ -255,6 +255,31 @@ export interface WatchEvent {
   baseline: boolean
 }
 
+export type AlertKind = 'new_port' | 'new_ip' | 'new_vulnerability' | 'http_status' | 'new_subdomain'
+
+export interface AlertItem {
+  id: string
+  kind: AlertKind
+  type: string
+  severity: string
+  project_id: string
+  project_name: string
+  asset_id: string | null
+  asset_value: string
+  asset_type: string
+  scan_id: string | null
+  occurred_at: string
+  summary: string
+  previous: Record<string, unknown>
+  current: Record<string, unknown>
+}
+
+export interface AlertList {
+  items: AlertItem[]
+  next_cursor: string | null
+  counts: { kind: AlertKind; title: string; last_day: number; last_week: number; total: number }[]
+}
+
 export interface AssetDetail {
   asset: Asset
   sources: { tool: string; provider: string; first_seen_at: string; last_seen_at: string; observation_count: number }[]

@@ -372,6 +372,24 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Events }
+  /alerts:
+    get:
+      summary: Alerts, newest first, with counts per kind
+      description: >-
+        The changes raised as alerts: a new open port (`new_port`), a new IP address (`new_ip`), a new
+        vulnerability (`new_vulnerability`), a changed HTTP status (`http_status`) and a new subdomain
+        (`new_subdomain`). They are the events of those types from after a project's first scan; an
+        address change counts only when it brought an address the host did not have before. `counts`
+        gives, per kind, the number in the last 24 hours, the last 7 days and in total, regardless of
+        the `kind` filter.
+      parameters:
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: kind, in: query, schema: { type: string, enum: [new_port, new_ip, new_vulnerability, http_status, new_subdomain] } }
+        - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: Alerts with cursor and counts per kind }
+        "400": { $ref: "#/components/responses/Problem" }
   /vulnerabilities:
     get:
       summary: Findings of the vulnerability check (Nuclei), most severe first, with open counts per severity

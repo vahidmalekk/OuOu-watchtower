@@ -1,10 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
-import { Boxes, Cloud, Download, ExternalLink, History, Radar, Search, Server, ShieldCheck } from 'lucide-react'
+import { BellRing, Boxes, Cloud, Download, ExternalLink, Gauge, Globe, History, Network, Plug, Radar, Search, Server, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
 import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextField, cx, td, th, useToast } from '../components/ui'
-import { api, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
+import { api, type AlertItem, type AlertKind, type AlertList, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
 import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
 import { useUser } from '../lib/session'
 import { AssessmentSection, FindingDetails, findingState, severityOrder, TriageDialog } from './Vulns'
@@ -421,6 +421,144 @@ export function EventsPage() {
           </>
         )}
       </Card>
+    </>
+  )
+}
+
+/* ---------- alerts ---------- */
+
+const alertMeta: Record<AlertKind, { label: string; icon: LucideIcon; what: string }> = {
+  new_port: { label: 'New open port', icon: Plug, what: 'A port that was closed in earlier scans is open on a host that was already known.' },
+  new_ip: { label: 'New IP address', icon: Network, what: 'A known host now resolves to an address it did not have before.' },
+  new_vulnerability: { label: 'New vulnerability', icon: ShieldAlert, what: 'The vulnerability check reported a finding for the first time.' },
+  http_status: { label: 'HTTP status changed', icon: Gauge, what: 'A host answers with a different status code, started answering, or stopped.' },
+  new_subdomain: { label: 'New subdomain', icon: Globe, what: 'A hostname that was not known before.' },
+}
+
+/** The addresses a host gained, from an address-change alert. */
+function addedAddresses(a: AlertItem): string[] {
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const before = new Set(list(a.previous.addresses))
+  return list(a.current.addresses).filter((x) => !before.has(x))
+}
+
+export function AlertsPage() {
+  const [f, setF] = useUrlFilters({ project_id: '', kind: '' })
+  const [open, setOpen] = useState<string | null>(null)
+  const q = useInfiniteQuery({
+    queryKey: ['alerts', 'list', f],
+    initialPageParam: '',
+    queryFn: ({ pageParam }) => api<AlertList>('GET', `/alerts?${query(f, { limit: '50', before: pageParam })}`),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    refetchInterval: 15_000,
+  })
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const counts = q.data?.pages[0]?.counts ?? []
+  return (
+    <>
+      <PageHeader
+        title="Alerts"
+        description="The changes worth a look right away: new open ports, new IP addresses, new vulnerabilities, HTTP status changes and new subdomains. Only what changed after a project's first scan is listed. The same alerts are sent to your notification channels, first in the message after each scan."
+      />
+      <ul className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Alerts by kind">
+        {(Object.keys(alertMeta) as AlertKind[]).map((k) => {
+          const c = counts.find((x) => x.kind === k)
+          const m = alertMeta[k]
+          const on = f.kind === k
+          return (
+            <li key={k}>
+              <button
+                type="button"
+                aria-pressed={on}
+                title={m.what}
+                onClick={() => setF({ kind: on ? '' : k })}
+                className={cx('flex w-full flex-col gap-1 rounded-lg border bg-surface p-3 text-left transition-colors hover:bg-raised', on ? 'border-accent ring-1 ring-accent' : 'border-border')}
+              >
+                <span className="flex items-center gap-2 text-[0.8125rem] font-medium">
+                  <m.icon aria-hidden className="size-4 text-muted" />
+                  {m.label}
+                </span>
+                <span className="num font-mono text-2xl font-semibold">{c ? c.last_day : '–'}</span>
+                <span className="text-[0.75rem] text-muted">in the last 24 hours · {c ? c.last_week : '–'} in 7 days · {c ? c.total : '–'} in all</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      <Card flush>
+        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:max-w-2xl">
+          <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
+          <SelectField label="Alert" value={f.kind} onChange={(e) => setF({ kind: e.target.value })}>
+            <option value="">All alerts</option>
+            {(Object.keys(alertMeta) as AlertKind[]).map((k) => (
+              <option key={k} value={k}>{alertMeta[k].label}</option>
+            ))}
+          </SelectField>
+        </div>
+        {q.isPending ? (
+          <div className="p-4"><Skeleton className="h-5 w-full" /></div>
+        ) : q.error ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon={BellRing} title={f.kind || f.project_id ? 'No alerts match' : 'No alerts yet'}>
+            Alerts appear when a scan after a project's first one finds a new open port, a new IP address, a new vulnerability, a changed HTTP status or a new subdomain.
+          </EmptyState>
+        ) : (
+          <>
+            <TableRegion label="Alerts">
+              <table className="w-full border-collapse">
+                <caption className="sr-only">Alerts, newest first</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" className={th}>Time (UTC)</th>
+                    <th scope="col" className={th}>Alert</th>
+                    <th scope="col" className={th}>Host</th>
+                    <th scope="col" className={th}>What happened</th>
+                    <th scope="col" className={th}>Severity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((a) => {
+                    const m = alertMeta[a.kind]
+                    const added = a.kind === 'new_ip' ? addedAddresses(a) : []
+                    return (
+                      <tr key={a.id} className="hover:bg-raised">
+                        <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{utc(a.occurred_at)}</td>
+                        <td className={td + ' whitespace-nowrap'}>
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            {m && <m.icon aria-hidden className="size-4 text-muted" />}
+                            {m?.label ?? a.kind}
+                          </span>
+                        </td>
+                        <th scope="row" className={td + ' min-w-48 text-left font-normal'}>
+                          {a.asset_id && a.asset_value ? (
+                            <button type="button" onClick={() => setOpen(a.asset_id)} className={cx(linkCls, 'font-mono [overflow-wrap:anywhere] text-left')}>{a.asset_value}</button>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                          {!f.project_id && <Link to="/projects/$id" params={{ id: a.project_id }} className="block text-[0.75rem] text-muted underline-offset-2 hover:underline">{a.project_name}</Link>}
+                        </th>
+                        <td className={td}>
+                          {a.summary}
+                          {added.length > 0 && (
+                            <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[0.75rem] text-muted">
+                              New: {added.map((ip) => <Tag key={ip}>{ip}</Tag>)}
+                            </span>
+                          )}
+                          {a.scan_id && <Link to="/scans/$id" params={{ id: a.scan_id }} className={cx(linkCls, 'ml-2 text-[0.75rem]')}>scan<span className="sr-only"> that found this</span></Link>}
+                        </td>
+                        <td className={td}><SeverityBadge severity={a.severity} /></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </TableRegion>
+            <LoadMore shown={rows.length} noun="alerts" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+          </>
+        )}
+      </Card>
+      <AssetDetailDialog id={open} onClose={() => setOpen(null)} onOpen={setOpen} />
     </>
   )
 }

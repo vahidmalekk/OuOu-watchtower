@@ -24,6 +24,7 @@ type Querier interface {
 	CloseOpenToolExecutions(ctx context.Context, arg CloseOpenToolExecutionsParams) error
 	CountAPITokensByUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
+	CountAlerts(ctx context.Context, arg CountAlertsParams) ([]CountAlertsRow, error)
 	CountAssets(ctx context.Context, arg CountAssetsParams) (int64, error)
 	CountNucleiTemplates(ctx context.Context, arg CountNucleiTemplatesParams) (int32, error)
 	CountPendingTelegramSubscribers(ctx context.Context, channelID uuid.UUID) (int64, error)
@@ -104,6 +105,9 @@ type Querier interface {
 	LastVulnScan(ctx context.Context, projectID uuid.UUID) (LastVulnScanRow, error)
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
+	// Alerts are the events of the given types that happened after a project's first scan. An address
+	// change is an alert only when it brought an address the host did not have before.
+	ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListAlertsRow, error)
 	ListAssetObservations(ctx context.Context, assetID uuid.UUID) ([]ListAssetObservationsRow, error)
 	// Open findings of one host that nobody has decided on, most severe first.
 	ListAssetOpenVulnerabilities(ctx context.Context, assetID uuid.UUID) ([]ListAssetOpenVulnerabilitiesRow, error)

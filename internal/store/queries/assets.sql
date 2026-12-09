@@ -158,6 +158,34 @@ WHERE (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_i
 ORDER BY e.id DESC
 LIMIT sqlc.arg(row_limit);
 
+-- name: ListAlerts :many
+-- Alerts are the events of the given types that happened after a project's first scan. An address
+-- change is an alert only when it brought an address the host did not have before.
+SELECT e.id, e.project_id, e.type, e.severity, e.asset_id, e.scan_id, e.occurred_at, e.summary, e.previous, e.current,
+       p.name AS project_name, COALESCE(a.value, '')::text AS asset_value, COALESCE(a.type, '')::text AS asset_type
+FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN assets a ON a.id = e.asset_id
+WHERE e.baseline = false
+  AND e.type = ANY(sqlc.arg(types)::text[])
+  AND (e.type <> 'IP_ADDRESS_CHANGED'
+       OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
+  AND (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(before)::uuid IS NULL OR e.id < sqlc.narg(before)::uuid)
+ORDER BY e.id DESC
+LIMIT sqlc.arg(row_limit);
+
+-- name: CountAlerts :many
+SELECT e.type,
+       (count(*) FILTER (WHERE e.occurred_at > now() - interval '24 hours'))::int AS last_day,
+       (count(*) FILTER (WHERE e.occurred_at > now() - interval '7 days'))::int AS last_week,
+       count(*)::int AS total
+FROM events e
+WHERE e.baseline = false
+  AND e.type = ANY(sqlc.arg(types)::text[])
+  AND (e.type <> 'IP_ADDRESS_CHANGED'
+       OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
+  AND (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_id)::uuid)
+GROUP BY e.type;
+
 -- name: CountRecentEvents :one
 SELECT count(*)::int FROM events WHERE occurred_at > now() - interval '24 hours' AND baseline = false AND type NOT LIKE 'SCAN_%';
 

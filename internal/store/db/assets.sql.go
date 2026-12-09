@@ -86,6 +86,57 @@ func (q *Queries) AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]Ass
 	return items, nil
 }
 
+const countAlerts = `-- name: CountAlerts :many
+SELECT e.type,
+       (count(*) FILTER (WHERE e.occurred_at > now() - interval '24 hours'))::int AS last_day,
+       (count(*) FILTER (WHERE e.occurred_at > now() - interval '7 days'))::int AS last_week,
+       count(*)::int AS total
+FROM events e
+WHERE e.baseline = false
+  AND e.type = ANY($1::text[])
+  AND (e.type <> 'IP_ADDRESS_CHANGED'
+       OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
+  AND ($2::uuid IS NULL OR e.project_id = $2::uuid)
+GROUP BY e.type
+`
+
+type CountAlertsParams struct {
+	Types     []string
+	ProjectID *uuid.UUID
+}
+
+type CountAlertsRow struct {
+	Type     string
+	LastDay  int32
+	LastWeek int32
+	Total    int32
+}
+
+func (q *Queries) CountAlerts(ctx context.Context, arg CountAlertsParams) ([]CountAlertsRow, error) {
+	rows, err := q.db.Query(ctx, countAlerts, arg.Types, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountAlertsRow
+	for rows.Next() {
+		var i CountAlertsRow
+		if err := rows.Scan(
+			&i.Type,
+			&i.LastDay,
+			&i.LastWeek,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countAssets = `-- name: CountAssets :one
 SELECT count(*) FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
@@ -372,6 +423,84 @@ func (q *Queries) InsertObservation(ctx context.Context, arg InsertObservationPa
 		arg.Attributes,
 	)
 	return err
+}
+
+const listAlerts = `-- name: ListAlerts :many
+SELECT e.id, e.project_id, e.type, e.severity, e.asset_id, e.scan_id, e.occurred_at, e.summary, e.previous, e.current,
+       p.name AS project_name, COALESCE(a.value, '')::text AS asset_value, COALESCE(a.type, '')::text AS asset_type
+FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN assets a ON a.id = e.asset_id
+WHERE e.baseline = false
+  AND e.type = ANY($1::text[])
+  AND (e.type <> 'IP_ADDRESS_CHANGED'
+       OR NOT COALESCE(e.current -> 'addresses', '[]'::jsonb) <@ COALESCE(e.previous -> 'addresses', '[]'::jsonb))
+  AND ($2::uuid IS NULL OR e.project_id = $2::uuid)
+  AND ($3::uuid IS NULL OR e.id < $3::uuid)
+ORDER BY e.id DESC
+LIMIT $4
+`
+
+type ListAlertsParams struct {
+	Types     []string
+	ProjectID *uuid.UUID
+	Before    *uuid.UUID
+	RowLimit  int32
+}
+
+type ListAlertsRow struct {
+	ID          uuid.UUID
+	ProjectID   uuid.UUID
+	Type        string
+	Severity    string
+	AssetID     *uuid.UUID
+	ScanID      *uuid.UUID
+	OccurredAt  time.Time
+	Summary     string
+	Previous    []byte
+	Current     []byte
+	ProjectName string
+	AssetValue  string
+	AssetType   string
+}
+
+// Alerts are the events of the given types that happened after a project's first scan. An address
+// change is an alert only when it brought an address the host did not have before.
+func (q *Queries) ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listAlerts,
+		arg.Types,
+		arg.ProjectID,
+		arg.Before,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertsRow
+	for rows.Next() {
+		var i ListAlertsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Type,
+			&i.Severity,
+			&i.AssetID,
+			&i.ScanID,
+			&i.OccurredAt,
+			&i.Summary,
+			&i.Previous,
+			&i.Current,
+			&i.ProjectName,
+			&i.AssetValue,
+			&i.AssetType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAssetObservations = `-- name: ListAssetObservations :many

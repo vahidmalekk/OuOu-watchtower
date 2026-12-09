@@ -200,6 +200,29 @@ How to read an asset:
 | In scope / Out of scope / Excluded | Whether it matches your targets. A CDN name or an IP address a host points to is *out of scope* unless you add it as a target |
 | Inactive | DNS said "no such name" in the configured number of consecutive complete scans. It is kept for history and becomes active again if it returns |
 
+### Alerts
+
+The **Alerts** page lists the five changes that usually need a look right away, newest first:
+
+| Alert | When it is raised |
+|---|---|
+| New open port | A port is open on a host whose ports were already scanned before and it was not open then |
+| New IP address | A host that was already resolving now has an address it did not have before |
+| New vulnerability | The vulnerability check reports a finding for the first time |
+| HTTP status changed | A host answers with a different status code, starts answering, or stops |
+| New subdomain | A hostname that was not known before |
+
+Only what changes after a project's first scan is an alert (the first scan is the starting point), except
+vulnerabilities, which are always reported. The buttons at the top show how many alerts of each kind there
+were in the last 24 hours, in 7 days and in all; click one to see only that kind. Click a host for its details.
+
+The same alerts are sent to Telegram, Mattermost and webhook channels: the message after each scan starts
+with a block **🚨 ALERTS** in this order, followed by **OTHER CHANGES**. What a channel receives still
+follows its settings (Notifications page): its event types, its minimum severity — a changed status code
+is "low" — and, for vulnerabilities, its own vulnerability threshold (default "medium", so informational
+findings are not sent unless you lower it). On Telegram, new subdomains that resolve arrive as their own
+messages instead of in the block.
+
 ## 8. What triggers a notification
 
 One message per scan and channel, listing the changes that match the channel's filters: new subdomains,

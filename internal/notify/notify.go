@@ -28,6 +28,33 @@ var EventTypes = []string{"ASSET_DISCOVERED", "ASSET_REDISCOVERED", "ASSET_VERIF
 // event-type selection.
 var VulnEventTypes = []string{"VULNERABILITY_FOUND", "VULNERABILITY_RESOLVED"}
 
+// AlertKind is one of the changes that are raised as an alert: shown on the Alerts page and listed
+// first, under their own heading, in the message a channel gets after a scan.
+type AlertKind struct {
+	Kind  string // name in the API and the UI
+	Type  string // the event type behind it
+	Title string
+}
+
+// AlertKinds lists the alerts in the order they are presented.
+var AlertKinds = []AlertKind{
+	{"new_port", "PORT_OPENED", "New open port"},
+	{"new_ip", "IP_ADDRESS_CHANGED", "New IP address"},
+	{"new_vulnerability", "VULNERABILITY_FOUND", "New vulnerability"},
+	{"http_status", "HTTP_STATUS_CHANGED", "HTTP status changed"},
+	{"new_subdomain", "ASSET_DISCOVERED", "New subdomain"},
+}
+
+// IsAlertType reports whether events of this type are alerts.
+func IsAlertType(t string) bool {
+	for _, k := range AlertKinds {
+		if k.Type == t {
+			return true
+		}
+	}
+	return false
+}
+
 // AllEventTypes is every type an event can have.
 var AllEventTypes = append(append([]string{}, VulnEventTypes...), EventTypes...)
 
@@ -130,11 +157,32 @@ func ScanDigest(project, scanState string, at time.Time, events []db.ListEventsR
 	var b strings.Builder
 	fmt.Fprintf(&b, "WATCHTOWER | %d %s in %s\n", total, noun, project)
 	fmt.Fprintf(&b, "Scan finished %s UTC (%s)\n", at.Format("2006-01-02 15:04"), strings.ToLower(strings.ReplaceAll(scanState, "_", " ")))
-	lines := 0
+	// Alerts come first, under their own heading; everything else follows.
+	var order []string
+	alerts, others := 0, 0
+	for _, k := range AlertKinds {
+		order = append(order, k.Type)
+		alerts += len(groups[k.Type])
+	}
 	for _, t := range AllEventTypes {
+		if !IsAlertType(t) {
+			order = append(order, t)
+			others += len(groups[t])
+		}
+	}
+	if alerts > 0 {
+		fmt.Fprintf(&b, "\n🚨 ALERTS (%d)\n", alerts)
+	}
+	lines := 0
+	otherHeading := alerts > 0 && others > 0
+	for _, t := range order {
 		items := groups[t]
 		if len(items) == 0 {
 			continue
+		}
+		if otherHeading && !IsAlertType(t) {
+			fmt.Fprintf(&b, "\nOTHER CHANGES (%d)\n", others)
+			otherHeading = false
 		}
 		fmt.Fprintf(&b, "\n%s (%d)\n", typeTitles[t], len(items))
 		for i, e := range items {

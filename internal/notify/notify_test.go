@@ -76,7 +76,7 @@ func TestScanDigestAttachesNucleiReportToNewSubdomains(t *testing.T) {
 		c: {},
 	}
 	got := ScanDigest("Example", "COMPLETED", time.Date(2026, 12, 7, 11, 45, 0, 0, time.UTC), events, reports)
-	want := "WATCHTOWER | 4 changes in Example\nScan finished 2026-12-07 11:45 UTC (completed)\n\n" +
+	want := "WATCHTOWER | 4 changes in Example\nScan finished 2026-12-07 11:45 UTC (completed)\n\n🚨 ALERTS (4)\n\n" +
 		"Vulnerabilities found (1)\n- High: Exposed .git — https://old.example.com/.git/config\n\n" +
 		"New assets (3)\n- New subdomain a.example.com — found by subfinder\n  Nuclei: 2 finding(s)\n    [critical] RCE — https://a.example.com\n    [info] nginx version — https://a.example.com\n" +
 		"- New subdomain b.example.com — found by subfinder\n  Nuclei: no findings\n" +
@@ -93,7 +93,7 @@ func TestScanDigest(t *testing.T) {
 		{Type: "ASSET_DISCOVERED", Summary: "New subdomain a.example.com — found by subfinder (crtsh)"},
 	}
 	got := ScanDigest("Example", "COMPLETED", time.Date(2026, 12, 7, 11, 45, 0, 0, time.UTC), events, nil)
-	want := "WATCHTOWER | 3 changes in Example\nScan finished 2026-12-07 11:45 UTC (completed)\n\nNew assets (2)\n- New subdomain a.example.com — found by subfinder (crtsh)\n- New subdomain b.example.com — found by subfinder (crtsh)\n\nIP address changes (1)\n- api.example.com now resolves to 192.0.2.99 (was 192.0.2.20)"
+	want := "WATCHTOWER | 3 changes in Example\nScan finished 2026-12-07 11:45 UTC (completed)\n\n🚨 ALERTS (3)\n\nIP address changes (1)\n- api.example.com now resolves to 192.0.2.99 (was 192.0.2.20)\n\nNew assets (2)\n- New subdomain a.example.com — found by subfinder (crtsh)\n- New subdomain b.example.com — found by subfinder (crtsh)"
 	if got != want {
 		t.Errorf("digest:\n%s\n--- want:\n%s", got, want)
 	}
@@ -239,5 +239,42 @@ func TestValidateDestination(t *testing.T) {
 func TestBackoff(t *testing.T) {
 	if Backoff(1) != 30*time.Second || Backoff(2) != time.Minute || Backoff(4) != 4*time.Minute || Backoff(50) != 30*time.Minute {
 		t.Errorf("backoff: %v %v %v %v", Backoff(1), Backoff(2), Backoff(4), Backoff(50))
+	}
+}
+
+func TestScanDigestListsAlertsFirst(t *testing.T) {
+	events := []db.ListEventsRow{ // newest first
+		{Type: "TOOL_FAILED", Summary: "subfinder (example.com) did not complete: failed"},
+		{Type: "ASSET_DISCOVERED", Summary: "New subdomain new.example.com — found by crtsh"},
+		{Type: "HTTP_STATUS_CHANGED", Summary: "shop.example.com now returns HTTP 403 (was 200)"},
+		{Type: "VULNERABILITY_FOUND", Summary: "[high] Exposed admin panel on https://a.example.com"},
+		{Type: "DNS_RECORD_REMOVED", Summary: "DNS record removed: old.example.com A 192.0.2.7"},
+		{Type: "IP_ADDRESS_CHANGED", Summary: "api.example.com now resolves to 192.0.2.99 (was 192.0.2.20)"},
+		{Type: "PORT_OPENED", Summary: "Port 8443 is now open on api.example.com (usually https-alt)"},
+	}
+	got := ScanDigest("Example", "PARTIALLY_COMPLETED", time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), events, nil)
+	want := "WATCHTOWER | 7 changes in Example\nScan finished 2026-12-10 09:00 UTC (partially completed)\n" +
+		"\n🚨 ALERTS (5)\n" +
+		"\nPorts opened (1)\n- Port 8443 is now open on api.example.com (usually https-alt)\n" +
+		"\nIP address changes (1)\n- api.example.com now resolves to 192.0.2.99 (was 192.0.2.20)\n" +
+		"\nVulnerabilities found (1)\n- [high] Exposed admin panel on https://a.example.com\n" +
+		"\nHTTP status changes (1)\n- shop.example.com now returns HTTP 403 (was 200)\n" +
+		"\nNew assets (1)\n- New subdomain new.example.com — found by crtsh\n" +
+		"\nOTHER CHANGES (2)\n" +
+		"\nDNS records removed (1)\n- DNS record removed: old.example.com A 192.0.2.7\n" +
+		"\nTool failures (1)\n- subfinder (example.com) did not complete: failed"
+	if got != want {
+		t.Errorf("digest:\n%s\n--- want:\n%s", got, want)
+	}
+	// Without alerts there is no alert heading and no "other" heading either.
+	quiet := ScanDigest("Example", "COMPLETED", time.Now(), events[4:5], nil)
+	if strings.Contains(quiet, "ALERTS") || strings.Contains(quiet, "OTHER CHANGES") || !strings.Contains(quiet, "DNS records removed (1)") {
+		t.Errorf("digest without alerts:\n%s", quiet)
+	}
+	// Every alert kind maps to a known event type.
+	for _, k := range AlertKinds {
+		if typeTitles[k.Type] == "" || !IsAlertType(k.Type) {
+			t.Errorf("alert kind %s has no event type title", k.Kind)
+		}
 	}
 }

@@ -420,6 +420,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
     name servers reachable only over IPv6 (IPv4 addresses only are used); the new UI parts in the
     browser test suite.
 
+- **2026-12-10, owner request — alerts:** five alert kinds (`notify.AlertKinds`: new open port, new
+  IP address, new vulnerability, HTTP status changed, new subdomain) over the existing events;
+  `GET /api/v1/alerts` (non-baseline events of those types, an address change only when it added an
+  address, counts per kind for 24 hours / 7 days / all); an **Alerts** page; the scan message of every
+  channel lists the alerts first under "🚨 ALERTS", then "OTHER CHANGES". Telegram sends a subdomain
+  card only for a name that resolves, and sends it later when the name first resolves. **Verified:** Go
+  tests (digest layout, API endpoint with filters, counts, paging and access control, card rules).
+  **Not verified:** the page in the browser test suite; a real delivery of the new layout.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
