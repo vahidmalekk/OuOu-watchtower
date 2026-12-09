@@ -23,9 +23,24 @@ function hostLink(a: { value: string; type: string; profile?: HostProfile | null
 }
 
 /** A link that looks like a small button and opens the host's web page in a new tab. */
-function OpenHostLink({ a, label = 'Open' }: { a: { value: string; type: string; profile?: HostProfile | null }; label?: string }) {
+function OpenHostLink({ a, label = 'Open', compact }: { a: { value: string; type: string; profile?: HostProfile | null }; label?: string; compact?: boolean }) {
   const href = hostLink(a)
   if (!href) return null
+  if (compact) {
+    // A small icon right after the hostname: it takes no column of its own.
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={`Open ${href} in a new tab`}
+        className="ml-1.5 inline-flex size-6 shrink-0 items-center justify-center rounded align-middle text-muted transition-colors hover:bg-raised hover:text-text"
+      >
+        <ExternalLink aria-hidden className="size-3.5" />
+        <span className="sr-only">Open {a.value} in a new tab</span>
+      </a>
+    )
+  }
   return (
     <a
       href={href}
@@ -1136,6 +1151,7 @@ export function AssetsPage() {
                         <button type="button" onClick={() => setOpen(a.id)} aria-label={a.value} className={cx(linkCls, 'font-mono [overflow-wrap:anywhere] text-left')}>
                           {a.type === 'dns_record' && typeof a.attributes.host === 'string' ? a.attributes.host : a.value}
                         </button>
+                        <OpenHostLink a={a} compact />
                         {!f.project_id && <span className="block text-[0.75rem] text-muted">{a.project_name}</span>}
                       </th>
                       {showRecord && (
@@ -1166,7 +1182,6 @@ export function AssetsPage() {
                       <td className={td}><StatusBadge status={a.scope_status} /></td>
                       <td className={td + ' text-right whitespace-nowrap'}>
                         <span className="inline-flex items-center justify-end gap-2">
-                        <OpenHostLink a={a} />
                         {canOperate && a.scope_status === 'out_of_scope' && (a.type === 'subdomain' || a.type === 'root_domain') && (
                           <Button size="sm" icon={Radar} onClick={() => setPromoting(a)} aria-label={`Add ${a.value} to the scope and scan it`}>
                             Scan this
