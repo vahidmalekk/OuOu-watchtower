@@ -51,7 +51,7 @@ const listProbeHosts = `-- name: ListProbeHosts :many
 SELECT a.id, a.type, a.value, a.generation, hp.ips, hp.cdn_checked, hp.cdn_name, hp.http_checked_at, hp.http_up, hp.http_status,
        hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints
 FROM assets a JOIN host_profiles hp ON hp.asset_id = a.id
-WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain') AND a.scope_status = 'in_scope'
+WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain', 'ip_address') AND a.scope_status = 'in_scope'
   AND a.status = 'active' AND a.verification = 'verified' AND cardinality(hp.ips) > 0
 ORDER BY a.value
 `

@@ -186,3 +186,32 @@ func TestBarePrefixGetsAHelpfulError(t *testing.T) {
 		t.Errorf("garbage must keep the plain error: %v", err)
 	}
 }
+
+func TestAddressesOfIPAndRangeTargets(t *testing.T) {
+	sc := New([]Target{
+		{Type: TypeIP, Value: "203.0.113.50"},
+		{Type: TypeIP, Value: "2001:db8::1"},
+		{Type: TypeCIDR, Value: "198.51.100.0/29"},
+		{Type: TypeCIDR, Value: "203.0.113.48/30"}, // holds the single address above
+		{Type: TypeCIDR, Value: "192.0.2.6/31"},    // a point-to-point pair: both addresses are hosts
+		{Type: TypeRootDomain, Value: "example.com", IncludeSubdomains: true},
+	}, []Exclusion{{Kind: "ip", Value: "198.51.100.3"}, {Kind: "cidr", Value: "198.51.100.4/31"}})
+	single, ranged, truncated, v6 := sc.Addresses(0)
+	if got := strings.Join(single, ","); got != "203.0.113.50" {
+		t.Errorf("single = %s", got)
+	}
+	// /29: .1-.6 are hosts; .3, .4 and .5 are excluded. /30: .49 and .50, the latter already listed.
+	if got := strings.Join(ranged, ","); got != "198.51.100.1,198.51.100.2,198.51.100.6,203.0.113.49,192.0.2.6,192.0.2.7" {
+		t.Errorf("ranged = %s", got)
+	}
+	if truncated || v6 != 1 {
+		t.Errorf("truncated=%v ipv6=%d", truncated, v6)
+	}
+	single, ranged, truncated, _ = sc.Addresses(3)
+	if len(single)+len(ranged) != 3 || !truncated {
+		t.Errorf("limit 3: %v %v truncated=%v", single, ranged, truncated)
+	}
+	if s, r, _, _ := New([]Target{{Type: TypeRootDomain, Value: "example.com"}}, nil).Addresses(0); len(s)+len(r) != 0 {
+		t.Errorf("a project without address targets: %v %v", s, r)
+	}
+}

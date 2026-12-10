@@ -163,6 +163,24 @@ ports under "Scan exactly these ports".
 host in a new browser tab: the address the HTTP probe found, or `https://` plus the name if it has not
 answered a probe. The request comes from your own browser, not from Watchtower.
 
+### IP address and range targets
+
+A project's targets can be IP addresses and address ranges (CIDR), alone or next to domains. They are
+scanned directly, without any DNS step, so the project must permit probing (the port scan or the HTTP
+probe ticked):
+
+- A **single address** is a host from the start: its ports are scanned, its web pages are requested, a
+  screenshot is taken and, if the project permits it, Nuclei checks it.
+- In a **range**, every address is port-scanned (not the range's network and broadcast address, and not
+  what you excluded). An address becomes a host when a port is open on it, and is then probed like a
+  single address; a new one in a later scan is reported as a new host.
+- A project with only addresses runs no subdomain or DNS tool. Addresses are scanned over IPv4; the
+  limit of hosts per scan (Workers → Usage limits) also bounds how many addresses of a range are scanned.
+
+Find them under Assets with **Type → IP address**. An address that one of your hostnames merely
+resolves to is listed there too, as out of scope: it is not probed on its own unless you add it as a
+target.
+
 ### Virtual hosts
 
 A web server can serve many sites on one address and picks the site by the name in the request. The

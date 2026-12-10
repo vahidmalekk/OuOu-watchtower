@@ -128,6 +128,9 @@ type run struct {
 	assets    map[string]db.Asset
 	seen      map[string]bool
 	wildcard  map[string]map[string]bool // seed -> wildcard answer addresses
+	// ipSingles are the authorized single addresses and ipRanged the members of authorized ranges
+	// (IPv4). They are scanned directly: no name is involved.
+	ipSingles, ipRanged []string
 	// auth holds, per authorized hostname, the addresses of the name servers that answer
 	// authoritatively for its zone. Empty for a domain: the configured resolvers are used.
 	auth map[string][]string
@@ -262,8 +265,34 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	}
 	seeds := x.scope.Seeds()
 	hosts := x.scope.Hosts()
-	if len(hosts) == 0 {
-		return nil, errors.New("the project has no domain targets in scope; subdomain and DNS discovery need at least one domain")
+	var moreAddrs bool
+	var ipv6 int
+	x.ipSingles, x.ipRanged, moreAddrs, ipv6 = x.scope.Addresses(x.Cfg.MaxHostsPerScan)
+	hasAddrs := len(x.ipSingles)+len(x.ipRanged) > 0
+	switch {
+	case len(hosts) == 0 && !hasAddrs && ipv6 > 0:
+		return nil, errors.New("the project has only IPv6 address targets; addresses are scanned over IPv4 only")
+	case len(hosts) == 0 && !hasAddrs:
+		return nil, errors.New("the project has no target in scope: add a domain, an IP address or an address range")
+	case len(hosts) == 0 && int(x.project.MaxIntrusiveness) < tools.Probe:
+		// An address has no DNS to look at: the only way to learn anything about it is to connect to it.
+		return nil, errors.New("the project has only IP address targets, and those can only be scanned by connecting to them: switch on the port scan (naabu) or the HTTP probe (httpx) for this project")
+	}
+	if moreAddrs {
+		x.warn("the address ranges hold more than %d addresses; only the first %d are scanned (limit per scan)", x.Cfg.MaxHostsPerScan, x.Cfg.MaxHostsPerScan)
+	}
+	if ipv6 > 0 && hasAddrs {
+		x.warn("%d IPv6 target(s) are not scanned: addresses are scanned over IPv4 only", ipv6)
+	}
+	// An authorized single address is a host from the start, like an authorized hostname: it is
+	// probed even if the port scan finds nothing on it. Members of a range become hosts when the
+	// port scan finds something open on them (see runPorts).
+	if int(x.project.MaxIntrusiveness) >= tools.Probe {
+		for _, ip := range x.ipSingles {
+			if _, err := x.addressHost(ctx, ip, "", true); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Authorized hostnames are assets from the start, so they are resolved and monitored too.
 	for _, h := range hosts {
@@ -294,7 +323,7 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	sub, _ := tools.Lookup("subfinder")
 	dnsx, _ := tools.Lookup("dnsx")
 	brute, _ := tools.Lookup("dnsx-bruteforce")
-	if x.cfg["dnsx"].Bool("authoritative") {
+	if len(hosts) > 0 && x.cfg["dnsx"].Bool("authoritative") {
 		add("nameservers", dnsx, "find the domains' own name servers")
 	}
 	if len(seeds) > 0 {
@@ -310,15 +339,20 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 		add("amass", amass, s)
 		add("brute", brute, s)
 	}
-	add("records", dnsx, "resolve hostnames")
-	add("liveness", dnsx, "confirm missing names")
+	// DNS steps need names; a project of addresses alone goes straight to probing.
+	if len(hosts) > 0 {
+		add("records", dnsx, "resolve hostnames")
+		add("liveness", dnsx, "confirm missing names")
+	}
 	// Active probing (level 2): planned only when the project permits it, see usable().
 	naabu, _ := tools.Lookup("naabu")
 	httpx, _ := tools.Lookup("httpx")
 	add("ports", naabu, "scan open ports")
 	add("http", httpx, "probe HTTP")
 	vh, _ := tools.Lookup("vhost")
-	add("vhost", vh, "look for virtual hosts")
+	if len(hosts) > 0 { // there is no name to try without a domain
+		add("vhost", vh, "look for virtual hosts")
+	}
 	shot, _ := tools.Lookup("screenshot")
 	add("screenshot", shot, "take screenshots")
 	// Vulnerability checks (level 3): templates are updated first, every time.
@@ -2461,7 +2495,12 @@ func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 	}
 	out := rows[:0]
 	for _, r := range rows {
-		if x.scope.ClassifyHost(r.Value) != scope.InScope {
+		if r.Type == "ip_address" {
+			// An address is probed on its own only when it is itself an authorized target.
+			if a, err := netip.ParseAddr(r.Value); err != nil || x.scope.ClassifyAddr(a) != scope.InScope {
+				continue
+			}
+		} else if x.scope.ClassifyHost(r.Value) != scope.InScope {
 			continue
 		}
 		internal := false
@@ -2509,11 +2548,21 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			byIP[ip] = append(byIP[ip], r.Value)
 		}
 	}
-	if len(targets) == 0 {
+	// The members of authorized ranges that are not hosts yet are scanned as well: whatever answers
+	// becomes a host afterwards.
+	sweep := map[string]bool{}
+	for _, ip := range x.ipRanged {
+		if len(byIP[ip]) == 0 && !sweep[ip] {
+			sweep[ip] = true
+			addrs = append(addrs, ip)
+		}
+	}
+	if len(addrs) == 0 {
 		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "No host to scan: every verified host is behind a CDN/WAF or on an internal address.")
 		return
 	}
 	found := map[string]map[int32]bool{}
+	sweepFound := map[string]map[int32]bool{}
 	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
 		return tools.NaabuInvocation(x.Cfg.BinDir, dir, addrs, x.cfg["naabu"])
 	}, func(line []byte) bool {
@@ -2529,6 +2578,15 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			ip = a.Unmap().String()
 		}
 		hosts := byIP[ip]
+		if len(hosts) == 0 && sweep[ip] {
+			x.mu.Lock()
+			if sweepFound[ip] == nil {
+				sweepFound[ip] = map[int32]bool{}
+			}
+			sweepFound[ip][int32(f.Port)] = true
+			x.mu.Unlock()
+			return true
+		}
 		if len(hosts) == 0 {
 			return false // the tool reported something it was not asked about
 		}
@@ -2548,6 +2606,33 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 	if len(found) == 0 && hadPorts {
 		x.warn("the port scan found no open port on any host although ports were open before; treated as a scanner failure, nothing was changed")
 		return
+	}
+	// Addresses of a range that answered: each becomes a host with the ports that are open on it.
+	for _, ip := range keysOf(sweepFound) {
+		ports := make([]int32, 0, len(sweepFound[ip]))
+		for port := range sweepFound[ip] {
+			ports = append(ports, port)
+		}
+		sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+		a, err := x.addressHost(ctx, ip, p.tool, false)
+		if err != nil {
+			x.log.Error("could not store an address", "error", err.Error())
+			continue
+		}
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(nil, "", ports), AssetID: a.ID}); err != nil {
+			x.log.Error("could not store open ports", "error", err.Error())
+		}
+		list := make([]string, len(ports))
+		for i, port := range ports {
+			list[i] = fmt.Sprint(port)
+		}
+		x.event(ctx, "ASSET_DISCOVERED", "medium", &a, fmt.Sprintf("New host %s — answers on port %s", ip, strings.Join(list, ", ")), nil,
+			map[string]any{"type": a.Type, "value": ip, "scope_status": scope.InScope, "ports": ports}, map[string]any{"module": p.module, "tool": p.tool}, "")
+		x.count("address_hosts_found", 1)
+		x.count("open_ports", len(ports))
+	}
+	if len(sweep) > 0 {
+		x.count("addresses_swept", len(sweep))
 	}
 	for _, host := range targets {
 		r := byHost[host]
@@ -2582,6 +2667,40 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 		x.count("open_ports", len(ports))
 	}
 	x.count("hosts_port_scanned", len(targets))
+}
+
+func keysOf(m map[string]map[int32]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// addressHost makes an authorized IP address a host that the probing steps work on: an in-scope,
+// verified asset whose profile says it points at itself. tool, when set, is recorded as the tool
+// that found it; target marks an address that is itself a target of the project.
+func (x *run) addressHost(ctx context.Context, ip, tool string, target bool) (db.Asset, error) {
+	var attrs map[string]any
+	if target {
+		attrs = map[string]any{"target": true}
+	}
+	a, _, err := x.ensureAsset(ctx, "ip_address", ip, scope.InScope, attrs, false)
+	if err != nil {
+		return db.Asset{}, err
+	}
+	if err := x.Q.MarkAssetVerified(ctx, a.ID); err != nil {
+		return db.Asset{}, err
+	}
+	if tool != "" {
+		_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: a.ID, ToolID: tool, Provider: ""})
+	}
+	cdn := tools.MatchCDN([]string{ip}, x.cfg["dnsx"].List("extra_cdn_ranges"))
+	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: a.ID, ProjectID: x.project.ID, Ips: []string{ip}, CdnChecked: true, CdnName: truncate(cdn, 60)}); err != nil {
+		return db.Asset{}, err
+	}
+	return a, nil
 }
 
 func serviceHint(port int32) string {

@@ -486,6 +486,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   per-project chart data); the chart box in Chrome with stand-in numbers. **Not verified:** a real scan
   with redirects followed.
 
+- **2026-12-10, owner report — address targets could not be scanned:** a project with only IP or
+  CIDR targets failed with "no domain targets". Now `scope.Addresses` lists the authorized IPv4
+  addresses; a single address is a host from the start (`addressHost`), range members are port-scanned
+  and become hosts when a port is open (`ASSET_DISCOVERED`); the DNS steps and the virtual host scan
+  are planned only when the project has a hostname; `ListProbeHosts` and the assessment report include
+  address hosts. A project of addresses alone that does not permit probing fails with a message that
+  says what to switch on. **Verified:** Go tests (address-only project over two scans, mixed project,
+  range expansion with exclusions). IPv6 targets are not scanned (stated in a warning).
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

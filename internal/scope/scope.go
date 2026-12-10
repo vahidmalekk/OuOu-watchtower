@@ -353,6 +353,48 @@ func (s *Scope) ClassifyAddr(a netip.Addr) string {
 	return OutOfScope
 }
 
+// Addresses returns the authorized IPv4 addresses that can be probed directly: the single-address
+// targets, and the members of the authorized ranges (without a range's network and broadcast
+// address, and without anything excluded). At most limit addresses are returned in total; truncated
+// reports whether the ranges hold more. ipv6 counts the IPv6 targets, which are not probed.
+func (s *Scope) Addresses(limit int) (single, ranged []string, truncated bool, ipv6 int) {
+	seen := map[netip.Addr]bool{}
+	for _, a := range s.addrs {
+		if !a.Is4() {
+			ipv6++
+			continue
+		}
+		if seen[a] || s.ClassifyAddr(a) != InScope {
+			continue
+		}
+		seen[a] = true
+		single = append(single, a.String())
+	}
+	for _, p := range s.prefixes {
+		if !p.Addr().Is4() {
+			ipv6++
+			continue
+		}
+		first := p.Masked().Addr()
+		hostBits := 32 - p.Bits()
+		for a, n := first, uint64(0); p.Contains(a) && n < 1<<uint(hostBits); a, n = a.Next(), n+1 {
+			// In a range of four or more, the first and last address are the network and broadcast address.
+			if hostBits >= 2 && (n == 0 || n == 1<<uint(hostBits)-1) {
+				continue
+			}
+			if seen[a] || s.ClassifyAddr(a) != InScope {
+				continue
+			}
+			if limit > 0 && len(single)+len(ranged) >= limit {
+				return single, ranged, true, ipv6
+			}
+			seen[a] = true
+			ranged = append(ranged, a.String())
+		}
+	}
+	return single, ranged, false, ipv6
+}
+
 // Seeds returns the domains that subdomain enumeration may start from.
 func (s *Scope) Seeds() []string {
 	var out []string

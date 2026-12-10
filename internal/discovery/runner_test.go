@@ -653,7 +653,7 @@ func TestPatternExclusionsApplyToNewAndAlreadyStoredNames(t *testing.T) {
 func (h *harness) profile(projectID uuid.UUID, host string) db.HostProfile {
 	h.t.Helper()
 	var id uuid.UUID
-	if err := h.pool.QueryRow(context.Background(), `SELECT id FROM assets WHERE project_id=$1 AND value=$2 AND type IN ('subdomain','root_domain')`, projectID, host).Scan(&id); err != nil {
+	if err := h.pool.QueryRow(context.Background(), `SELECT id FROM assets WHERE project_id=$1 AND value=$2 AND type IN ('subdomain','root_domain','ip_address')`, projectID, host).Scan(&id); err != nil {
 		h.t.Fatalf("asset %s: %v", host, err)
 	}
 	p, err := h.q.GetHostProfile(context.Background(), id)
@@ -1847,5 +1847,144 @@ func TestHTTPProbeReportsThePageARedirectLeadsTo(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("a status change after the redirect was followed must be reported: %v", h.events(p.ID, &s3.ID, false))
+	}
+}
+
+// addressProject creates a project whose targets are addresses and ranges (no domain).
+func (h *harness) addressProject(name string, intrusive int32, targets map[string]string, toolsOn map[string]bool) db.Project {
+	h.t.Helper()
+	ctx := context.Background()
+	p, err := h.q.CreateProject(ctx, db.CreateProjectParams{ID: uuid.Must(uuid.NewV7()), Name: name, Slug: strings.ToLower(name), Tags: []string{},
+		Timezone: "UTC", MaxIntrusiveness: intrusive, InactiveAfterMisses: 3})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for value, typ := range targets {
+		if err := h.q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Type: typ, Value: value}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for id, on := range toolsOn {
+		if err := h.q.InsertProjectTool(ctx, db.InsertProjectToolParams{ProjectID: p.ID, ToolID: id, Enabled: on}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return p
+}
+
+func TestProjectOfAddressesIsScannedWithoutDNS(t *testing.T) {
+	h := newHarness(t)
+	// One single address and one small range, the way a user enters "203.0.113.50" and "198.51.100.0/29".
+	p := h.addressProject("Addrs", 2, map[string]string{"203.0.113.50": "ip_address", "198.51.100.0/29": "cidr"},
+		map[string]bool{"subfinder": false, "crtsh": false, "wayback": false, "amass": false, "dnsx": false, "dnsx-bruteforce": false, "vhost": false, "nuclei": false, "screenshot": false})
+	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
+		`{"ip":"203.0.113.50","port":8080,"protocol":"tcp"}`,
+		`{"ip":"198.51.100.2","port":22,"protocol":"tcp"}`,
+		`{"ip":"198.51.100.2","port":443,"protocol":"tcp"}`,
+		`{"ip":"192.0.2.99","port":80,"protocol":"tcp"}`, // never asked about
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"203.0.113.50:8080","url":"http://203.0.113.50:8080","status_code":200,"title":"Test page","webserver":"nginx","failed":false}`,
+		`{"input":"198.51.100.2","url":"https://198.51.100.2","status_code":403,"title":"Forbidden","failed":false}`,
+	}, "\n")+"\n")
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s %s\n%s", s.State, s.Error, s.Stats, h.logs)
+	}
+	// No name is involved, so no DNS tool runs: only the port scan and the HTTP probe.
+	ex := h.execs(s.ID)
+	if len(ex) != 2 || ex["naabu:scan open ports"].State != "COMPLETED" || ex["httpx:probe HTTP"].State != "COMPLETED" {
+		t.Fatalf("executions: %+v", ex)
+	}
+	if _, err := os.Stat(filepath.Join(h.bin, "dnsx.argv")); err == nil {
+		t.Error("a project of addresses must not run any DNS query")
+	}
+	// The single address and the six hosts of the /29 are scanned: not its network or broadcast address.
+	nt, _ := os.ReadFile(filepath.Join(h.bin, "naabu.targets"))
+	if got := strings.Join(strings.Fields(string(nt)), ","); got != "203.0.113.50,198.51.100.1,198.51.100.2,198.51.100.3,198.51.100.4,198.51.100.5,198.51.100.6" {
+		t.Errorf("port-scan targets = %s", got)
+	}
+	ips := h.assets(p.ID, "ip_address")
+	// The single address is a host with its open port and the web page found on it.
+	single := ips["203.0.113.50"]
+	if single.Verification != "verified" || single.ScopeStatus != "in_scope" {
+		t.Fatalf("single address: %+v", single)
+	}
+	sp := h.profile(p.ID, "203.0.113.50")
+	if fmt.Sprint(sp.Ports) != "[8080]" || sp.HttpUp == nil || !*sp.HttpUp || *sp.HttpStatus != 200 || sp.HttpUrl != "http://203.0.113.50:8080" || sp.HttpTitle != "Test page" || strings.Join(sp.Ips, ",") != "203.0.113.50" {
+		t.Errorf("single address profile: ports=%v up=%v status=%v url=%q title=%q ips=%v", sp.Ports, sp.HttpUp, sp.HttpStatus, sp.HttpUrl, sp.HttpTitle, sp.Ips)
+	}
+	// In the range only the address that answered became a host.
+	if len(ips) != 2 || ips["198.51.100.2"].Verification != "verified" {
+		t.Fatalf("address assets: %v", ips)
+	}
+	rp := h.profile(p.ID, "198.51.100.2")
+	if fmt.Sprint(rp.Ports) != "[22 443]" || rp.HttpUp == nil || !*rp.HttpUp || *rp.HttpStatus != 403 {
+		t.Errorf("range host profile: ports=%v up=%v status=%v", rp.Ports, rp.HttpUp, rp.HttpStatus)
+	}
+	// The HTTP probe was given the addresses, with the open ports the scan found.
+	ht, _ := os.ReadFile(filepath.Join(h.bin, "httpx.targets"))
+	for _, want := range []string{"203.0.113.50", "203.0.113.50:8080", "198.51.100.2"} {
+		if !strings.Contains("\n"+string(ht), "\n"+want+"\n") {
+			t.Errorf("httpx targets lack %s:\n%s", want, ht)
+		}
+	}
+
+	// Second scan: a new address in the range answers, and a new port opens on the single address.
+	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
+		`{"ip":"203.0.113.50","port":8080,"protocol":"tcp"}`,
+		`{"ip":"203.0.113.50","port":22,"protocol":"tcp"}`,
+		`{"ip":"198.51.100.2","port":22,"protocol":"tcp"}`,
+		`{"ip":"198.51.100.2","port":443,"protocol":"tcp"}`,
+		`{"ip":"198.51.100.5","port":3306,"protocol":"tcp"}`,
+	}, "\n")+"\n")
+	s2 := h.scan(p.ID)
+	if s2.State != "COMPLETED" {
+		t.Fatalf("scan 2: %s %s", s2.State, s2.Stats)
+	}
+	got := strings.Join(h.events(p.ID, &s2.ID, true), "; ")
+	for _, want := range []string{"ASSET_DISCOVERED 198.51.100.5", "PORT_OPENED 203.0.113.50"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("events of scan 2 lack %q: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "ASSET_DISCOVERED 198.51.100.2") {
+		t.Errorf("a host that was already known was announced again: %s", got)
+	}
+
+	// Addresses can only be scanned by connecting to them: a project limited to DNS says so plainly.
+	q := h.addressProject("AddrsPassive", 1, map[string]string{"203.0.113.60": "ip_address"}, nil)
+	if f := h.scan(q.ID); f.State != "FAILED" || !strings.Contains(f.Error, "only IP address targets") || !strings.Contains(f.Error, "naabu") {
+		t.Errorf("DNS-only project of addresses: %s %q", f.State, f.Error)
+	}
+}
+
+func TestAddressesAlongsideADomain(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Mixed", 2, 3, []string{"mixed.test"}, nil, map[string]bool{"screenshot": false})
+	if err := h.q.InsertTarget(context.Background(), db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Type: "ip_address", Value: "203.0.113.77"}); err != nil {
+		t.Fatal(err)
+	}
+	testdb.Put(t, h.bin, "records.jsonl", rec("mixed.test", "a", "203.0.113.5"))
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.5","port":443,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.77","port":8443,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"mixed.test","url":"https://mixed.test","status_code":200,"failed":false}`+"\n")
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s", s.State, s.Stats)
+	}
+	// The domain is handled as before, and the address is scanned next to it.
+	if ex := h.execs(s.ID); ex["dnsx:resolve hostnames"].State != "COMPLETED" || ex["naabu:scan open ports"].State != "COMPLETED" {
+		t.Fatalf("executions: %+v", ex)
+	}
+	nt, _ := os.ReadFile(filepath.Join(h.bin, "naabu.targets"))
+	if got := strings.Join(strings.Fields(string(nt)), ","); got != "203.0.113.77,203.0.113.5" && got != "203.0.113.5,203.0.113.77" {
+		t.Errorf("port-scan targets = %s", got)
+	}
+	if ap := h.profile(p.ID, "203.0.113.77"); fmt.Sprint(ap.Ports) != "[8443]" {
+		t.Errorf("address target ports: %v", ap.Ports)
+	}
+	// The address the domain resolves to is not a target itself: it stays out of scope and unprobed.
+	if a := h.assets(p.ID, "ip_address")["203.0.113.5"]; a.ScopeStatus != "out_of_scope" {
+		t.Errorf("resolved address: %+v", a)
 	}
 }

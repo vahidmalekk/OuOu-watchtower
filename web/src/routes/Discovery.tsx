@@ -18,8 +18,10 @@ const linkCls = 'font-medium text-link underline underline-offset-2'
  * The stored address comes from a scan, so anything that is not plain http(s) is ignored.
  */
 function hostLink(a: { value: string; type: string; profile?: HostProfile | null }): string | null {
-  if (a.type !== 'subdomain' && a.type !== 'root_domain') return null
   const found = a.profile?.http_up ? a.profile.http_url : ''
+  // An address is only worth opening when a web server was found on it.
+  if (a.type === 'ip_address') return /^https?:\/\/[^\s"'<>]+$/i.test(found) ? found : null
+  if (a.type !== 'subdomain' && a.type !== 'root_domain') return null
   return /^https?:\/\/[^\s"'<>]+$/i.test(found) ? found : `https://${a.value}`
 }
 
@@ -1081,7 +1083,8 @@ export function AssetsPage() {
   const active = Object.entries(f).filter(([k, v]) => v && !(k === 'type' && v === 'subdomain') && !(k === 'scope' && v === 'in_scope')).length
   // DNS records get their own column (type and value) instead of being squeezed into the asset name.
   const showRecord = f.type === 'dns_record' || (f.type === '' && rows.some((a) => a.type === 'dns_record'))
-  const showHost = f.type === '' || f.type === 'subdomain' || f.type === 'root_domain'
+  // Hostnames, and addresses (an address that is a target of its own is probed like a hostname).
+  const showHost = f.type === '' || f.type === 'subdomain' || f.type === 'root_domain' || f.type === 'ip_address'
   return (
     <>
       <PageHeader
@@ -1180,7 +1183,9 @@ export function AssetsPage() {
                         <td colSpan={3} className={td + ' text-[0.75rem] text-muted'}>
                           {a.scope_status === 'excluded'
                             ? 'Excluded by this project: not resolved, probed or scanned.'
-                            : 'A third-party name one of your hosts points to. Not resolved, probed or scanned unless you add it to the scope.'}
+                            : a.type === 'ip_address'
+                              ? 'An address one of your hostnames resolves to. It is not probed on its own unless you add it as a target.'
+                              : 'A third-party name one of your hosts points to. Not resolved, probed or scanned unless you add it to the scope.'}
                         </td>
                       )}
                       {showHost && a.scope_status === 'in_scope' && <td className={td + ' whitespace-nowrap'}><AddressCell p={a.profile} /></td>}

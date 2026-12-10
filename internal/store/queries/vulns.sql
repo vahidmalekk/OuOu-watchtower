@@ -97,7 +97,8 @@ SELECT a.id, a.value, a.verification, COALESCE(hp.http_up, false)::boolean AS ht
        COALESCE(hp.vuln_detail, '')::text AS vuln_detail, hp.vuln_checked_at, COALESCE(hp.vuln_templates_version, '')::text AS vuln_templates_version,
        COALESCE(hp.cdn_name, '')::text AS cdn_name
 FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
-WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain') AND a.scope_status = 'in_scope' AND a.status = 'active'
+WHERE a.project_id = $1 AND a.scope_status = 'in_scope' AND a.status = 'active'
+  AND (a.type IN ('root_domain', 'subdomain') OR (a.type = 'ip_address' AND hp.asset_id IS NOT NULL))
 ORDER BY a.value;
 
 -- name: LastVulnScan :one
