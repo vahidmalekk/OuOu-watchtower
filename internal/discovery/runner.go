@@ -1635,13 +1635,17 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		if err != nil {
 			return false, err
 		}
+		nucleiOn, err := q.ProjectToolOn(ctx, db.ProjectToolOnParams{ProjectID: scan.ProjectID, ToolID: "nuclei"})
+		if err != nil {
+			return false, err
+		}
 		isChecked := map[uuid.UUID]bool{}
 		for _, id := range checked {
 			isChecked[id] = true
 		}
 		for _, e := range events {
 			if e.Type == "ASSET_DISCOVERED" && e.AssetID != nil {
-				reports[*e.AssetID] = notify.HostReport{Checked: isChecked[*e.AssetID]}
+				reports[*e.AssetID] = notify.HostReport{Checked: isChecked[*e.AssetID], Off: !nucleiOn}
 			}
 		}
 		for _, v := range vulns {
@@ -1721,7 +1725,7 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		if len(digest) > 0 {
 			body := notify.ScanDigest(project.Name, out.State, now, digest, reports)
 			if len(cards) > 0 {
-				body += fmt.Sprintf("\n\n%d new subdomain(s) follow as separate messages.", len(cards))
+				body += fmt.Sprintf("\n\n%d new host(s) follow as separate messages, each with buttons for its Nuclei and Nmap report.", len(cards))
 			}
 			if _, err := q.InsertScanDelivery(ctx, db.InsertScanDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
 				ProjectID: &scan.ProjectID, ScanID: &scan.ID, EventCount: int32(len(digest)), Body: body}); err != nil {

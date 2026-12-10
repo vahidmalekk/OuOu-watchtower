@@ -47,13 +47,73 @@ func TestAssetCard(t *testing.T) {
 	}
 
 	// The button toggles between the two forms and carries only the asset ID.
-	kb := fmt.Sprint(c.Keyboard(false))
-	if !strings.Contains(kb, "🔍 Details") || !strings.Contains(kb, "d:"+id) {
+	// The short card offers both reports; an open report offers the other one and a way back.
+	kb := fmt.Sprint(c.Keyboard(CardActionSummary))
+	if !strings.Contains(kb, "🔍 Nuclei report") || !strings.Contains(kb, "d:"+id) || !strings.Contains(kb, "🛰 Nmap report") || !strings.Contains(kb, "n:"+id) || strings.Contains(kb, "Hide") {
 		t.Errorf("keyboard: %s", kb)
 	}
-	if kb := fmt.Sprint(c.Keyboard(true)); !strings.Contains(kb, "Hide details") || !strings.Contains(kb, "s:"+id) {
-		t.Errorf("expanded keyboard: %s", kb)
+	if kb := fmt.Sprint(c.Keyboard(CardActionDetails)); strings.Contains(kb, "Nuclei report") || !strings.Contains(kb, "n:"+id) || !strings.Contains(kb, "▲ Hide") || !strings.Contains(kb, "s:"+id) {
+		t.Errorf("keyboard under the Nuclei report: %s", kb)
 	}
+	if kb := fmt.Sprint(c.Keyboard(CardActionNmap)); strings.Contains(kb, "Nmap report") || !strings.Contains(kb, "d:"+id) || !strings.Contains(kb, "s:"+id) {
+		t.Errorf("keyboard under the Nmap report: %s", kb)
+	}
+	if a, got, ok := ParseCardCallback("n:" + id); !ok || a != CardActionNmap || got != id {
+		t.Errorf("the Nmap button's data was refused: %q %q %v", a, got, ok)
+	}
+
+	// An address scanned as a host of its own: its own card, with what Nmap found on its ports.
+	h := AssetCard{AssetID: id, Host: "203.0.113.25", Project: "Range", Active: true, IsAddress: true, IPs: []string{"203.0.113.25"},
+		HTTPChecked: true, Ports: []int{22, 25, 3306}, VulnPermitted: true, NucleiOff: true, ServicesChecked: true,
+		Services: []CardService{{Port: 22, Label: "OpenSSH 8.9p1", Name: "ssh", Scripts: []string{"ssh-hostkey"}}, {Port: 25, Label: "Postfix smtpd", Name: "smtp", Scripts: []string{"smtp-commands", "smtp-open-relay"}}, {Port: 3306}},
+		Findings: []CardFinding{{Severity: "high", Name: "Open mail relay", TemplateID: "nmap/smtp-open-relay", MatchedAt: "tcp://203.0.113.25:25"}}}
+	hs := h.View(CardActionSummary, now)
+	for _, want := range []string{"🆕 <b>New host</b>", "<code>203.0.113.25</code>", "Ports:</b> 22, 25, 3306", "Services:</b> 22 OpenSSH 8.9p1, 25 Postfix smtpd", "Vulnerabilities:</b> 1 (1 high)"} {
+		if !strings.Contains(hs, want) {
+			t.Errorf("address card lacks %q:\n%s", want, hs)
+		}
+	}
+	if strings.Contains(hs, "New subdomain") || strings.Contains(hs, "<b>IP:</b>") {
+		t.Errorf("an address card is not a subdomain card and does not repeat the address:\n%s", hs)
+	}
+	hn := h.View(CardActionNmap, now)
+	for _, want := range []string{"🛰 <b>Nmap report</b>", "🚪 <b>22</b> · OpenSSH 8.9p1 (ssh)", "🚪 <b>25</b> · Postfix smtpd (smtp)", "<code>smtp-commands, smtp-open-relay</code>", "🚪 <b>3306</b> · not identified",
+		"🔴 <b>HIGH</b> · Open mail relay", "<code>tcp://203.0.113.25:25</code>", "As of 2026-12-08 14:05 UTC"} {
+		if !strings.Contains(hn, want) {
+			t.Errorf("Nmap report lacks %q:\n%s", want, hn)
+		}
+	}
+	if !strings.HasPrefix(hn, hs) || strings.Contains(hn, "Nuclei report") {
+		t.Errorf("the Nmap report grows the short card and holds only Nmap's part:\n%s", hn)
+	}
+	// The Nuclei report does not list Nmap's findings, and says when Nuclei is off.
+	if hd := h.View(CardActionDetails, now); strings.Contains(hd, "Open mail relay") || !strings.Contains(hd, "Nuclei is off in this project") {
+		t.Errorf("Nuclei report of a host only Nmap looked at:\n%s", hd)
+	}
+	for name, tc := range map[string]struct {
+		c    AssetCard
+		want string
+	}{
+		"nmap off":      {AssetCard{Host: "a.t", Active: true, VulnPermitted: true, NmapOff: true}, "service scan is off in this project"},
+		"not permitted": {AssetCard{Host: "a.t", Active: true}, "does not run vulnerability checks"},
+		"not examined":  {AssetCard{Host: "a.t", Active: true, VulnPermitted: true}, "Not examined:"},
+		"nothing":       {AssetCard{Host: "a.t", Active: true, VulnPermitted: true, ServicesChecked: true}, "found nothing to report"},
+		"clean":         {AssetCard{Host: "a.t", Active: true, VulnPermitted: true, ServicesChecked: true, Services: []CardService{{Port: 22, Label: "OpenSSH", Name: "ssh"}}}, "No misconfiguration found"},
+	} {
+		if s := tc.c.View(CardActionNmap, now); !strings.Contains(s, tc.want) {
+			t.Errorf("Nmap report, %s: lacks %q:\n%s", name, tc.want, s)
+		}
+	}
+	// Many ports still fit one message.
+	wide := h
+	wide.Services = nil
+	for i := 0; i < 400; i++ {
+		wide.Services = append(wide.Services, CardService{Port: 1000 + i, Label: strings.Repeat("L", 200), Name: "x", Scripts: []string{strings.Repeat("s", 60), "b", "c", "d", "e", "f", "g"}})
+	}
+	if w := wide.View(CardActionNmap, now); len([]rune(w)) > TelegramMaxText || !strings.Contains(w, "more port(s)") || strings.Count(w, "<code>") != strings.Count(w, "</code>") {
+		t.Errorf("a long Nmap report is %d characters and must be cut cleanly", len([]rune(w)))
+	}
+
 
 	// What is said when there is nothing to list.
 	for name, tc := range map[string]struct {

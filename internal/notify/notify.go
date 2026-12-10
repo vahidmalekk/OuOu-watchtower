@@ -123,6 +123,8 @@ const (
 
 // HostReport is what the vulnerability check found on one host in this scan.
 type HostReport struct {
+	// Off: the project does not run Nuclei at all (not ticked in its tools).
+	Off      bool
 	Checked  bool
 	Findings []string // most severe first
 }
@@ -213,6 +215,8 @@ func ScanDigest(project, scanState string, at time.Time, events []db.ListEventsR
 				}
 			case rep.Checked:
 				b.WriteString("  Nuclei: no findings\n")
+			case rep.Off:
+				b.WriteString("  Nuclei: not run (it is not ticked in this project's tools)\n")
 			default:
 				b.WriteString(nucleiNotCheckd + "\n")
 			}

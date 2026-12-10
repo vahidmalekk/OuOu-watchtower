@@ -44,6 +44,11 @@ ON CONFLICT (channel_id, scan_id, asset_id) WHERE kind = 'asset' DO NOTHING;
 -- Whether this channel was ever sent a card for the asset: only then may its chat ask for details.
 SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'asset' AND channel_id = sqlc.arg(channel_id) AND asset_id = sqlc.arg(asset_id)::uuid);
 
+-- name: ProjectToolOn :one
+-- Whether a project runs a tool: its own tool list allows it and the tool is switched on globally.
+SELECT (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = sqlc.arg(project_id) AND pt.tool_id = sqlc.arg(tool_id)), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = sqlc.arg(tool_id)), false))::bool AS is_on;
+
 -- name: GetAssetCard :one
 -- What a Telegram card shows about one host.
 SELECT a.id, a.value, a.type, a.status, a.scope_status, p.name AS project_name, p.max_intrusiveness,
@@ -58,7 +63,14 @@ SELECT a.id, a.value, a.type, a.status, a.scope_status, p.name AS project_name, 
        COALESCE(hp.tech, '{}')::text[] AS tech,
        COALESCE(hp.ports, '{}')::int[] AS ports,
        COALESCE(hp.vuln_status, '')::text AS vuln_status,
-       COALESCE(hp.vuln_detail, '')::text AS vuln_detail
+       COALESCE(hp.vuln_detail, '')::text AS vuln_detail,
+       COALESCE(hp.port_services, '[]'::jsonb)::jsonb AS port_services,
+       (hp.services_checked_at IS NOT NULL)::bool AS services_checked,
+       -- Whether the project runs each checker: allowed by the project's own tool list and switched on globally.
+       (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = p.id AND pt.tool_id = 'nuclei'), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = 'nuclei'), false))::bool AS nuclei_on,
+       (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = p.id AND pt.tool_id = 'nmap'), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = 'nmap'), false))::bool AS nmap_on
 FROM assets a
 JOIN projects p ON p.id = a.project_id
 LEFT JOIN host_profiles hp ON hp.asset_id = a.id

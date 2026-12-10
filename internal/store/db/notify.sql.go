@@ -176,7 +176,14 @@ SELECT a.id, a.value, a.type, a.status, a.scope_status, p.name AS project_name, 
        COALESCE(hp.tech, '{}')::text[] AS tech,
        COALESCE(hp.ports, '{}')::int[] AS ports,
        COALESCE(hp.vuln_status, '')::text AS vuln_status,
-       COALESCE(hp.vuln_detail, '')::text AS vuln_detail
+       COALESCE(hp.vuln_detail, '')::text AS vuln_detail,
+       COALESCE(hp.port_services, '[]'::jsonb)::jsonb AS port_services,
+       (hp.services_checked_at IS NOT NULL)::bool AS services_checked,
+       -- Whether the project runs each checker: allowed by the project's own tool list and switched on globally.
+       (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = p.id AND pt.tool_id = 'nuclei'), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = 'nuclei'), false))::bool AS nuclei_on,
+       (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = p.id AND pt.tool_id = 'nmap'), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = 'nmap'), false))::bool AS nmap_on
 FROM assets a
 JOIN projects p ON p.id = a.project_id
 LEFT JOIN host_profiles hp ON hp.asset_id = a.id
@@ -203,6 +210,10 @@ type GetAssetCardRow struct {
 	Ports            []int32
 	VulnStatus       string
 	VulnDetail       string
+	PortServices     []byte
+	ServicesChecked  bool
+	NucleiOn         bool
+	NmapOn           bool
 }
 
 // What a Telegram card shows about one host.
@@ -229,6 +240,10 @@ func (q *Queries) GetAssetCard(ctx context.Context, id uuid.UUID) (GetAssetCardR
 		&i.Ports,
 		&i.VulnStatus,
 		&i.VulnDetail,
+		&i.PortServices,
+		&i.ServicesChecked,
+		&i.NucleiOn,
+		&i.NmapOn,
 	)
 	return i, err
 }
@@ -675,6 +690,24 @@ func (q *Queries) MarkDeliveryFailed(ctx context.Context, arg MarkDeliveryFailed
 		arg.ID,
 	)
 	return err
+}
+
+const projectToolOn = `-- name: ProjectToolOn :one
+SELECT (COALESCE((SELECT pt.enabled FROM project_tools pt WHERE pt.project_id = $1 AND pt.tool_id = $2), true)
+        AND COALESCE((SELECT t.enabled FROM tools t WHERE t.id = $2), false))::bool AS is_on
+`
+
+type ProjectToolOnParams struct {
+	ProjectID uuid.UUID
+	ToolID    string
+}
+
+// Whether a project runs a tool: its own tool list allows it and the tool is switched on globally.
+func (q *Queries) ProjectToolOn(ctx context.Context, arg ProjectToolOnParams) (bool, error) {
+	row := q.db.QueryRow(ctx, projectToolOn, arg.ProjectID, arg.ToolID)
+	var is_on bool
+	err := row.Scan(&is_on)
+	return is_on, err
 }
 
 const updateChannel = `-- name: UpdateChannel :one

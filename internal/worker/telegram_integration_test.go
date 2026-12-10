@@ -407,7 +407,8 @@ func TestTelegramAssetCardsAndTheirDetailsButton(t *testing.T) {
 	sent := tg.cards[0]
 	tg.mu.Unlock()
 	kb, _ := json.Marshal(sent["reply_markup"])
-	if sent["parse_mode"] != "HTML" || sent["chat_id"] != "-100500" || sent["text"] != card || !strings.Contains(string(kb), `"callback_data":"d:`+host.String()+`"`) || !strings.Contains(string(kb), "Details") {
+	if sent["parse_mode"] != "HTML" || sent["chat_id"] != "-100500" || sent["text"] != card || !strings.Contains(string(kb), `"callback_data":"d:`+host.String()+`"`) || !strings.Contains(string(kb), "Nuclei report") ||
+		!strings.Contains(string(kb), `"callback_data":"n:`+host.String()+`"`) || !strings.Contains(string(kb), "Nmap report") {
 		t.Errorf("card as sent: %v", sent)
 	}
 
@@ -445,7 +446,7 @@ func TestTelegramAssetCardsAndTheirDetailsButton(t *testing.T) {
 	text, _ = tg.edits[1]["text"].(string)
 	kb, _ = json.Marshal(tg.edits[1]["reply_markup"])
 	tg.mu.Unlock()
-	if strings.Contains(text, "Nuclei report") || !strings.Contains(text, "api.w.test") || !strings.Contains(string(kb), `"d:`+host.String()+`"`) {
+	if strings.Contains(text, "Nuclei report") || !strings.Contains(text, "api.w.test") || !strings.Contains(string(kb), `"d:`+host.String()+`"`) || !strings.Contains(string(kb), `"n:`+host.String()+`"`) {
 		t.Errorf("folded card: %s %s", text, kb)
 	}
 

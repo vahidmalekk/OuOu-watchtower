@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/watchtower-easm/watchtower/internal/discovery"
+	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/testdb"
@@ -1391,7 +1392,7 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	}
 	// The digest of that channel keeps everything else and does not repeat the new hosts.
 	dg := bodies(tgCards, "scan")
-	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "2 new subdomain(s) follow as separate messages") {
+	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "2 new host(s) follow as separate messages") {
 		t.Errorf("digest of the card channel: %v", dg)
 	}
 	// Channels without cards are unchanged: one digest that lists the new hosts.
@@ -2193,5 +2194,90 @@ func TestServiceScanIdentifiesNonWebPortsAndReportsMisconfigurations(t *testing.
 	s4 := h.scan(q.ID)
 	if _, planned := h.execs(s4.ID)["nmap:identify services on open ports"]; planned {
 		t.Error("the service scan must not run in a project limited to probing")
+	}
+}
+
+// A host found in an address range is announced on Telegram in a message of its own, like a new
+// subdomain, with what the service scan found; the digest does not list it a second time.
+func TestTelegramChannelGetsOneCardPerNewAddressHost(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte("{}"), ID: "nmap"}); err != nil {
+		t.Fatal(err)
+	}
+	p := h.addressProject("RangeCards", 3, map[string]string{"203.0.113.24/30": "cidr"}, map[string]bool{"screenshot": false, "nuclei": false, "dnsx-ptr": false})
+	chID := uuid.Must(uuid.NewV7())
+	sealed, _ := h.box.Seal([]byte("123:token"), "channel:"+chID.String())
+	if _, err := h.q.CreateChannel(ctx, db.CreateChannelParams{ID: chID, Kind: "telegram", Name: "tg", Enabled: true, Config: []byte(`{"chat_id":"-1"}`),
+		Secret: sealed, EventTypes: []string{}, MinSeverity: "low", VulnMinSeverity: "medium"}); err != nil {
+		t.Fatal(err)
+	}
+	// The first scan of a project is its baseline and is not announced: here nothing answers yet.
+	testdb.Put(t, h.bin, "naabu.jsonl", "")
+	testdb.Put(t, h.bin, "nmap.xml", nmapReport())
+	if s0 := h.scan(p.ID); s0.State != "COMPLETED" {
+		t.Fatalf("baseline scan: %s %s", s0.State, s0.Error)
+	}
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.25","port":22,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.25","port":25,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.26","port":22,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "nmap.xml", nmapReport(
+		`<host><address addr="203.0.113.25" addrtype="ipv4"/><ports>`+
+			`<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="8.9p1" method="probed"/></port>`+
+			`<port protocol="tcp" portid="25"><state state="open"/><service name="smtp" product="Postfix smtpd" method="probed"/><script id="smtp-open-relay" output="Server is an open relay (16/16 tests)"/></port>`+
+			`</ports></host>`,
+		`<host><address addr="203.0.113.26" addrtype="ipv4"/><ports><port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="Dropbear sshd" method="probed"/></port></ports></host>`))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s\n%s", s.State, s.Error, h.logs)
+	}
+	bodies := func(kind string) []string {
+		rows, err := h.pool.Query(ctx, `SELECT body FROM notification_deliveries WHERE channel_id=$1 AND kind=$2 ORDER BY next_attempt_at, id`, chID, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var b string
+			rows.Scan(&b)
+			out = append(out, b)
+		}
+		return out
+	}
+	cards := bodies("asset")
+	if len(cards) != 2 {
+		t.Fatalf("%d card(s), want one per new host:\n%s\ndigest: %s", len(cards), strings.Join(cards, "\n---\n"), strings.Join(bodies("scan"), "\n"))
+	}
+	all := strings.Join(cards, "\n---\n")
+	for _, want := range []string{"🆕 <b>New host</b>", "<code>203.0.113.25</code>", "<code>203.0.113.26</code>", "Ports:</b> 22, 25", "Services:</b> 22 OpenSSH 8.9p1, 25 Postfix smtpd",
+		"Vulnerabilities:</b> 1 (1 high)", "Services:</b> 22 Dropbear sshd", "none found by Nmap; Nuclei is off in this project"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("cards lack %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "New subdomain") {
+		t.Errorf("an address is not a subdomain:\n%s", all)
+	}
+	// The digest keeps what is not a card and points at the cards.
+	digest := strings.Join(bodies("scan"), "\n")
+	if strings.Contains(digest, "New host 203.0.113.25") || strings.Contains(digest, "Open mail relay") {
+		t.Errorf("the digest repeats what the cards say:\n%s", digest)
+	}
+	// The buttons' reports are built from the stored state.
+	var id uuid.UUID
+	if err := h.pool.QueryRow(ctx, `SELECT id FROM assets WHERE project_id=$1 AND value='203.0.113.25'`, p.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	card, ok, err := notify.LoadAssetCard(ctx, h.q, id)
+	if err != nil || !ok || !card.IsAddress || !card.NucleiOff || card.NmapOff || !card.ServicesChecked || len(card.Services) != 2 {
+		t.Fatalf("card of an address host: %+v %v %v", card, ok, err)
+	}
+	nm := card.View(notify.CardActionNmap, time.Now())
+	for _, want := range []string{"🛰 <b>Nmap report</b>", "<b>22</b> · OpenSSH 8.9p1 (ssh)", "<b>25</b> · Postfix smtpd (smtp)", "<code>smtp-open-relay</code>", "🔴 <b>HIGH</b> · Open mail relay"} {
+		if !strings.Contains(nm, want) {
+			t.Errorf("Nmap report lacks %q:\n%s", want, nm)
+		}
+	}
+	if nu := card.View(notify.CardActionDetails, time.Now()); !strings.Contains(nu, "Nuclei is off in this project") || strings.Contains(nu, "Open mail relay") {
+		t.Errorf("Nuclei report:\n%s", nu)
 	}
 }

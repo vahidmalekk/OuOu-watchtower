@@ -180,6 +180,8 @@ type Querier interface {
 	// Newly open ports per day and project: ports that opened on a host whose ports had been scanned
 	// before. What a host's first port scan finds is its starting point and raises no such event.
 	PortGrowth(ctx context.Context) ([]PortGrowthRow, error)
+	// Whether a project runs a tool: its own tool list allows it and the tool is switched on globally.
+	ProjectToolOn(ctx context.Context, arg ProjectToolOnParams) (bool, error)
 	ReactivateAsset(ctx context.Context, id uuid.UUID) error
 	RecordLoginFailure(ctx context.Context, id uuid.UUID) (int32, error)
 	RecordLoginSuccess(ctx context.Context, id uuid.UUID) error

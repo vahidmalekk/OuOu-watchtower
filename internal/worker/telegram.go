@@ -225,14 +225,13 @@ func (w *Worker) handleCardPress(ctx context.Context, log *slog.Logger, ch db.No
 		answer("This host is no longer in the inventory.")
 		return
 	}
-	expanded := action == notify.CardActionDetails
-	text := card.Text(expanded, time.Now())
+	text := card.View(action, time.Now())
 	switch {
 	case !cb.HasPhoto:
-		err = notify.TelegramEditMessage(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(expanded))
+		err = notify.TelegramEditMessage(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(action))
 	case len([]rune(text)) <= notify.TelegramMaxCaption:
 		// A card with a screenshot: the text under the picture is rewritten in place.
-		err = notify.TelegramEditCaption(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(expanded))
+		err = notify.TelegramEditCaption(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(action))
 	default:
 		// The report does not fit under a picture (1024 characters): it is sent as a reply to the card,
 		// and the card keeps its Details button.
@@ -422,7 +421,7 @@ func (w *Worker) sendTelegram(ctx context.Context, log *slog.Logger, d db.Notifi
 		if d.Kind == "asset" && d.AssetID != nil {
 			// An asset card: HTML, with the Details button, and the host's screenshot when there is one
 			// and the text fits under a picture.
-			kb := notify.AssetCard{AssetID: d.AssetID.String()}.Keyboard(false)
+			kb := notify.AssetCard{AssetID: d.AssetID.String()}.Keyboard(notify.CardActionSummary)
 			msg["parse_mode"] = "HTML"
 			msg["reply_markup"] = kb
 			if len(photo) > 0 {

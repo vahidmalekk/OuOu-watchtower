@@ -543,6 +543,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   to a page that no longer exists). **Not verified:** the other list pages in a browser (type-checked
   only); the browser e2e suite was not re-run.
 
+- **2026-12-10, owner request — one Telegram message per new IP host, with report buttons:** a host
+  found in an address range (or an address target) now gets its own card like a new subdomain ("New
+  host"), instead of being listed in the scan digest. Every card has two buttons, "Nuclei report" and
+  "Nmap report" (callback `n:<asset>`), which expand the message in place; the Nmap report lists each
+  non-web port with the identified service, the checks that answered and Nmap's findings. The card and
+  the digest now say when Nuclei is not ticked in the project instead of "not checked (no web server
+  answered…)". **Verified:** Go tests (card texts and buttons, the pipeline for a range scan, the
+  worker's button handling against a stand-in Telegram API). **Not verified:** a real Telegram chat.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
