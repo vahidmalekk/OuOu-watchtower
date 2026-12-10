@@ -80,14 +80,26 @@ func validPort(s string) bool {
 	return true
 }
 
+// PlainHTTPTarget is the probe target that asks for plain HTTP on a port where httpx would otherwise
+// only try HTTPS. Observed with httpx v1.13.1: for "host:443" it tries HTTPS on 443 and then falls
+// back to plain HTTP on port 80, never to plain HTTP on 443; with -nfs and "http://host:443" it asks
+// exactly that.
+func PlainHTTPTarget(host string, port int) string {
+	return "http://" + host + ":" + strconv.Itoa(port)
+}
+
+// writeTargets accepts "host", "host:port" and "http://host:port" (see PlainHTTPTarget).
 func writeTargets(dir string, lines []string) (string, error) {
 	for _, l := range lines {
-		host := l
-		if i := strings.LastIndexByte(l, ':'); i >= 0 {
-			host = l[:i]
-			if !validPort(l[i+1:]) || strings.Contains(l[i+1:], "-") {
+		host := strings.TrimPrefix(l, "http://")
+		if i := strings.LastIndexByte(host, ':'); i >= 0 {
+			port := host[i+1:]
+			host = host[:i]
+			if !validPort(port) || strings.Contains(port, "-") {
 				return "", errors.New("refusing to run: a target has an invalid port")
 			}
+		} else if host != l {
+			return "", errors.New("refusing to run: a target with a scheme needs a port")
 		}
 		if !isSafeHost(host) {
 			return "", errors.New("refusing to run: a target is not a canonical hostname")
@@ -115,7 +127,9 @@ func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers
 	if err != nil {
 		return Invocation{}, err
 	}
-	args := []string{"-l", file, "-silent", "-duc", "-nc", "-json", "-sc", "-title", "-server", "-td", "-cdn", "-ip", "-probe", "-no-stdin",
+	// -nfs: a target written with a scheme is asked with exactly that scheme (targets without one are
+	// still tried with HTTPS first and plain HTTP after).
+	args := []string{"-l", file, "-silent", "-duc", "-nc", "-json", "-sc", "-title", "-server", "-td", "-cdn", "-ip", "-probe", "-no-stdin", "-nfs",
 		"-retries", "1",
 		"-t", strconv.Itoa(cfg.Int("threads")),
 		"-rl", strconv.Itoa(cfg.Int("rate_limit")),
@@ -183,7 +197,7 @@ func ParseHttpxLine(line []byte) (Finding, bool) {
 	if err := json.Unmarshal(line, &r); err != nil || r.Input == "" {
 		return Finding{}, false
 	}
-	host := r.Input
+	host := strings.TrimPrefix(strings.TrimPrefix(r.Input, "http://"), "https://")
 	if i := strings.LastIndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}

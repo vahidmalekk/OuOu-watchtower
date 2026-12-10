@@ -128,6 +128,9 @@ type run struct {
 	assets    map[string]db.Asset
 	seen      map[string]bool
 	wildcard  map[string]map[string]bool // seed -> wildcard answer addresses
+	// portOpened holds the newly open ports of this scan until the HTTP probe has had its turn, so
+	// that the alert can say what answers on the port instead of guessing from its number.
+	portOpened []openedPort
 	// ipSingles are the authorized single addresses and ipRanged the members of authorized ranges
 	// (IPv4). They are scanned directly: no name is involved.
 	ipSingles, ipRanged []string
@@ -519,6 +522,11 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 			x.runHTTP(ctx, p)
 		}
 	}
+	httpDone := false
+	for _, p := range byKind("http") {
+		httpDone = httpDone || p.state == "COMPLETED"
+	}
+	x.reportOpenedPorts(ctx, httpDone)
 	for _, p := range byKind("vhost") {
 		if ctx.Err() != nil || p.state != "PENDING" {
 			continue
@@ -2660,8 +2668,7 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			src := map[string]any{"module": p.module, "tool": p.tool}
 			for _, port := range ports {
 				if !prev[port] {
-					x.event(ctx, "PORT_OPENED", "medium", &a, fmt.Sprintf("Port %d is now open on %s%s", port, host, serviceHint(port)),
-						map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
+					x.portOpened = append(x.portOpened, openedPort{asset: a, host: host, port: port, before: r.Ports, after: ports, source: src})
 				}
 			}
 			for _, port := range r.Ports {
@@ -2677,6 +2684,79 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 		x.count("open_ports", len(ports))
 	}
 	x.count("hosts_port_scanned", len(targets))
+}
+
+type openedPort struct {
+	asset         db.Asset
+	host          string
+	port          int32
+	before, after []int32
+	source        map[string]any
+}
+
+// portOfURL returns the port a web address uses and whether it is HTTPS.
+func portOfURL(raw string) (port int32, https, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return 0, false, false
+	}
+	https = u.Scheme == "https"
+	if ps := u.Port(); ps != "" {
+		n := 0
+		if _, err := fmt.Sscanf(ps, "%d", &n); err != nil || n < 1 || n > 65535 {
+			return 0, false, false
+		}
+		return int32(n), https, true
+	}
+	if https {
+		return 443, true, true
+	}
+	return 80, false, true
+}
+
+// reportOpenedPorts writes the "port opened" events of this scan. It runs after the HTTP probe, so a
+// port on which a web server answered is reported with what was actually found there (plain HTTP or
+// HTTPS, status, title). For any other port the event names the service that usually uses the port
+// number, which is a guess and is worded as one. httpDone says whether the HTTP probe completed.
+func (x *run) reportOpenedPorts(ctx context.Context, httpDone bool) {
+	ctx = context.WithoutCancel(ctx) // the ports were found; an interrupted scan must still report them
+	for _, o := range x.portOpened {
+		summary := fmt.Sprintf("Port %d is now open on %s%s", o.port, o.host, serviceHint(o.port))
+		current := map[string]any{"ports": o.after}
+		var seen *httpEndpoint
+		if hp, err := x.Q.GetHostProfile(ctx, o.asset.ID); err == nil {
+			var endpoints []httpEndpoint
+			_ = json.Unmarshal(hp.HttpEndpoints, &endpoints)
+			for i, e := range endpoints {
+				if port, _, ok := portOfURL(e.URL); ok && port == o.port {
+					seen = &endpoints[i]
+					break
+				}
+			}
+		}
+		switch {
+		case seen != nil:
+			_, https, _ := portOfURL(seen.URL)
+			proto := "plain HTTP"
+			if https {
+				proto = "HTTPS"
+			}
+			what := fmt.Sprintf("%d", seen.Status)
+			if seen.Title != "" {
+				what += ", “" + truncate(seen.Title, 80) + "”"
+			}
+			summary = fmt.Sprintf("Port %d is now open on %s — a web server answers there over %s (%s)", o.port, o.host, proto, what)
+			current["service"] = map[string]any{"detected": true, "protocol": strings.ToLower(strings.ReplaceAll(proto, "plain ", "")), "url": seen.URL, "status": seen.Status, "title": seen.Title}
+		case httpDone && !notHTTP[o.port]:
+			hint := ""
+			if s := tools.PortService[int(o.port)]; s != "" {
+				hint = "; the port number is usually " + s
+			}
+			summary = fmt.Sprintf("Port %d is now open on %s (no web server answered there%s)", o.port, o.host, hint)
+		}
+		x.event(ctx, "PORT_OPENED", "medium", &o.asset, summary, map[string]any{"ports": o.before}, current, o.source, fmt.Sprintf("%d|%s", o.port, x.scan.ID))
+	}
+	x.portOpened = nil
 }
 
 func keysOf(m map[string]map[int32]bool) []string {
@@ -2848,6 +2928,11 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 		seen := map[string]bool{"80": true, "443": true}
 		n := 0
 		for _, port := range r.Ports {
+			// A web server can speak plain HTTP on 443. The probe only tries HTTPS there on its own,
+			// so when the port is known to be open it is also asked for plain HTTP.
+			if port == 443 {
+				targets = append(targets, tools.PlainHTTPTarget(r.Value, 443))
+			}
 			ps := fmt.Sprint(port)
 			if !seen[ps] && !notHTTP[port] && n < 10 {
 				seen[ps] = true
@@ -2902,6 +2987,21 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 			if !f.Failed {
 				ok = append(ok, f)
 			}
+		}
+		// Plain HTTP on 443 is only a finding of its own when HTTPS did not answer there: a normal
+		// HTTPS server answers such a request with an error page ("plain HTTP sent to HTTPS port").
+		httpsOn443 := false
+		for _, f := range ok {
+			httpsOn443 = httpsOn443 || f.URL == "https://"+r.Value || f.URL == "https://"+r.Value+":443"
+		}
+		if httpsOn443 {
+			kept := ok[:0]
+			for _, f := range ok {
+				if f.URL != tools.PlainHTTPTarget(r.Value, 443) {
+					kept = append(kept, f)
+				}
+			}
+			ok = kept
 		}
 		sort.Slice(ok, func(i, j int) bool {
 			si, sj := strings.HasPrefix(ok[i].URL, "https://"), strings.HasPrefix(ok[j].URL, "https://")

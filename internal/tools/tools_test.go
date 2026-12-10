@@ -661,3 +661,29 @@ func TestReverseLookupAdapter(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainHTTPOn443IsATarget(t *testing.T) {
+	dir := t.TempDir()
+	cfg, _ := Validate(httpxDescriptor, map[string]any{})
+	inv, err := HttpxInvocation("/b", dir, []string{"203.0.113.50", "203.0.113.50:8080", PlainHTTPTarget("203.0.113.50", 443), PlainHTTPTarget("web.example.com", 443)}, cfg, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(" "+strings.Join(inv.Args, " ")+" ", " -nfs ") {
+		t.Errorf("the scheme of a target must be kept (-nfs): %v", inv.Args)
+	}
+	written, _ := os.ReadFile(filepath.Join(dir, "targets.txt"))
+	if got := string(written); got != "203.0.113.50\n203.0.113.50:8080\nhttp://203.0.113.50:443\nhttp://web.example.com:443\n" {
+		t.Errorf("targets file:\n%s", got)
+	}
+	for _, bad := range []string{"http://web.example.com", "http://web.example.com:0", "http://web.example.com:443/admin", "https://web.example.com:443", "http://web example.com:443", "http://-o:443", "ftp://web.example.com:21"} {
+		if _, err := HttpxInvocation("/b", dir, []string{bad}, cfg, nil, false); err == nil {
+			t.Errorf("%q accepted as a probe target", bad)
+		}
+	}
+	// As httpx v1.13.1 printed it for a plain-HTTP server on port 443.
+	f, ok := ParseHttpxLine([]byte(`{"input":"http://203.0.113.50:443","url":"http://203.0.113.50:443","status_code":200,"title":"Directory listing for /","failed":false}`))
+	if !ok || f.Host != "203.0.113.50" || f.URL != "http://203.0.113.50:443" || f.StatusCode != 200 || f.Failed {
+		t.Errorf("parsed: %+v", f)
+	}
+}

@@ -503,6 +503,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   and related with `ptr_to`. Observed with dnsx 1.3.1 against public resolvers before writing the
   parser. **Verified:** Go tests (adapter, pipeline). **Not verified:** the form in a browser test.
 
+- **2026-12-10, owner reports — plain HTTP on 443, port alerts:** a web server speaking plain HTTP
+  on port 443 was reported as "no HTTP response": observed with httpx v1.13.1 in a container without
+  network, "host:443" tries HTTPS on 443 and then plain HTTP on port 80, never plain HTTP on 443. When
+  the port scan finds 443 open, the probe is now also given `http://host:443` (with `-nfs`); the
+  result is dropped when HTTPS answered there. "Port opened" events are written after the HTTP probe
+  and say what answered on the port (plain HTTP or HTTPS, status, title); otherwise the usual service
+  of the port number is named as a guess. **Verified:** Go tests; httpx behaviour against stand-in
+  servers. **Not verified:** a real scan.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

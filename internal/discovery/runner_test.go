@@ -2021,3 +2021,71 @@ func TestAddressesAlongsideADomain(t *testing.T) {
 		t.Errorf("resolved address: %+v", a)
 	}
 }
+
+func TestPlainHTTPOnPort443IsFound(t *testing.T) {
+	h := newHarness(t)
+	p := h.addressProject("Plain443", 2, map[string]string{"203.0.113.80": "ip_address", "203.0.113.81": "ip_address"},
+		map[string]bool{"screenshot": false, "nuclei": false, "dnsx-ptr": false})
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.80","port":22,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.80","port":443,"protocol":"tcp"}`+"\n"+
+		`{"ip":"203.0.113.81","port":443,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		// .80 serves plain HTTP on 443 (like "python3 -m http.server 443"): HTTPS fails, plain HTTP answers.
+		`{"input":"http://203.0.113.80:443","url":"http://203.0.113.80:443","status_code":200,"title":"Directory listing for /","failed":false}`,
+		// .81 is an ordinary HTTPS server: it answers HTTPS, and plain HTTP on 443 with an error page.
+		`{"input":"203.0.113.81","url":"https://203.0.113.81","status_code":200,"title":"Shop","failed":false}`,
+		`{"input":"http://203.0.113.81:443","url":"http://203.0.113.81:443","status_code":400,"title":"400 The plain HTTP request was sent to HTTPS port","failed":false}`,
+	}, "\n")+"\n")
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s %s", s.State, s.Error, s.Stats)
+	}
+	ht, _ := os.ReadFile(filepath.Join(h.bin, "httpx.targets"))
+	for _, want := range []string{"203.0.113.80", "http://203.0.113.80:443", "http://203.0.113.81:443"} {
+		if !strings.Contains("\n"+string(ht), "\n"+want+"\n") {
+			t.Errorf("httpx targets lack %s:\n%s", want, ht)
+		}
+	}
+	plain := h.profile(p.ID, "203.0.113.80")
+	if plain.HttpUp == nil || !*plain.HttpUp || *plain.HttpStatus != 200 || plain.HttpUrl != "http://203.0.113.80:443" || plain.HttpTitle != "Directory listing for /" {
+		t.Errorf("plain HTTP on 443: up=%v status=%v url=%q title=%q", plain.HttpUp, plain.HttpStatus, plain.HttpUrl, plain.HttpTitle)
+	}
+	tls := h.profile(p.ID, "203.0.113.81")
+	if tls.HttpUrl != "https://203.0.113.81" || *tls.HttpStatus != 200 || strings.Contains(string(tls.HttpEndpoints), "plain HTTP request") {
+		t.Errorf("an HTTPS server must not also be listed with the error page for plain HTTP: url=%q status=%v endpoints=%s", tls.HttpUrl, tls.HttpStatus, tls.HttpEndpoints)
+	}
+}
+
+func TestOpenedPortAlertSaysWhatAnswersThere(t *testing.T) {
+	h := newHarness(t)
+	p := h.addressProject("PortWhat", 2, map[string]string{"203.0.113.90": "ip_address"}, map[string]bool{"screenshot": false, "nuclei": false, "dnsx-ptr": false})
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.90","port":22,"protocol":"tcp"}`+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", "\n")
+	h.scan(p.ID) // the first look: nothing is "newly" open
+	// Then three ports open: plain HTTP on 443, HTTPS on 8443, and 9000 where no web server answers; and Redis.
+	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
+		`{"ip":"203.0.113.90","port":22,"protocol":"tcp"}`, `{"ip":"203.0.113.90","port":443,"protocol":"tcp"}`,
+		`{"ip":"203.0.113.90","port":8443,"protocol":"tcp"}`, `{"ip":"203.0.113.90","port":9000,"protocol":"tcp"}`, `{"ip":"203.0.113.90","port":6379,"protocol":"tcp"}`,
+	}, "\n")+"\n")
+	testdb.Put(t, h.bin, "httpx.jsonl", strings.Join([]string{
+		`{"input":"http://203.0.113.90:443","url":"http://203.0.113.90:443","status_code":200,"title":"Directory listing for /","failed":false}`,
+		`{"input":"203.0.113.90:8443","url":"https://203.0.113.90:8443","status_code":401,"title":"Admin","failed":false}`,
+	}, "\n")+"\n")
+	s2 := h.scan(p.ID)
+	rows, err := h.pool.Query(context.Background(), `SELECT summary FROM events WHERE scan_id=$1 AND type='PORT_OPENED' ORDER BY summary`, s2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var s string
+		rows.Scan(&s)
+		got = append(got, s)
+	}
+	wantEq(t, "port alerts", got, []string{
+		"Port 443 is now open on 203.0.113.90 — a web server answers there over plain HTTP (200, “Directory listing for /”)",
+		"Port 6379 is now open on 203.0.113.90 (usually redis)",
+		"Port 8443 is now open on 203.0.113.90 — a web server answers there over HTTPS (401, “Admin”)",
+		"Port 9000 is now open on 203.0.113.90 (no web server answered there; the port number is usually http-alt)",
+	})
+}
