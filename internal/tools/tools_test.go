@@ -276,7 +276,7 @@ func TestProbeAdapters(t *testing.T) {
 	if errs != nil {
 		t.Fatal(errs)
 	}
-	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com", "web.example.com:8080"}, hcfg, []string{"192.0.2.53"})
+	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com", "web.example.com:8080"}, hcfg, []string{"192.0.2.53"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,14 +293,14 @@ func TestProbeAdapters(t *testing.T) {
 		t.Errorf("targets file: %q", b)
 	}
 	for _, bad := range [][]string{{"-o /tmp/x"}, {"web.example.com:99999"}, {"web.example.com:80;id"}, {"http://web.example.com"}, {"web.example.com:1-9"}} {
-		if _, err := HttpxInvocation("/b", dir, bad, hcfg, nil); err == nil {
+		if _, err := HttpxInvocation("/b", dir, bad, hcfg, nil, false); err == nil {
 			t.Errorf("httpx target %q accepted", bad)
 		}
 		if _, err := NaabuInvocation("/b", dir, bad, Config{}); err == nil {
 			t.Errorf("naabu target %q accepted", bad)
 		}
 	}
-	if _, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, hcfg, []string{"8.8.8.8 -o x"}); err == nil {
+	if _, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, hcfg, []string{"8.8.8.8 -o x"}, false); err == nil {
 		t.Error("unsafe resolver accepted")
 	}
 	if _, err := NaabuInvocation("/b", dir, []string{"web.example.com"}, Config{}); err == nil {
@@ -580,5 +580,51 @@ func TestVHostDescriptor(t *testing.T) {
 	// A project that permits probing gets room for the port scan and this step.
 	if ScanTimeout(30*time.Minute, Probe) != 90*time.Minute || ScanTimeout(30*time.Minute, DNS) != 30*time.Minute || ScanTimeout(30*time.Minute, Vuln) <= 13*time.Hour {
 		t.Error("scan time limits")
+	}
+}
+
+func TestHttpxFollowsRedirectsButNeverIntoInternalAddresses(t *testing.T) {
+	dir := t.TempDir()
+	def, _ := Validate(httpxDescriptor, map[string]any{})
+	if !def.Bool("follow_redirects") {
+		t.Fatal("following redirects must be on by default")
+	}
+	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(inv.Args, " ")
+	if !strings.Contains(argv, "-fr -maxr 5 -deny ") {
+		t.Fatalf("argv: %s", argv)
+	}
+	for _, r := range []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10"} {
+		if !strings.Contains(argv, r) {
+			t.Errorf("the deny list lacks %s: %s", r, argv)
+		}
+	}
+	// A deployment that scans its own internal network has no deny list.
+	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, true)
+	if a := strings.Join(inv.Args, " "); !strings.Contains(a, "-fr") || strings.Contains(a, "-deny") {
+		t.Errorf("internal probing allowed: %s", a)
+	}
+	// Switched off: the redirect itself is reported, and nothing needs denying.
+	off, _ := Validate(httpxDescriptor, map[string]any{"follow_redirects": false})
+	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, off, nil, false)
+	if a := strings.Join(inv.Args, " "); strings.Contains(a, "-fr") || strings.Contains(a, "-deny") {
+		t.Errorf("following switched off: %s", a)
+	}
+
+	// Lines as httpx v1.13.1 printed them: a followed redirect, and one that was not followed.
+	f, ok := ParseHttpxLine([]byte(`{"url":"http://app.example.com","input":"app.example.com","final_url":"http://app.example.com/login","title":"Login","status_code":401,"chain_status_codes":[302,401],"failed":false}`))
+	if !ok || f.StatusCode != 401 || f.URL != "http://app.example.com" || f.FinalURL != "http://app.example.com/login" || f.Title != "Login" {
+		t.Errorf("followed redirect: %+v", f)
+	}
+	f, _ = ParseHttpxLine([]byte(`{"url":"http://app.example.com","input":"app.example.com","location":"http://10.0.0.5/admin","status_code":302,"failed":false}`))
+	if f.StatusCode != 302 || f.FinalURL != "" {
+		t.Errorf("redirect that was not followed: %+v", f)
+	}
+	f, _ = ParseHttpxLine([]byte(`{"url":"http://a.example.com","input":"a.example.com","final_url":"javascript:alert(1)","status_code":200,"failed":false}`))
+	if f.FinalURL != "" {
+		t.Errorf("a final address that is not a web address was kept: %q", f.FinalURL)
 	}
 }

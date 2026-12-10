@@ -1429,10 +1429,25 @@ func TestNewSubdomainsChartLeavesOutTheFirstScan(t *testing.T) {
 	asset("new1.growth.example", &later, "subdomain")
 	asset("new2.growth.example", &later, "subdomain")
 	asset("203.0.113.7", &later, "ip_address") // not a subdomain
+	// A second project with one new name the same day: the day says whose the new names are.
+	pid2 := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Second", "targets": []map[string]any{{"value": "second.example"}}}).json(t)["id"].(string)
+	var later2 string
+	if err := e.pool.QueryRow(ctx, `INSERT INTO scans (id, project_id, trigger, state, is_baseline, timeout_seconds, max_attempts, finished_at)
+		VALUES (gen_random_uuid(), $1, 'manual', 'COMPLETED', false, 60, 1, now()) RETURNING id::text`, pid2).Scan(&later2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO assets (id, project_id, type, value, root_domain, scope_status, first_scan_id)
+		VALUES (gen_random_uuid(), $1, 'subdomain', 'x.second.example', 'second.example', 'in_scope', $2::uuid)`, pid2, later2); err != nil {
+		t.Fatal(err)
+	}
 	var out struct {
 		Growth []struct {
-			Day   string `json:"day"`
-			Total int    `json:"total"`
+			Day      string `json:"day"`
+			Total    int    `json:"total"`
+			Projects []struct {
+				Name  string `json:"name"`
+				Total int    `json:"total"`
+			} `json:"projects"`
 		} `json:"asset_growth"`
 	}
 	if err := json.Unmarshal(admin.want(200, "GET", "/api/v1/dashboard", nil).body, &out); err != nil {
@@ -1442,7 +1457,10 @@ func TestNewSubdomainsChartLeavesOutTheFirstScan(t *testing.T) {
 	for _, g := range out.Growth {
 		total += g.Total
 	}
-	if len(out.Growth) != 1 || total != 2 || out.Growth[0].Day != time.Now().UTC().Format("2006-01-02") {
-		t.Errorf("new subdomains per day = %+v; want the 2 found after the first scan, today", out.Growth)
+	if len(out.Growth) != 1 || total != 3 || out.Growth[0].Day != time.Now().UTC().Format("2006-01-02") {
+		t.Fatalf("new subdomains per day = %+v; want the 3 found after the first scans, today", out.Growth)
+	}
+	if ps := out.Growth[0].Projects; len(ps) != 2 || ps[0].Name != "Growth" || ps[0].Total != 2 || ps[1].Name != "Second" || ps[1].Total != 1 {
+		t.Errorf("projects of the day = %+v; want Growth 2, then Second 1", out.Growth[0].Projects)
 	}
 }

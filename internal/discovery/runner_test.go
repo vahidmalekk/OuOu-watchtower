@@ -1805,3 +1805,47 @@ func TestVirtualHostScan(t *testing.T) {
 		t.Error("the virtual host scan must not run in a project limited to DNS")
 	}
 }
+
+func TestHTTPProbeReportsThePageARedirectLeadsTo(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("Redir", 2, 3, []string{"redir.test"}, nil, map[string]bool{"naabu": false, "screenshot": false})
+	testdb.Put(t, h.bin, "records.jsonl", rec("redir.test", "a", "203.0.113.5")+rec("app.redir.test", "a", "203.0.113.6"))
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"app.redir.test","input":"redir.test","sources":["crtsh"]}`+"\n")
+	// What an earlier version stored: the redirect itself.
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"app.redir.test","url":"https://app.redir.test","status_code":302,"location":"/login","failed":false}`+"\n")
+	s1 := h.scan(p.ID)
+	if s1.State != "COMPLETED" {
+		t.Fatalf("scan 1: %s %s", s1.State, s1.Stats)
+	}
+	// The command follows redirects and refuses internal addresses.
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "httpx.argv"))
+	if a := string(argv); !strings.Contains(a, "-fr -maxr 5 -deny ") || !strings.Contains(a, "169.254.0.0/16") {
+		t.Errorf("httpx argv: %s", a)
+	}
+	// Now the probe reports where the redirect leads.
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"app.redir.test","url":"https://app.redir.test","final_url":"https://app.redir.test/login","status_code":200,"title":"Sign in","chain_status_codes":[302,200],"failed":false}`+"\n")
+	s2 := h.scan(p.ID)
+	prof := h.profile(p.ID, "app.redir.test")
+	if prof.HttpStatus == nil || *prof.HttpStatus != 200 || prof.HttpTitle != "Sign in" || prof.HttpUrl != "https://app.redir.test" {
+		t.Errorf("profile after following: status=%v title=%q url=%q", prof.HttpStatus, prof.HttpTitle, prof.HttpUrl)
+	}
+	if !strings.Contains(strings.ReplaceAll(string(prof.HttpEndpoints), " ", ""), `"final_url":"https://app.redir.test/login"`) {
+		t.Errorf("where the redirect ended is not stored: %s", prof.HttpEndpoints)
+	}
+	// 302 -> 200 here is the probe looking further, not the host changing: no event, so no alert.
+	for _, e := range h.events(p.ID, &s2.ID, false) {
+		if strings.HasPrefix(e, "HTTP_STATUS_CHANGED") {
+			t.Errorf("following a redirect for the first time was reported as a change: %s", e)
+		}
+	}
+	// A real change afterwards is still reported.
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"app.redir.test","url":"https://app.redir.test","final_url":"https://app.redir.test/login","status_code":503,"title":"Unavailable","failed":false}`+"\n")
+	s3 := h.scan(p.ID)
+	found := false
+	for _, e := range h.events(p.ID, &s3.ID, false) {
+		found = found || e == "HTTP_STATUS_CHANGED app.redir.test"
+	}
+	if !found {
+		t.Errorf("a status change after the redirect was followed must be reported: %v", h.events(p.ID, &s3.ID, false))
+	}
+}

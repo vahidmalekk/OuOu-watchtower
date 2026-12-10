@@ -229,7 +229,8 @@ export interface HostProfile {
   http_url: string
   http_title: string
   http_server: string
-  http_endpoints?: { url: string; status: number; title: string; server: string; tech: string[] }[]
+  /** final_url: where redirects from url ended; status and title are then that page's. */
+  http_endpoints?: { url: string; final_url?: string; status: number; title: string; server: string; tech: string[] }[]
   ports_checked_at: string | null
   ports_skipped: string
   ports: number[]
@@ -566,7 +567,8 @@ export interface Dashboard {
   workers: { alive: number; slots_total: number; slots_used: number }
   tools: { installed: number; missing: number }
   notifications: { delivered_24h: number; failed_24h: number; pending: number }
-  asset_growth: { day: string; total: number }[]
+  /** New subdomains per day (first scans left out), with the projects they belong to, largest first. */
+  asset_growth: { day: string; total: number; projects?: { id: string; name: string; total: number }[] }[]
   sources: { tool: string; assets: number }[]
   recent_events: WatchEvent[]
 }

@@ -132,12 +132,13 @@ GROUP BY type, status, verification, scope_status;
 -- name: AssetGrowth :many
 -- Subdomains first seen per day. What a project's first scan finds is its starting point, not
 -- something new, so those are left out.
-SELECT date_trunc('day', a.first_seen_at)::timestamptz AS day, count(*)::int AS total
-FROM assets a LEFT JOIN scans s ON s.id = a.first_scan_id
+-- One row per day and project, so the chart can say whose they are.
+SELECT date_trunc('day', a.first_seen_at)::timestamptz AS day, p.id AS project_id, p.name AS project_name, count(*)::int AS total
+FROM assets a JOIN projects p ON p.id = a.project_id LEFT JOIN scans s ON s.id = a.first_scan_id
 WHERE a.type = 'subdomain' AND a.first_seen_at > now() - interval '30 days'
   AND NOT COALESCE(s.is_baseline, false)
   AND (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
-GROUP BY 1 ORDER BY 1;
+GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC, 3;
 
 -- name: SourceDistribution :many
 SELECT s.tool_id, count(DISTINCT s.asset_id)::int AS assets

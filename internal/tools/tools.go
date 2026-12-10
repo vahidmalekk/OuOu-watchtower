@@ -365,6 +365,8 @@ type Finding struct {
 	CDNName    string
 	// HTTP probing (httpx).
 	URL        string
+	// FinalURL is where redirects ended, when the probe followed any ("" otherwise).
+	FinalURL   string
 	StatusCode int
 	Title      string
 	Server     string

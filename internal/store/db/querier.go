@@ -16,6 +16,7 @@ type Querier interface {
 	AssetCardSent(ctx context.Context, arg AssetCardSentParams) (bool, error)
 	// Subdomains first seen per day. What a project's first scan finds is its starting point, not
 	// something new, so those are left out.
+	// One row per day and project, so the chart can say whose they are.
 	AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error)
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)

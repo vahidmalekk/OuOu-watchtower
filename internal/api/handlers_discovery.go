@@ -890,13 +890,26 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, _ *Prin
 			toolsMissing++
 		}
 	}
+	// New subdomains per day, with the projects they belong to (largest first).
+	type share struct {
+		ID    uuid.UUID `json:"id"`
+		Name  string    `json:"name"`
+		Total int32     `json:"total"`
+	}
 	type point struct {
-		Day   string `json:"day"`
-		Total int32  `json:"total"`
+		Day      string  `json:"day"`
+		Total    int32   `json:"total"`
+		Projects []share `json:"projects"`
 	}
 	gp := make([]point, 0, len(growth))
 	for _, g := range growth {
-		gp = append(gp, point{Day: g.Day.UTC().Format("2006-01-02"), Total: g.Total})
+		day := g.Day.UTC().Format("2006-01-02")
+		if n := len(gp); n == 0 || gp[n-1].Day != day {
+			gp = append(gp, point{Day: day, Projects: []share{}})
+		}
+		last := &gp[len(gp)-1]
+		last.Total += g.Total
+		last.Projects = append(last.Projects, share{ID: g.ProjectID, Name: g.ProjectName, Total: g.Total})
 	}
 	srcOut := make([]map[string]any, 0, len(sources))
 	for _, x := range sources {

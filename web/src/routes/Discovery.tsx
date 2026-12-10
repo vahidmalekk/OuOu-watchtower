@@ -884,6 +884,7 @@ function HostProfileSection({ p }: { p: HostProfile }) {
                   <span className="font-mono break-all">{e.url}</span> <span className="num font-mono">→ {e.status}</span>
                   {e.title && <span className="text-muted"> “{e.title}”</span>}
                   {e.server && <span className="text-muted"> · {e.server}</span>}
+                  {'final_url' in e && e.final_url && <span className="block text-[0.75rem] text-muted">after a redirect to <span className="font-mono break-all">{e.final_url}</span></span>}
                 </li>
               ))}
             </ul>

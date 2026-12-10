@@ -475,6 +475,17 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   scans). **Verified:** Go API test for the first-scan rule; the chart in Chrome with stand-in numbers,
   both themes, empty state, hover, keyboard and table.
 
+- **2026-12-10, owner requests — redirects and chart detail:** httpx follows redirects by default
+  (`-fr -maxr 5`), so a host shows the status, title and technologies of the page the redirect leads
+  to; the address it ended at is stored per endpoint (`final_url`) and shown in the host's detail view.
+  Unless internal probing is allowed, httpx gets the internal ranges as `-deny`; observed with httpx
+  v1.13.1 in a container without network: a redirect to a denied address was not requested and the
+  redirect itself was reported. The first probe that follows a stored 3xx does not raise
+  `HTTP_STATUS_CHANGED`. The Overview chart's reading for a day lists the projects the new subdomains
+  belong to (also in the table view). **Verified:** Go tests (command line, parsing, the no-event rule,
+  per-project chart data); the chart box in Chrome with stand-in numbers. **Not verified:** a real scan
+  with redirects followed.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

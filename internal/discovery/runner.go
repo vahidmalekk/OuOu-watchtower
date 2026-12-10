@@ -2596,8 +2596,10 @@ var notHTTP = map[int32]bool{21: true, 22: true, 23: true, 25: true, 53: true, 1
 	995: true, 1433: true, 1521: true, 3306: true, 3389: true, 5432: true, 5672: true, 5900: true, 6379: true, 9092: true, 11211: true, 27017: true}
 
 type httpEndpoint struct {
-	URL    string   `json:"url"`
-	Status int      `json:"status"`
+	URL string `json:"url"`
+	// FinalURL is where redirects from URL ended; Status, Title and Server are that page's.
+	FinalURL string   `json:"final_url,omitempty"`
+	Status   int      `json:"status"`
 	Title  string   `json:"title"`
 	Server string   `json:"server"`
 	Tech   []string `json:"tech"`
@@ -2641,7 +2643,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 	}
 	results := map[string][]tools.Finding{}
 	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"))
+		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe)
 	}, func(line []byte) bool {
 		f, ok := tools.ParseHttpxLine(line)
 		if !ok {
@@ -2707,7 +2709,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 					techSet[truncate(t, 80)] = true
 				}
 				if len(endpoints) < 12 {
-					endpoints = append(endpoints, httpEndpoint{URL: truncate(f.URL, 300), Status: f.StatusCode, Title: truncate(f.Title, 200),
+					endpoints = append(endpoints, httpEndpoint{URL: truncate(f.URL, 300), FinalURL: truncate(f.FinalURL, 300), Status: f.StatusCode, Title: truncate(f.Title, 200),
 						Server: truncate(f.Server, 100), Tech: f.Tech})
 				}
 			}
@@ -2731,6 +2733,9 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 			case !prevUp && up:
 				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s now answers HTTP (%d)", r.Value, *status),
 					map[string]any{"up": false}, map[string]any{"up": true, "status": *status}, src, "up|"+x.scan.ID.String())
+			case up && prevStatus >= 300 && prevStatus < 400 && primary.FinalURL != "":
+				// The stored status was a redirect and this probe followed it: the number differs
+				// because the probe now looks at where the redirect leads, not because the host changed.
 			case up && prevStatus != *status:
 				x.event(ctx, "HTTP_STATUS_CHANGED", "low", &a, fmt.Sprintf("%s now returns HTTP %d (was %d)", r.Value, *status, prevStatus),
 					map[string]any{"status": prevStatus}, map[string]any{"status": *status}, src, fmt.Sprintf("%d|%s", *status, x.scan.ID))

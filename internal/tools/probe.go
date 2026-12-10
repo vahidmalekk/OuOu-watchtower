@@ -36,7 +36,7 @@ var httpxDescriptor = Descriptor{
 	DisableEffect:  "Hosts are no longer checked for a web server: no HTTP status, no page title and no technology detection, so filtering by technology stops working for new hosts.",
 	Options: []Option{
 		{Key: "extra_ports", Label: "Additional ports to probe", Help: "Ports 80 and 443 and every open port found by the port scan are probed. List further ports here, one per line.", Type: "list", Item: "port", Max: 20, Default: []string{}},
-		{Key: "follow_redirects", Label: "Follow redirects", Help: "Report the page a redirect leads to instead of the redirect itself.", Type: "bool", Default: false},
+		{Key: "follow_redirects", Label: "Follow redirects", Help: "On by default: a host that answers with a redirect is reported with the status code, title and technologies of the page the redirect leads to (up to 5 redirects), and the address it ended at is shown next to it. A redirect to an internal address is never followed. Off: the redirect itself is reported (301, 302, …).", Type: "bool", Default: true},
 		{Key: "threads", Label: "Concurrency", Help: "Concurrent requests.", Type: "int", Min: 1, Max: 100, Default: 20},
 		{Key: "rate_limit", Label: "Rate limit (requests/second)", Help: "Upper bound on requests sent per second.", Type: "int", Min: 1, Max: 500, Default: 50},
 		{Key: "timeout_seconds", Label: "Timeout (seconds)", Help: "How long to wait for one response.", Type: "int", Min: 3, Max: 30, Default: 8},
@@ -97,10 +97,20 @@ func writeTargets(dir string, lines []string) (string, error) {
 	return path, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
+// InternalRanges are the address ranges a probe must not be led into by a redirect: loopback,
+// private, link-local (cloud metadata lives there), carrier-grade NAT and their IPv6 counterparts.
+var InternalRanges = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+	"::1/128", "fc00::/7", "fe80::/10"}
+
 // HttpxInvocation probes the given targets ("host" or "host:port"). resolvers are the DNS servers
 // configured for dnsx, so that the probe resolves names the same way the resolution step did;
 // empty means the system resolver.
-func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers []string) (Invocation, error) {
+//
+// With follow_redirects the answer is that of the page a redirect leads to. Unless allowInternal is
+// set, httpx is given the internal ranges as a deny list: it refuses to connect to them, also when a
+// redirect points there, and then reports the redirect itself. (Observed with httpx v1.13.1: with
+// -fr and -deny the denied redirect target received no request.)
+func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers []string, allowInternal bool) (Invocation, error) {
 	file, err := writeTargets(dir, targets)
 	if err != nil {
 		return Invocation{}, err
@@ -112,6 +122,9 @@ func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers
 		"-timeout", strconv.Itoa(cfg.Int("timeout_seconds"))}
 	if cfg.Bool("follow_redirects") {
 		args = append(args, "-fr", "-maxr", "5")
+		if !allowInternal {
+			args = append(args, "-deny", strings.Join(InternalRanges, ","))
+		}
 	}
 	if len(resolvers) > 0 {
 		for _, r := range resolvers {
@@ -165,6 +178,7 @@ func ParseHttpxLine(line []byte) (Finding, bool) {
 		CDN        bool     `json:"cdn"`
 		CDNName    string   `json:"cdn_name"`
 		HostIP     string   `json:"host_ip"`
+		FinalURL   string   `json:"final_url"`
 	}
 	if err := json.Unmarshal(line, &r); err != nil || r.Input == "" {
 		return Finding{}, false
@@ -175,6 +189,10 @@ func ParseHttpxLine(line []byte) (Finding, bool) {
 	}
 	f := Finding{Host: host, URL: r.URL, StatusCode: r.StatusCode, Title: r.Title, Server: r.Server, Failed: r.Failed || r.StatusCode == 0,
 		CDNChecked: true, CDNName: strings.ToLower(r.CDNName), IP: r.HostIP}
+	// Only a web address is kept as "where the redirect ended"; anything else is ignored.
+	if fu := strings.TrimSpace(r.FinalURL); fu != r.URL && (strings.HasPrefix(fu, "http://") || strings.HasPrefix(fu, "https://")) {
+		f.FinalURL = fu
+	}
 	if r.CDN && f.CDNName == "" {
 		f.CDNName = "unknown provider"
 	}

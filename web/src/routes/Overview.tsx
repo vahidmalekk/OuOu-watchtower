@@ -176,13 +176,16 @@ function DiscoveryActivity({ d, now }: { d: Dashboard; now: number }) {
 }
 
 /** The last 30 days, one entry per day (UTC), with 0 for the days on which nothing new was found. */
-function dailySeries(points: Dashboard['asset_growth'], now: number): { day: string; total: number }[] {
-  const byDay = new Map(points.map((p) => [p.day, p.total]))
-  const out: { day: string; total: number }[] = []
+type GrowthDay = { day: string; total: number; projects: { id: string; name: string; total: number }[] }
+
+function dailySeries(points: Dashboard['asset_growth'], now: number): GrowthDay[] {
+  const byDay = new Map(points.map((p) => [p.day, p]))
+  const out: GrowthDay[] = []
   const today = new Date(now)
   for (let back = 29; back >= 0; back--) {
     const day = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - back)).toISOString().slice(0, 10)
-    out.push({ day, total: byDay.get(day) ?? 0 })
+    const p = byDay.get(day)
+    out.push({ day, total: p?.total ?? 0, projects: p?.projects ?? [] })
   }
   return out
 }
@@ -216,7 +219,10 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
   const y = (v: number) => T + (1 - v / top) * (H - T - B)
   const line = series.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join(' ')
   const area = `${line} L${x(series.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`
-  const busiest = series.reduce((a, p) => (p.total > a.total ? p : a), { day: '', total: 0 })
+  const busiest = series.reduce<{ day: string; total: number }>((a, p) => (p.total > a.total ? p : a), { day: '', total: 0 })
+  // The projects of the day under the pointer: the largest few by name, the rest as one line.
+  const SHOWN = 4
+  const clip = (name: string) => (name.length > 22 ? name.slice(0, 21) + '…' : name)
   const at = hover === null ? null : series[hover]
   const ticks = [0, top / 2, top]
   const dayTicks = [0, 7, 14, 21, 29]
@@ -234,6 +240,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
               <tr>
                 <th scope="col" className={th}>Day (UTC)</th>
                 <th scope="col" className={th}>New subdomains</th>
+                <th scope="col" className={th}>Projects</th>
               </tr>
             </thead>
             <tbody>
@@ -241,6 +248,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
                 <tr key={p.day}>
                   <td className={td + ' num font-mono'}>{p.day}</td>
                   <td className={td + ' num font-mono'}>{p.total}</td>
+                  <td className={td}>{p.projects.length === 0 ? <span className="text-muted">—</span> : p.projects.map((x) => `${x.name} (${x.total})`).join(', ')}</td>
                 </tr>
               ))}
             </tbody>
@@ -252,7 +260,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
             viewBox={`0 0 ${W} ${H}`}
             role="img"
             tabIndex={0}
-            aria-label={total === 0 ? 'No new subdomains in the last 30 days.' : `${total} new subdomain${total === 1 ? '' : 's'} in the last 30 days; the busiest day was ${busiest.day} with ${busiest.total}. Use the arrow keys to read single days.`}
+            aria-label={total === 0 ? 'No new subdomains in the last 30 days.' : `${total} new subdomain${total === 1 ? '' : 's'} in the last 30 days; the busiest day was ${busiest.day} with ${busiest.total}. Use the arrow keys to read single days and their projects.`}
             className="h-auto w-full touch-none rounded-md"
             onPointerMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
             onPointerDown={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
@@ -283,18 +291,43 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
             <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             {/* Where the series ends today. */}
             {hover === null && <circle cx={x(series.length - 1)} cy={y(series[series.length - 1]?.total ?? 0)} r="4" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />}
-            {at && hover !== null && (
-              <g>
-                <line x1={x(hover)} x2={x(hover)} y1={T} y2={y(0)} stroke="var(--text-muted)" strokeWidth="1" />
-                <circle cx={x(hover)} cy={y(at.total)} r="4.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />
-                <g transform={`translate(${Math.min(W - R - 62, Math.max(L + 62, x(hover)))},${y(at.total) < T + 34 ? y(at.total) + 30 : y(at.total) - 14})`}>
-                  <rect x="-62" y="-13" width="124" height="20" rx="4" fill="var(--raised)" stroke="var(--border-strong)" />
-                  <text x="0" y="1" textAnchor="middle" fontSize="10.5" fill="var(--text)" fontFamily="var(--font-mono)">{at.day} · {at.total} new</text>
+            {at && hover !== null && (() => {
+              const rows = at.projects.slice(0, SHOWN)
+              const rest = at.projects.slice(SHOWN)
+              const lines = rows.length + (rest.length ? 1 : 0)
+              const boxW = 176
+              const boxH = 22 + lines * 14 + (lines ? 6 : 0)
+              const bx = Math.min(W - R - boxW, Math.max(L, x(hover) + (x(hover) > W / 2 ? -boxW - 10 : 10)))
+              const by = Math.min(y(0) - boxH - 4, Math.max(T, y(at.total) - boxH / 2))
+              return (
+                <g>
+                  <line x1={x(hover)} x2={x(hover)} y1={T} y2={y(0)} stroke="var(--text-muted)" strokeWidth="1" />
+                  <circle cx={x(hover)} cy={y(at.total)} r="4.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />
+                  <g transform={`translate(${bx},${by})`}>
+                    <rect width={boxW} height={boxH} rx="5" fill="var(--raised)" stroke="var(--border-strong)" />
+                    <text x="9" y="15" fontSize="10.5" fontWeight="600" fill="var(--text)" fontFamily="var(--font-mono)">{at.day}</text>
+                    <text x={boxW - 9} y="15" textAnchor="end" fontSize="10.5" fontWeight="600" fill="var(--text)" fontFamily="var(--font-mono)">{at.total} new</text>
+                    {lines > 0 && <line x1="9" x2={boxW - 9} y1="22" y2="22" stroke="var(--border)" />}
+                    {rows.map((p, i) => (
+                      <g key={p.id}>
+                        <text x="9" y={36 + i * 14} fontSize="10.5" fill="var(--text-muted)" fontFamily="var(--font-sans)">{clip(p.name)}</text>
+                        <text x={boxW - 9} y={36 + i * 14} textAnchor="end" fontSize="10.5" fill="var(--text)" fontFamily="var(--font-mono)">{p.total}</text>
+                      </g>
+                    ))}
+                    {rest.length > 0 && (
+                      <g>
+                        <text x="9" y={36 + rows.length * 14} fontSize="10.5" fill="var(--text-muted)" fontFamily="var(--font-sans)">{rest.length} more project{rest.length === 1 ? '' : 's'}</text>
+                        <text x={boxW - 9} y={36 + rows.length * 14} textAnchor="end" fontSize="10.5" fill="var(--text)" fontFamily="var(--font-mono)">{rest.reduce((a, p) => a + p.total, 0)}</text>
+                      </g>
+                    )}
+                  </g>
                 </g>
-              </g>
-            )}
+              )
+            })()}
           </svg>
-          <figcaption className="mt-1 text-[0.75rem] text-muted" aria-live="polite">
+          {/* The same reading as the box in the chart, in words, for assistive technology. */}
+          <p className="sr-only" aria-live="polite">{at ? `${at.day}: ${at.total} new${at.projects.length ? ` — ${at.projects.map((p) => `${p.name} ${p.total}`).join(', ')}` : ''}` : ''}</p>
+          <figcaption className="mt-1 text-[0.75rem] text-muted">
             {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} A project&rsquo;s first scan is its starting point and is not counted.
           </figcaption>
         </figure>
