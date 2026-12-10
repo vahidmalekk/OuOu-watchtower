@@ -215,7 +215,7 @@ type DailyChartText = {
 const SUBDOMAIN_CHART: DailyChartText = {
   id: 'subdomains',
   title: 'New subdomains per day',
-  description: "Subdomains first seen in the last 30 days, after each project's first scan",
+  description: 'Subdomains first seen in the last 30 days, after each project’s first scan.',
   column: 'New subdomains',
   one: 'new subdomain',
   many: 'new subdomains',
@@ -225,7 +225,7 @@ const SUBDOMAIN_CHART: DailyChartText = {
 const PORT_CHART: DailyChartText = {
   id: 'ports',
   title: 'New open ports per day',
-  description: 'Ports that opened in the last 30 days on hosts that had been port-scanned before',
+  description: 'Ports that opened in the last 30 days, after each host’s first port scan.',
   column: 'New open ports',
   one: 'new open port',
   many: 'new open ports',
@@ -262,8 +262,16 @@ function GrowthChart({ points, now, text }: { points: Dashboard['asset_growth'];
     setHover(Math.min(series.length - 1, Math.max(0, Math.round(((px - L) / (W - L - R)) * (series.length - 1)))))
   }
   return (
-    <Card title={text.title} description={text.description} actions={<Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
+    <Card title={text.title} className="h-full">
+      {/* Both charts share this layout exactly — the description and the caption keep room for two
+          lines, and the table view takes the chart's place at the chart's size — so the two cards
+          are always the same height, whatever their texts and whichever view is shown. */}
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <p className="min-h-[2.5rem] text-[0.8125rem] leading-5 text-muted">{text.description}</p>
+        <Button size="sm" variant="secondary" className="shrink-0" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>
+      </div>
       {table ? (
+        <div className="aspect-[560/168] overflow-y-auto rounded-md border border-border">
         <TableRegion label={text.title}>
           <table className="w-full border-collapse">
             <thead>
@@ -284,6 +292,7 @@ function GrowthChart({ points, now, text }: { points: Dashboard['asset_growth'];
             </tbody>
           </table>
         </TableRegion>
+        </div>
       ) : (
         <figure>
           <svg
@@ -357,11 +366,11 @@ function GrowthChart({ points, now, text }: { points: Dashboard['asset_growth'];
           </svg>
           {/* The same reading as the box in the chart, in words, for assistive technology. */}
           <p className="sr-only" aria-live="polite">{at ? `${at.day}: ${at.total} new${at.projects.length ? ` — ${at.projects.map((p) => `${p.name} ${p.total}`).join(', ')}` : ''}` : ''}</p>
-          <figcaption className="mt-1 text-[0.75rem] text-muted">
-            {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} {text.caption}
-          </figcaption>
         </figure>
       )}
+      <p className="mt-2 min-h-[2.25rem] text-[0.75rem] leading-[1.125rem] text-muted">
+        {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} {text.caption}
+      </p>
     </Card>
   )
 }
@@ -458,7 +467,7 @@ export function OverviewPage() {
             </section>
           </div>
 
-          <div className="grid items-start gap-6 xl:grid-cols-2">
+          <div className="grid items-stretch gap-6 xl:grid-cols-2">
             {d ? <GrowthChart points={d.asset_growth} now={now} text={SUBDOMAIN_CHART} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
             {d ? <GrowthChart points={d.port_growth ?? []} now={now} text={PORT_CHART} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
           </div>
