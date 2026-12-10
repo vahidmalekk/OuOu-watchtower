@@ -1004,14 +1004,6 @@ const CoreVisual = () => {
 
 /* ---------- copy, floor, nav ---------- */
 
-/** A button label drawn as two faces of a small cube; hovering the button turns the cube over. */
-const FlipLabel = ({ children, className }: { children: ReactNode; className?: string }) => (
-  <span className="n3-flip-box">
-    <span className={cx('n3-flip-face', className)}>{children}</span>
-    <span aria-hidden className={cx('n3-flip-face n3-flip-back', className)}>{children}</span>
-  </span>
-)
-
 const HeroCopy = ({ signedIn }: { signedIn: boolean }) => (
   <div className="flex flex-col justify-center">
     <p className="n3-rise n3-delay-1 flex items-center gap-3 text-[0.75rem] font-medium tracking-[0.22em] text-muted uppercase">
@@ -1028,14 +1020,12 @@ const HeroCopy = ({ signedIn }: { signedIn: boolean }) => (
     </h1>
     <p className="n3-rise n3-delay-3 mt-7 max-w-[32rem] text-[1.0625rem] leading-[1.6] text-muted lg:text-[1.1875rem]">{COPY.body}</p>
     <div className="n3-rise n3-delay-4 mt-9 flex flex-wrap items-center gap-3">
-      <Link to={signedIn ? '/' : '/login'} className="n3-flip inline-flex h-13 items-center rounded-full bg-accent px-7 text-base font-medium text-on-accent sm:h-14">
-        <FlipLabel className="gap-2.5">
-          {signedIn ? 'Open the dashboard' : 'Sign in'}
-          <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden />
-        </FlipLabel>
+      <Link to={signedIn ? '/' : '/login'} className="inline-flex h-13 items-center gap-2.5 rounded-full bg-accent px-7 text-base font-medium text-on-accent transition-[filter] duration-200 hover:brightness-110 sm:h-14">
+        {signedIn ? 'Open the dashboard' : 'Sign in'}
+        <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden />
       </Link>
-      <a href={REPOSITORY} target="_blank" rel="noreferrer noopener" className="n3-flip inline-flex h-13 items-center rounded-full border border-border-strong bg-surface px-6 text-base text-text sm:h-14">
-        <FlipLabel>Source code and documentation</FlipLabel>
+      <a href={REPOSITORY} target="_blank" rel="noreferrer noopener" className="inline-flex h-13 items-center rounded-full border border-border-strong bg-surface px-6 text-base text-text transition-colors duration-200 hover:bg-raised sm:h-14">
+        Source code and documentation
         <span className="sr-only"> (opens in a new tab)</span>
       </a>
     </div>
@@ -1176,11 +1166,9 @@ const Navbar = ({ signedIn }: { signedIn: boolean }) => {
             >
               {theme === 'dark' ? <Sun aria-hidden className="size-5" strokeWidth={1.6} /> : <Moon aria-hidden className="size-5" strokeWidth={1.6} />}
             </button>
-            <Link to={signedIn ? '/' : '/login'} className="n3-flip inline-flex h-11 items-center rounded-full bg-text px-5 text-[0.9375rem] font-medium text-bg sm:h-13 sm:px-6 sm:text-base">
-              <FlipLabel className="gap-2">
-                {signedIn ? 'Dashboard' : 'Sign in'}
-                <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden />
-              </FlipLabel>
+            <Link to={signedIn ? '/' : '/login'} className="inline-flex h-11 items-center gap-2 rounded-full bg-text px-5 text-[0.9375rem] font-medium text-bg transition-opacity duration-200 hover:opacity-90 sm:h-13 sm:px-6 sm:text-base">
+              {signedIn ? 'Dashboard' : 'Sign in'}
+              <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden />
             </Link>
           </div>
         </nav>
