@@ -31,6 +31,8 @@ type Querier interface {
 	// Open alerts per type; closed counts the closed ones of the same type.
 	CountAlerts(ctx context.Context, arg CountAlertsParams) ([]CountAlertsRow, error)
 	CountAssets(ctx context.Context, arg CountAssetsParams) (int64, error)
+	CountAuditLogs(ctx context.Context) (int64, error)
+	CountEvents(ctx context.Context, arg CountEventsParams) (int64, error)
 	CountNucleiTemplates(ctx context.Context, arg CountNucleiTemplatesParams) (int32, error)
 	CountPendingTelegramSubscribers(ctx context.Context, channelID uuid.UUID) (int64, error)
 	// How many catalogued templates a policy selects (what a check would load).
@@ -38,6 +40,7 @@ type Querier interface {
 	CountProjectVHosts(ctx context.Context, projectID uuid.UUID) (int32, error)
 	CountProjects(ctx context.Context) (CountProjectsRow, error)
 	CountRecentEvents(ctx context.Context) (int32, error)
+	CountScans(ctx context.Context, arg CountScansParams) (int64, error)
 	CountScreenshots(ctx context.Context, arg CountScreenshotsParams) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)

@@ -225,9 +225,19 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request, _ *
 		}
 		before = &id
 	}
-	rows, err := s.q.ListAuditLogs(r.Context(), db.ListAuditLogsParams{Before: before, RowLimit: int32(limit + 1)})
+	offset, ok := queryOffset(r)
+	if !ok {
+		writeProblem(w, r, http.StatusBadRequest, "offset must be a number from 0 to 1000000.", nil)
+		return
+	}
+	rows, err := s.q.ListAuditLogs(r.Context(), db.ListAuditLogsParams{Before: before, RowLimit: int32(limit + 1), RowOffset: offset})
 	if err != nil {
 		s.internalError(w, r, "list audit logs", err)
+		return
+	}
+	total, err := s.q.CountAuditLogs(r.Context())
+	if err != nil {
+		s.internalError(w, r, "count audit logs", err)
 		return
 	}
 	var next *uuid.UUID
@@ -241,7 +251,7 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request, _ *
 			Action: a.Action, ObjectType: a.ObjectType, ObjectID: a.ObjectID, Outcome: a.Outcome, IP: a.Ip,
 			CorrelationID: a.CorrelationID, Details: json.RawMessage(a.Details)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next, "total": total})
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

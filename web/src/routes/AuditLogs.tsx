@@ -1,24 +1,27 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ScrollText } from 'lucide-react'
 import { useState } from 'react'
+import { Pagination } from '../components/filters'
 import { Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, TableRegion, td, th } from '../components/ui'
 import { api, type AuditEntry } from '../lib/api'
 import { utc } from '../lib/format'
 
-type Page = { items: AuditEntry[]; next_cursor: string | null }
+type Page = { items: AuditEntry[]; next_cursor: string | null; total: number }
+
+const pageSize = 50
 
 export function AuditLogsPage() {
   const [selected, setSelected] = useState<AuditEntry | null>(null)
-  const q = useInfiniteQuery({
-    queryKey: ['audit', 'list'],
-    initialPageParam: '',
-    queryFn: ({ pageParam }) => api<Page>('GET', `/audit-logs?limit=50${pageParam ? `&before=${encodeURIComponent(pageParam)}` : ''}`),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  const [page, setPage] = useState(1)
+  const q = useQuery({
+    queryKey: ['audit', 'list', page],
+    queryFn: () => api<Page>('GET', `/audit-logs?limit=${pageSize}&offset=${(page - 1) * pageSize}`),
+    placeholderData: keepPreviousData,
   })
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const rows = q.data?.items ?? []
   return (
     <>
-      <PageHeader title="Audit Logs" description="Append-only record of sign-ins, account changes and denied actions. Newest first." actions={<Button size="sm" onClick={() => void q.refetch()} busy={q.isRefetching && !q.isFetchingNextPage}>Refresh</Button>} />
+      <PageHeader title="Audit Logs" description="Append-only record of sign-ins, account changes and denied actions. Newest first." actions={<Button size="sm" onClick={() => void q.refetch()} busy={q.isRefetching}>Refresh</Button>} />
       <Card flush>
         {q.isPending ? (
           <div className="flex flex-col gap-2.5 p-4" role="status" aria-label="Loading audit log">
@@ -83,17 +86,7 @@ export function AuditLogsPage() {
                 </tbody>
               </table>
             </TableRegion>
-            <div className="flex items-center justify-between gap-3 px-4 py-3 text-[0.8125rem] text-muted">
-              <p role="status">
-                Showing {rows.length} {rows.length === 1 ? 'entry' : 'entries'}
-                {q.hasNextPage ? '' : ' — end of log'}
-              </p>
-              {q.hasNextPage && (
-                <Button size="sm" onClick={() => void q.fetchNextPage()} busy={q.isFetchingNextPage}>
-                  Load older entries
-                </Button>
-              )}
-            </div>
+            <Pagination page={page} pageSize={pageSize} total={q.data?.total ?? rows.length} shown={rows.length} noun="entries" busy={q.isPlaceholderData} onPage={setPage} />
           </>
         )}
       </Card>

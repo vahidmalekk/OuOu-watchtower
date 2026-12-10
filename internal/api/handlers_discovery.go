@@ -67,6 +67,20 @@ func queryLimit(r *http.Request, def, max int) (int, bool) {
 	return n, true
 }
 
+// queryOffset reads "offset": how many rows to skip, for pages reached by number. A list is read
+// either this way or with the "before" cursor.
+func queryOffset(r *http.Request) (int32, bool) {
+	v := r.URL.Query().Get("offset")
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 1_000_000 {
+		return 0, false
+	}
+	return int32(n), true
+}
+
 func badQuery(w http.ResponseWriter, r *http.Request) {
 	writeProblem(w, r, http.StatusBadRequest, "A query parameter has an invalid value.", nil)
 }
@@ -143,7 +157,8 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request, _ *Prin
 	project, ok1 := queryUUID(r, "project_id")
 	before, ok2 := queryUUID(r, "before")
 	limit, ok3 := queryLimit(r, 50, 200)
-	if !ok1 || !ok2 || !ok3 {
+	offset, ok4 := queryOffset(r)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		badQuery(w, r)
 		return
 	}
@@ -151,9 +166,14 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request, _ *Prin
 	if r.URL.Query().Get("active") == "true" {
 		active = boolPtr(true)
 	}
-	rows, err := s.q.ListScans(r.Context(), db.ListScansParams{ProjectID: project, ActiveOnly: active, Before: before, RowLimit: int32(limit + 1)})
+	rows, err := s.q.ListScans(r.Context(), db.ListScansParams{ProjectID: project, ActiveOnly: active, Before: before, RowLimit: int32(limit + 1), RowOffset: offset})
 	if err != nil {
 		s.internalError(w, r, "list scans", err)
+		return
+	}
+	total, err := s.q.CountScans(r.Context(), db.CountScansParams{ProjectID: project, ActiveOnly: active})
+	if err != nil {
+		s.internalError(w, r, "count scans", err)
 		return
 	}
 	var next *uuid.UUID
@@ -165,7 +185,7 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request, _ *Prin
 	for _, row := range rows {
 		out = append(out, toScanDTO(row))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next, "total": total})
 }
 
 type toolExecutionDTO struct {
@@ -452,11 +472,12 @@ func (s *Server) handleAssetServices(w http.ResponseWriter, r *http.Request, _ *
 func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request, _ *Principal) {
 	f, ok := s.assetFilters(r)
 	limit, ok2 := queryLimit(r, 50, 200)
-	if !ok || !ok2 {
+	offset, ok3 := queryOffset(r)
+	if !ok || !ok2 || !ok3 {
 		badQuery(w, r)
 		return
 	}
-	f.RowLimit = int32(limit + 1)
+	f.RowLimit, f.RowOffset = int32(limit+1), offset
 	rows, err := s.q.ListAssets(r.Context(), f)
 	if err != nil {
 		s.internalError(w, r, "list assets", err)
@@ -787,13 +808,19 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, _ *Pri
 	before, ok3 := queryUUID(r, "before")
 	typ, ok4 := queryEnum(r, "type", notify.AllEventTypes...)
 	limit, ok5 := queryLimit(r, 50, 200)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+	offset, ok6 := queryOffset(r)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
 		badQuery(w, r)
 		return
 	}
-	rows, err := s.q.ListEvents(r.Context(), db.ListEventsParams{ProjectID: project, Type: typ, ScanID: scan, Before: before, RowLimit: int32(limit + 1)})
+	rows, err := s.q.ListEvents(r.Context(), db.ListEventsParams{ProjectID: project, Type: typ, ScanID: scan, Before: before, RowLimit: int32(limit + 1), RowOffset: offset})
 	if err != nil {
 		s.internalError(w, r, "list events", err)
+		return
+	}
+	total, err := s.q.CountEvents(r.Context(), db.CountEventsParams{ProjectID: project, Type: typ, ScanID: scan})
+	if err != nil {
+		s.internalError(w, r, "count events", err)
 		return
 	}
 	var next *uuid.UUID
@@ -805,7 +832,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, _ *Pri
 	for _, e := range rows {
 		out = append(out, toEventDTO(e))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": next, "total": total})
 }
 
 // ---------- dashboard ----------

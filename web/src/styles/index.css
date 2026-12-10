@@ -427,3 +427,8 @@ button.wt-flow-node:hover {
     transform: none;
   }
 }
+
+/* The filter bar's search box draws its own clear button. */
+.wt-search::-webkit-search-cancel-button {
+  appearance: none;
+}

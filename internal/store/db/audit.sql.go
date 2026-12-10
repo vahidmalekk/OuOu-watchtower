@@ -11,6 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const countAuditLogs = `-- name: CountAuditLogs :one
+SELECT count(*) FROM audit_logs
+`
+
+func (q *Queries) CountAuditLogs(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countAuditLogs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertAuditLog = `-- name: InsertAuditLog :exec
 INSERT INTO audit_logs (id, actor_user_id, actor_type, actor_label, action, object_type, object_id, outcome, ip, correlation_id, details)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -51,17 +62,18 @@ const listAuditLogs = `-- name: ListAuditLogs :many
 SELECT id, at, actor_user_id, actor_type, actor_label, action, object_type, object_id, outcome, ip, correlation_id, details FROM audit_logs
 WHERE ($1::uuid IS NULL OR id < $1::uuid)
 ORDER BY id DESC
-LIMIT $2
+LIMIT $3 OFFSET $2
 `
 
 type ListAuditLogsParams struct {
-	Before   *uuid.UUID
-	RowLimit int32
+	Before    *uuid.UUID
+	RowOffset int32
+	RowLimit  int32
 }
 
 // IDs are UUIDv7, so ordering by id is ordering by time.
 func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([]AuditLog, error) {
-	rows, err := q.db.Query(ctx, listAuditLogs, arg.Before, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listAuditLogs, arg.Before, arg.RowOffset, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

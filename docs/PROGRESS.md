@@ -532,6 +532,17 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   rules' wording (MongoDB, MySQL, SQL Server, Memcached, rsync, Telnet, VNC) against real services; a
   real scan of an Internet host.
 
+- **2026-12-10, owner request — filter bar and page numbers:** the filters above every list are now a
+  search box plus one compact control per filter (`web/src/components/filters.tsx`; a filter that
+  narrows the list is tinted, "Clear n filters" resets them). "Load more" is gone: Assets, Scans,
+  Events, Alerts and the audit log show page numbers (the page is kept in the address, `?page=3`), and
+  the template catalogue and Screenshots use the same control. API: those five lists accept `offset`
+  and return `total` (the `before` cursor still works). **Verified:** Go test for offsets and totals;
+  the Assets page driven in Chrome against the deployed front end with stand-in rows, dark and light,
+  desktop and phone width (page change, last page, filter change returning to page 1, clearing, a link
+  to a page that no longer exists). **Not verified:** the other list pages in a browser (type-checked
+  only); the browser e2e suite was not re-run.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

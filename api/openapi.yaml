@@ -192,6 +192,7 @@ paths:
       parameters:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: before, in: query, description: Cursor from next_cursor, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, description: "Rows to skip, for pages reached by number (the response has `total`). Use this or `before`.", schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
       responses:
         "200":
           description: A page of audit entries
@@ -274,6 +275,7 @@ paths:
         - { name: project_id, in: query, schema: { type: string, format: uuid } }
         - { name: active, in: query, schema: { type: boolean } }
         - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, description: "Rows to skip, for pages reached by number (the response has `total`). Use this or `before`.", schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Scans, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Scan" } } } } } } }
@@ -309,6 +311,7 @@ paths:
         - { name: http, in: query, description: Whether the host answers HTTP, schema: { type: string, enum: [up, down] } }
         - { name: http_status, in: query, description: "HTTP status of the host's main page: an exact code (404), a class (4xx) or a regular expression over the three digits, such as 30[12], 200|404 or 5\\d\\d (x = any digit)", schema: { type: string, maxLength: 60 } }
         - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, description: "Rows to skip, for pages reached by number (the response has `total`). Use this or `before`.", schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Assets with total count and cursor }
@@ -369,6 +372,7 @@ paths:
         - { name: scan_id, in: query, schema: { type: string, format: uuid } }
         - { name: type, in: query, schema: { type: string } }
         - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, description: "Rows to skip, for pages reached by number (the response has `total`). Use this or `before`.", schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Events }
@@ -387,6 +391,7 @@ paths:
         - { name: kind, in: query, schema: { type: string, enum: [new_port, new_ip, new_vulnerability, http_status, new_subdomain] } }
         - { name: state, in: query, description: "open (default) or closed: the history of closed alerts, each with closed_at, closed_by and close_reason", schema: { type: string, enum: [open, closed] } }
         - { name: before, in: query, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, description: "Rows to skip, for pages reached by number (the response has `total`). Use this or `before`.", schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200": { description: Alerts with cursor and counts per kind }

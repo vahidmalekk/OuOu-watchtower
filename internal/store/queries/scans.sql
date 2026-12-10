@@ -72,7 +72,12 @@ WHERE (sqlc.narg(project_id)::uuid IS NULL OR s.project_id = sqlc.narg(project_i
   AND (sqlc.narg(active_only)::boolean IS NOT TRUE OR s.state IN ('QUEUED', 'RUNNING'))
   AND (sqlc.narg(before)::uuid IS NULL OR s.id < sqlc.narg(before)::uuid)
 ORDER BY s.id DESC
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
+
+-- name: CountScans :one
+SELECT count(*) FROM scans s
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR s.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(active_only)::boolean IS NOT TRUE OR s.state IN ('QUEUED', 'RUNNING'));
 
 -- name: ScanStateCounts :one
 SELECT count(*) FILTER (WHERE state = 'QUEUED')::int AS queued,

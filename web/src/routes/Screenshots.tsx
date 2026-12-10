@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { Camera } from 'lucide-react'
 import { useState } from 'react'
-import { Button, Card, Dialog, EmptyState, ErrorState, PageHeader, SelectField, Skeleton, StatusBadge, TextField } from '../components/ui'
+import { FilterBar, FilterSearch, FilterSelect, Pagination } from '../components/filters'
+import { Button, Card, Dialog, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge } from '../components/ui'
 import { api, type Page, type Project, type Screenshot } from '../lib/api'
 import { relative, utc } from '../lib/format'
 
@@ -46,13 +47,16 @@ export function ScreenshotsPage() {
   return (
     <>
       <PageHeader title="Screenshots" description="A picture of every web page that answered, as a browser first rendered it. Taken during scans in projects that permit active probing." />
-      <Card>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextField label="Search" placeholder="Part of a hostname" value={search} onChange={(e) => { setSearch(e.target.value); setOffset(0) }} />
-          <SelectField label="Project" value={project} onChange={(e) => { setProject(e.target.value); setOffset(0) }}>
-            <option value="">All projects</option>
-            {projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </SelectField>
+      <Card flush>
+        <div className="[&>form]:border-b-0">
+          <FilterBar
+            label="Filter screenshots"
+            search={<FilterSearch label="Search screenshots" placeholder="Search by part of a hostname" value={search} onChange={(v) => { setSearch(v); setOffset(0) }} />}
+            active={(search.trim() ? 1 : 0) + (project ? 1 : 0)}
+            onReset={() => { setSearch(''); setProject(''); setOffset(0) }}
+          >
+            <FilterSelect label="Project" value={project} onChange={(v) => { setProject(v); setOffset(0) }} options={[{ value: '', label: 'All projects', short: 'All' }, ...(projects.data?.items.map((p) => ({ value: p.id, label: p.name })) ?? [])]} />
+          </FilterBar>
         </div>
       </Card>
       <div className="mt-6">
@@ -89,12 +93,8 @@ export function ScreenshotsPage() {
                 </li>
               ))}
             </ul>
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[0.8125rem] text-muted">
-              <span>Showing {offset + 1}–{offset + q.data.items.length} of {total}</span>
-              <span className="flex gap-2">
-                <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</Button>
-                <Button size="sm" disabled={offset + pageSize >= total} onClick={() => setOffset(offset + pageSize)}>Next</Button>
-              </span>
+            <div className="mt-2 -mx-4">
+              <Pagination page={Math.floor(offset / pageSize) + 1} pageSize={pageSize} total={total} shown={q.data.items.length} noun="screenshots" busy={q.isPlaceholderData} onPage={(p) => setOffset((p - 1) * pageSize)} />
             </div>
           </>
         )}

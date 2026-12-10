@@ -1,10 +1,11 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
 import { BellRing, Boxes, Cloud, Download, ExternalLink, Gauge, Globe, History, Network, Plug, Radar, Search, Server, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
+import { FilterBar, FilterInput, FilterSearch, FilterSelect, Pagination } from '../components/filters'
 import { ScanWorkflow } from '../components/ScanWorkflow'
-import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, TextField, cx, td, th, useToast } from '../components/ui'
+import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, cx, td, th, useToast } from '../components/ui'
 import { api, ApiError, type AlertItem, type AlertKind, type AlertList, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
 import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
 import { useUser } from '../lib/session'
@@ -101,7 +102,8 @@ function useUrlFilters<T extends Record<string, string>>(defaults: T): [T, (patc
   }
   const [state, setState] = useState<T>(read)
   const update = (patch: Partial<T>) => {
-    const next = { ...state, ...patch }
+    // A list that has pages goes back to the first one whenever a filter changes.
+    const next = { ...state, ...('page' in state && !('page' in patch) ? { page: '' } : {}), ...patch }
     setState(next)
     const sp = new URLSearchParams()
     for (const [k, v] of Object.entries(next)) if (v) sp.set(k, v)
@@ -114,7 +116,7 @@ function useUrlFilters<T extends Record<string, string>>(defaults: T): [T, (patc
 function query(filters: Record<string, string>, extra: Record<string, string> = {}) {
   const sp = new URLSearchParams()
   // scope=all is the page's way of saying "no scope filter"; the API simply gets no scope parameter.
-  for (const [k, v] of Object.entries({ ...filters, ...extra })) if (v && !(k === 'scope' && v === 'all')) sp.set(k, v)
+  for (const [k, v] of Object.entries({ ...filters, ...extra })) if (v && k !== 'page' && !(k === 'scope' && v === 'all')) sp.set(k, v)
   return sp.toString()
 }
 
@@ -124,55 +126,64 @@ function useProjects() {
 
 function ProjectSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const projects = useProjects()
-  return (
-    <SelectField label="Project" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">All projects</option>
-      {projects.data?.items.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-        </option>
-      ))}
-    </SelectField>
-  )
+  return <FilterSelect label="Project" value={value} onChange={onChange} options={[{ value: '', label: 'All projects', short: 'All' }, ...(projects.data?.items.map((p) => ({ value: p.id, label: p.name })) ?? [])]} />
 }
 
-function LoadMore({ shown, total, noun, hasNext, busy, onMore }: { shown: number; total?: number; noun: string; hasNext: boolean; busy: boolean; onMore: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[0.8125rem] text-muted">
-      <p role="status">
-        Showing {shown}
-        {total !== undefined ? ` of ${total}` : ''} {noun}
-        {!hasNext && total === undefined ? ' — end of list' : ''}
-      </p>
-      {hasNext && (
-        <Button size="sm" onClick={onMore} busy={busy}>
-          Load more
-        </Button>
-      )}
-    </div>
-  )
+const PAGE_SIZE = 50
+
+/** The page number kept in the address bar ("" is page 1). */
+function pageOf(v: string) {
+  const n = Number.parseInt(v, 10)
+  return Number.isFinite(n) && n > 1 ? n : 1
+}
+
+/** limit and offset for the list request of the given page. */
+function paging(page: number) {
+  return { limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) }
+}
+
+type Paged = { items: unknown[]; total?: number } | undefined
+
+const lastPage = (data: Paged) => Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE))
+
+/** When the list shrank, or a link names a page that does not exist, go to the last page there is. */
+function useExistingPage(data: Paged, page: number, onPage: (page: string) => void) {
+  const last = lastPage(data)
+  const beyond = Boolean(data) && page > last
+  useEffect(() => {
+    if (beyond) onPage(last > 1 ? String(last) : '')
+  }, [beyond, last]) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** The page numbers under a list. */
+function Pages({ data, page, noun, busy, onPage }: { data: Paged; page: number; noun: string; busy: boolean; onPage: (page: string) => void }) {
+  const total = data?.total ?? 0
+  const last = lastPage(data)
+  if (!data) return null
+  return <Pagination page={Math.min(page, last)} pageSize={PAGE_SIZE} total={total} shown={data.items.length} noun={noun} busy={busy} onPage={(p) => onPage(p > 1 ? String(p) : '')} />
 }
 
 /* ---------- scans ---------- */
 
 export function ScansPage() {
-  const [f, setF] = useUrlFilters({ project_id: '' })
-  const q = useInfiniteQuery({
+  const [f, setF] = useUrlFilters({ project_id: '', page: '' })
+  const page = pageOf(f.page)
+  const q = useQuery({
     queryKey: ['scans', 'list', f],
-    initialPageParam: '',
-    queryFn: ({ pageParam }) => api<Page<Scan>>('GET', `/scans?${query(f, { limit: '50', before: pageParam })}`),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: () => api<Page<Scan>>('GET', `/scans?${query(f, paging(page))}`),
+    placeholderData: keepPreviousData,
     refetchInterval: 4000,
   })
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  useExistingPage(q.data, page, (v) => setF({ page: v }))
+  const rows = q.data?.items ?? []
   const now = Date.now()
   return (
     <>
       <PageHeader title="Scans" description="Every discovery run: queued, running and finished." />
       <Card flush>
-        <div className="max-w-xs p-4">
+        <FilterBar label="Filter scans">
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-        </div>
+        </FilterBar>
         {q.isPending ? (
           <div className="p-4"><Skeleton className="h-5 w-full" /></div>
         ) : q.error ? (
@@ -214,7 +225,7 @@ export function ScansPage() {
                 </tbody>
               </table>
             </TableRegion>
-            <LoadMore shown={rows.length} noun="scans" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+            <Pages data={q.data} page={page} noun="scans" busy={q.isPlaceholderData} onPage={(v) => setF({ page: v })} />
           </>
         )}
       </Card>
@@ -412,28 +423,24 @@ function EventTable({ events, showProject }: { events: WatchEvent[]; showProject
 }
 
 export function EventsPage() {
-  const [f, setF] = useUrlFilters({ project_id: '', type: '' })
-  const q = useInfiniteQuery({
+  const [f, setF] = useUrlFilters({ project_id: '', type: '', page: '' })
+  const page = pageOf(f.page)
+  const q = useQuery({
     queryKey: ['events', 'list', f],
-    initialPageParam: '',
-    queryFn: ({ pageParam }) => api<Page<WatchEvent>>('GET', `/events?${query(f, { limit: '50', before: pageParam })}`),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: () => api<Page<WatchEvent>>('GET', `/events?${query(f, paging(page))}`),
+    placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   })
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  useExistingPage(q.data, page, (v) => setF({ page: v }))
+  const rows = q.data?.items ?? []
   return (
     <>
       <PageHeader title="Events" description="Every change Watchtower detected, newest first. Events from a project's first scan are marked baseline." />
       <Card flush>
-        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:max-w-2xl">
+        <FilterBar label="Filter events" active={(f.project_id ? 1 : 0) + (f.type ? 1 : 0)} onReset={() => setF({ project_id: '', type: '' })}>
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-          <SelectField label="Event type" value={f.type} onChange={(e) => setF({ type: e.target.value })}>
-            <option value="">All types</option>
-            {Object.entries(eventLabels).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </SelectField>
-        </div>
+          <FilterSelect label="Event" value={f.type} onChange={(v) => setF({ type: v })} options={[{ value: '', label: 'All types', short: 'All' }, ...Object.entries(eventLabels).map(([k, v]) => ({ value: k, label: v }))]} />
+        </FilterBar>
         {q.isPending ? (
           <div className="p-4"><Skeleton className="h-5 w-full" /></div>
         ) : q.error ? (
@@ -443,7 +450,7 @@ export function EventsPage() {
         ) : (
           <>
             <EventTable events={rows} showProject />
-            <LoadMore shown={rows.length} noun="events" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+            <Pages data={q.data} page={page} noun="events" busy={q.isPlaceholderData} onPage={(v) => setF({ page: v })} />
           </>
         )}
       </Card>
@@ -531,18 +538,18 @@ function CloseAlertDialog({ alert, onClose }: { alert: AlertItem | null; onClose
 }
 
 export function AlertsPage() {
-  const [f, setF] = useUrlFilters({ project_id: '', kind: '', state: '' })
+  const [f, setF] = useUrlFilters({ project_id: '', kind: '', state: '', page: '' })
   const [open, setOpen] = useState<string | null>(null)
   const [closing, setClosing] = useState<AlertItem | null>(null)
   const canOperate = useUser().role !== 'viewer'
   const qc = useQueryClient()
   const toast = useToast()
   const history = f.state === 'closed'
-  const q = useInfiniteQuery({
+  const page = pageOf(f.page)
+  const q = useQuery({
     queryKey: ['alerts', 'list', f],
-    initialPageParam: '',
-    queryFn: ({ pageParam }) => api<AlertList>('GET', `/alerts?${query(f, { limit: '50', before: pageParam })}`),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: () => api<AlertList>('GET', `/alerts?${query(f, paging(page))}`),
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
   const reopen = useMutation({
@@ -553,8 +560,9 @@ export function AlertsPage() {
     },
     onError: (e) => toast('error', e.message),
   })
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
-  const first = q.data?.pages[0]
+  useExistingPage(q.data, page, (v) => setF({ page: v }))
+  const rows = q.data?.items ?? []
+  const first = q.data
   const counts = first?.counts ?? []
   const tab = (state: '' | 'closed', label: string, n: number | undefined) => (
     <button
@@ -604,15 +612,10 @@ export function AlertsPage() {
           {tab('', 'Open', first?.open)}
           {tab('closed', 'Closed (history)', first?.closed)}
         </div>
-        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:max-w-2xl">
+        <FilterBar label="Filter alerts" active={(f.project_id ? 1 : 0) + (f.kind ? 1 : 0)} onReset={() => setF({ project_id: '', kind: '' })}>
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-          <SelectField label="Alert" value={f.kind} onChange={(e) => setF({ kind: e.target.value })}>
-            <option value="">All alerts</option>
-            {(Object.keys(alertMeta) as AlertKind[]).map((k) => (
-              <option key={k} value={k}>{alertMeta[k].label}</option>
-            ))}
-          </SelectField>
-        </div>
+          <FilterSelect label="Alert" value={f.kind} onChange={(v) => setF({ kind: v })} options={[{ value: '', label: 'All alerts', short: 'All' }, ...(Object.keys(alertMeta) as AlertKind[]).map((k) => ({ value: k, label: alertMeta[k].label }))]} />
+        </FilterBar>
         {q.isPending ? (
           <div className="p-4"><Skeleton className="h-5 w-full" /></div>
         ) : q.error ? (
@@ -694,7 +697,7 @@ export function AlertsPage() {
                 </tbody>
               </table>
             </TableRegion>
-            <LoadMore shown={rows.length} noun={history ? 'closed alerts' : 'alerts'} hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+            <Pages data={q.data} page={page} noun={history ? 'closed alerts' : 'alerts'} busy={q.isPlaceholderData} onPage={(v) => setF({ page: v })} />
           </>
         )}
       </Card>
@@ -766,25 +769,17 @@ export function VulnerabilitiesPage() {
             </div>
           ))}
         </dl>
-        <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5">
-          <TextField label="Search" placeholder="Name, template or host" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <FilterBar
+          label="Filter vulnerabilities"
+          search={<FilterSearch label="Search vulnerabilities" value={search} onChange={setSearch} placeholder="Search by name, template or host" />}
+          active={[f.q, f.project_id, f.severity, f.triage, f.status === 'open' ? '' : f.status].filter(Boolean).length}
+          onReset={() => { setSearch(''); setF({ q: '', project_id: '', severity: '', status: 'open', triage: '' }) }}
+        >
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-          <SelectField label="Severity" value={f.severity} onChange={(e) => setF({ severity: e.target.value })}>
-            <option value="">All severities</option>
-            {severityOrder.map((s) => <option key={s} value={s}>{s}</option>)}
-          </SelectField>
-          <SelectField label="Status" value={f.status} onChange={(e) => setF({ status: e.target.value })}>
-            <option value="open">Open</option>
-            <option value="resolved">No longer found</option>
-            <option value="all">All</option>
-          </SelectField>
-          <SelectField label="Decision" value={f.triage} onChange={(e) => setF({ triage: e.target.value })}>
-            <option value="">Any</option>
-            <option value="none">Undecided</option>
-            <option value="accepted_risk">Accepted risk</option>
-            <option value="false_positive">False positive</option>
-          </SelectField>
-        </div>
+          <FilterSelect label="Severity" value={f.severity} onChange={(v) => setF({ severity: v })} options={[{ value: '', label: 'All severities', short: 'All' }, ...severityOrder.map((x) => ({ value: x, label: x.charAt(0).toUpperCase() + x.slice(1) }))]} />
+          <FilterSelect label="Status" value={f.status} neutral="open" onChange={(v) => setF({ status: v })} options={[{ value: 'open', label: 'Open' }, { value: 'resolved', label: 'No longer found' }, { value: 'all', label: 'All' }]} />
+          <FilterSelect label="Decision" value={f.triage} onChange={(v) => setF({ triage: v })} options={[{ value: '', label: 'Any' }, { value: 'none', label: 'Undecided' }, { value: 'accepted_risk', label: 'Accepted risk' }, { value: 'false_positive', label: 'False positive' }]} />
+        </FilterBar>
         {q.isPending ? (
           <div className="p-4"><Skeleton className="h-5 w-full" /></div>
         ) : q.error ? (
@@ -1071,7 +1066,7 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
 }
 
 export function AssetsPage() {
-  const [f, setF] = useUrlFilters({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' })
+  const [f, setF] = useUrlFilters({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '', page: '' })
   const facets = useQuery({ queryKey: ['asset-services', f.project_id], queryFn: () => api<{ items: { name: string; hosts: number }[] }>('GET', `/assets/services${f.project_id ? `?project_id=${f.project_id}` : ''}`), refetchInterval: 30_000 })
   const [port, setPort] = useState(f.port)
   const [code, setCode] = useState(f.http_status)
@@ -1102,23 +1097,20 @@ export function AssetsPage() {
     }, 300)
     return () => window.clearTimeout(t)
   })
-  const q = useInfiniteQuery({
+  const page = pageOf(f.page)
+  const q = useQuery({
     queryKey: ['assets', f],
-    initialPageParam: '',
-    queryFn: ({ pageParam }) => api<Page<Asset>>('GET', `/assets?${query(f, { limit: '50', before: pageParam })}`),
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: () => api<Page<Asset>>('GET', `/assets?${query(f, paging(page))}`),
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
-  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
-  const total = q.data?.pages[0]?.total
-  const sel = (label: string, key: keyof typeof f, options: [string, string][]) => (
-    <SelectField label={label} value={f[key]} onChange={(e) => setF({ [key]: e.target.value } as Partial<typeof f>)}>
-      {options.map(([v, l]) => (
-        <option key={v} value={v}>{l}</option>
-      ))}
-    </SelectField>
+  useExistingPage(q.data, page, (v) => setF({ page: v }))
+  const rows = q.data?.items ?? []
+  // The menu shows the full wording; the pill shows the part before the dash.
+  const sel = (label: string, key: keyof typeof f, options: [string, string][], neutral = '') => (
+    <FilterSelect label={label} value={f[key]} neutral={neutral} onChange={(v) => setF({ [key]: v } as Partial<typeof f>)} options={options.map(([value, text]) => ({ value, label: text, short: text.split(' — ')[0] }))} />
   )
-  const active = Object.entries(f).filter(([k, v]) => v && !(k === 'type' && v === 'subdomain') && !(k === 'scope' && v === 'in_scope')).length
+  const active = Object.entries(f).filter(([k, v]) => v && k !== 'page' && !(k === 'type' && v === 'host') && !(k === 'scope' && v === 'in_scope')).length
   // DNS records get their own column (type and value) instead of being squeezed into the asset name.
   const showRecord = f.type === 'dns_record' || (f.type === '' && rows.some((a) => a.type === 'dns_record'))
   // Hostnames, and addresses (an address that is a target of its own is probed like a hostname).
@@ -1136,36 +1128,31 @@ export function AssetsPage() {
         }
       />
       <Card flush>
-        <form role="search" aria-label="Filter assets" onSubmit={(e) => e.preventDefault()} className="grid gap-4 border-b border-border p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="sm:col-span-2">
-            <TextField label="Search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Part of a hostname or record, or an exact IP address" mono />
-          </div>
+        <FilterBar
+          label="Filter assets"
+          search={<FilterSearch label="Search assets" value={search} onChange={setSearch} placeholder="Search by part of a hostname or record, or an exact IP address" mono />}
+          active={active}
+          onReset={() => { setSearch(''); setPort(''); setCode(''); setF({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' }) }}
+        >
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-          {sel('Type', 'type', [['host', 'Hosts — hostnames and scanned IP addresses'], ['', 'All types'], ['subdomain', 'Subdomains'], ['root_domain', 'Root domains'], ['dns_record', 'DNS records'], ['ip_address', 'IP addresses']])}
-          {sel('Status', 'status', [['', 'Active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
-          {sel('Verification', 'verification', [['', 'Verified and unverified'], ['verified', 'Verified by DNS'], ['unverified', 'Unverified']])}
-          {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded by you'], ['all', 'Any scope']])}
-          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx'], ['dnsx-ptr', 'Reverse DNS (PTR)'], ['naabu', 'Port scan (address ranges)'], ['vhost', 'Virtual host scan']])}
+          {sel('Type', 'type', [['host', 'Hosts — hostnames and scanned IP addresses'], ['', 'All types'], ['subdomain', 'Subdomains'], ['root_domain', 'Root domains'], ['dns_record', 'DNS records'], ['ip_address', 'IP addresses']], 'host')}
+          {sel('Status', 'status', [['', 'Any — active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
+          {sel('Verification', 'verification', [['', 'Any — verified and unverified'], ['verified', 'Verified — confirmed by DNS'], ['unverified', 'Unverified']])}
+          {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded — by you'], ['all', 'Any scope']], 'in_scope')}
+          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx'], ['dnsx-ptr', 'Reverse DNS (PTR)'], ['naabu', 'Port scan — address ranges'], ['vhost', 'Virtual host scan']])}
           {sel('First seen', 'new_within_hours', [['', 'Any time'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']])}
-          <SelectField label="Technology or service" value={f.service} onChange={(e) => setF({ service: e.target.value })} hint={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : undefined}>
-            <option value="">Any</option>
-            {f.service && !facets.data?.items.some((x) => x.name === f.service) && <option value={f.service}>{f.service}</option>}
-            {facets.data?.items.map((x) => (
-              <option key={x.name} value={x.name}>
-                {x.name} ({x.hosts})
-              </option>
-            ))}
-          </SelectField>
-          {sel('Hosting', 'cdn', [['', 'Any'], ['no', 'Direct — real IP address'], ['yes', 'Behind a CDN or WAF']])}
+          <FilterSelect
+            label="Technology"
+            title={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : 'A technology or service seen on the host'}
+            value={f.service}
+            onChange={(v) => setF({ service: v })}
+            options={[{ value: '', label: 'Any' }, ...(facets.data?.items.map((x) => ({ value: x.name, label: `${x.name} (${x.hosts})`, short: x.name })) ?? [])]}
+          />
+          {sel('Hosting', 'cdn', [['', 'Any'], ['no', 'Direct — real IP address'], ['yes', 'CDN — behind a CDN or WAF']])}
           {sel('HTTP', 'http', [['', 'Any'], ['up', 'Up — answers HTTP'], ['down', 'Down — no HTTP response']])}
-          <TextField label="HTTP status code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. 200, 5xx or 30[12]" hint="A code (404), a class (4xx), or a regular expression over the three digits: 30[12], 200|404, 4.. , 5\d\d." mono />
-          <TextField label="Open port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="e.g. 5432" mono />
-          <div className="flex items-end">
-            <Button disabled={active === 0} onClick={() => { setSearch(''); setPort(''); setCode(''); setF({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' }) }}>
-              Reset filters
-            </Button>
-          </div>
-        </form>
+          <FilterInput label="Status code" value={code} onChange={setCode} placeholder="200, 5xx, 30[12]" hint="A code (404), a class (4xx), or a regular expression over the three digits: 30[12], 200|404, 4.. , 5\d\d." mono width="w-32" />
+          <FilterInput label="Open port" value={port} onChange={setPort} placeholder="5432" inputMode="numeric" mono width="w-16" />
+        </FilterBar>
         {q.isPending ? (
           <div className="flex flex-col gap-2.5 p-4" role="status" aria-label="Loading assets">
             {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-5 w-full" />)}
@@ -1251,7 +1238,7 @@ export function AssetsPage() {
                 </tbody>
               </table>
             </TableRegion>
-            <LoadMore shown={rows.length} total={total} noun="assets" hasNext={Boolean(q.hasNextPage)} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} />
+            <Pages data={q.data} page={page} noun="assets" busy={q.isPlaceholderData} onPage={(v) => setF({ page: v })} />
           </>
         )}
       </Card>

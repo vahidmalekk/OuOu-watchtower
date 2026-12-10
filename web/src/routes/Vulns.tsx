@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Download, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, TextField, cx, td, th, useToast } from '../components/ui'
+import { FilterInput, FilterSearch, Pagination } from '../components/filters'
+import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, cx, td, th, useToast } from '../components/ui'
 import { api, ApiError, type Assessment, type NucleiStatus, type NucleiTemplate, type Page, type Tool, type VulnReport, type VulnReportHost, type Vulnerability } from '../lib/api'
 import { utc } from '../lib/format'
 import { useUser } from '../lib/session'
@@ -394,9 +395,9 @@ export function NucleiPage() {
               <Facets title="Protocol" items={s.facets.protocol} active={f.protocol} onPick={(v) => pick({ protocol: v })} />
               <Facets title="Category" items={s.facets.category.slice(0, 40)} active={f.category} onPick={(v) => pick({ category: v })} />
               <Facets title="Most used tags" items={s.facets.tag.slice(0, 60)} active={f.tag} onPick={(v) => pick({ tag: v })} />
-              <div className="grid gap-4 sm:grid-cols-2 lg:max-w-2xl">
-                <TextField label="Search templates" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ID or name, e.g. CVE-2021-41773" mono />
-                <TextField label="Tag" value={f.tag} onChange={(e) => pick({ tag: e.target.value.trim().toLowerCase() })} placeholder="e.g. wordpress" mono />
+              <FilterSearch label="Search templates" value={search} onChange={setSearch} placeholder="Search by ID or name, e.g. CVE-2021-41773" mono />
+              <div className="flex flex-wrap gap-2">
+                <FilterInput label="Tag" value={f.tag} onChange={(v) => pick({ tag: v.trim().toLowerCase() })} placeholder="wordpress" mono width="w-32" />
               </div>
             </div>
             {list.isPending ? (
@@ -444,11 +445,7 @@ export function NucleiPage() {
                     </tbody>
                   </table>
                 </TableRegion>
-                <div className="flex flex-wrap items-center gap-3 p-4 text-[0.8125rem]">
-                  <span className="num text-muted">{(offset + 1).toLocaleString('en')}–{(offset + list.data.items.length).toLocaleString('en')} of {list.data.total.toLocaleString('en')}</span>
-                  <Button size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>Previous</Button>
-                  <Button size="sm" disabled={offset + 50 >= list.data.total} onClick={() => setOffset(offset + 50)}>Next</Button>
-                </div>
+                <Pagination page={Math.floor(offset / 50) + 1} pageSize={50} total={list.data.total} shown={list.data.items.length} noun="templates" busy={list.isPlaceholderData} onPage={(p) => setOffset((p - 1) * 50)} />
               </>
             )}
           </Card>

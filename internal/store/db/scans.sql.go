@@ -90,6 +90,24 @@ func (q *Queries) CloseOpenToolExecutions(ctx context.Context, arg CloseOpenTool
 	return err
 }
 
+const countScans = `-- name: CountScans :one
+SELECT count(*) FROM scans s
+WHERE ($1::uuid IS NULL OR s.project_id = $1::uuid)
+  AND ($2::boolean IS NOT TRUE OR s.state IN ('QUEUED', 'RUNNING'))
+`
+
+type CountScansParams struct {
+	ProjectID  *uuid.UUID
+	ActiveOnly *bool
+}
+
+func (q *Queries) CountScans(ctx context.Context, arg CountScansParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countScans, arg.ProjectID, arg.ActiveOnly)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createScan = `-- name: CreateScan :one
 INSERT INTO scans (id, project_id, trigger, state, is_baseline, requested_by, timeout_seconds, max_attempts)
 VALUES ($1, $2, $3, 'QUEUED', $4, $5,
@@ -436,13 +454,14 @@ WHERE ($1::uuid IS NULL OR s.project_id = $1::uuid)
   AND ($2::boolean IS NOT TRUE OR s.state IN ('QUEUED', 'RUNNING'))
   AND ($3::uuid IS NULL OR s.id < $3::uuid)
 ORDER BY s.id DESC
-LIMIT $4
+LIMIT $5 OFFSET $4
 `
 
 type ListScansParams struct {
 	ProjectID  *uuid.UUID
 	ActiveOnly *bool
 	Before     *uuid.UUID
+	RowOffset  int32
 	RowLimit   int32
 }
 
@@ -476,6 +495,7 @@ func (q *Queries) ListScans(ctx context.Context, arg ListScansParams) ([]ListSca
 		arg.ProjectID,
 		arg.ActiveOnly,
 		arg.Before,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

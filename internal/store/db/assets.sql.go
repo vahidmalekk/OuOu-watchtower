@@ -228,6 +228,33 @@ func (q *Queries) CountAssets(ctx context.Context, arg CountAssetsParams) (int64
 	return count, err
 }
 
+const countEvents = `-- name: CountEvents :one
+SELECT count(*) FROM events e
+WHERE ($1::uuid IS NULL OR e.project_id = $1::uuid)
+  AND ($2::text IS NULL OR e.type = $2::text)
+  AND ($3::uuid IS NULL OR e.scan_id = $3::uuid)
+  AND ($4::uuid IS NULL OR e.asset_id = $4::uuid)
+`
+
+type CountEventsParams struct {
+	ProjectID *uuid.UUID
+	Type      *string
+	ScanID    *uuid.UUID
+	AssetID   *uuid.UUID
+}
+
+func (q *Queries) CountEvents(ctx context.Context, arg CountEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countEvents,
+		arg.ProjectID,
+		arg.Type,
+		arg.ScanID,
+		arg.AssetID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRecentEvents = `-- name: CountRecentEvents :one
 SELECT count(*)::int FROM events WHERE occurred_at > now() - interval '24 hours' AND baseline = false AND type NOT LIKE 'SCAN_%'
 `
@@ -512,7 +539,7 @@ WHERE e.baseline = false
   AND ($3::uuid IS NULL OR e.project_id = $3::uuid)
   AND ($4::uuid IS NULL OR e.id < $4::uuid)
 ORDER BY e.id DESC
-LIMIT $5
+LIMIT $6 OFFSET $5
 `
 
 type ListAlertsParams struct {
@@ -520,6 +547,7 @@ type ListAlertsParams struct {
 	Closed    bool
 	ProjectID *uuid.UUID
 	Before    *uuid.UUID
+	RowOffset int32
 	RowLimit  int32
 }
 
@@ -551,6 +579,7 @@ func (q *Queries) ListAlerts(ctx context.Context, arg ListAlertsParams) ([]ListA
 		arg.Closed,
 		arg.ProjectID,
 		arg.Before,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -751,7 +780,7 @@ WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
   AND ($13::text IS NULL OR (hp.http_up AND hp.http_status::text ~ $13::text))
   AND ($14::uuid IS NULL OR a.id < $14::uuid)
 ORDER BY a.id DESC
-LIMIT $15
+LIMIT $16 OFFSET $15
 `
 
 type ListAssetsParams struct {
@@ -769,6 +798,7 @@ type ListAssetsParams struct {
 	HttpUp       *bool
 	HttpStatusRe *string
 	Before       *uuid.UUID
+	RowOffset    int32
 	RowLimit     int32
 }
 
@@ -823,6 +853,7 @@ func (q *Queries) ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListA
 		arg.HttpUp,
 		arg.HttpStatusRe,
 		arg.Before,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -931,7 +962,7 @@ WHERE ($1::uuid IS NULL OR e.project_id = $1::uuid)
   AND ($4::uuid IS NULL OR e.asset_id = $4::uuid)
   AND ($5::uuid IS NULL OR e.id < $5::uuid)
 ORDER BY e.id DESC
-LIMIT $6
+LIMIT $7 OFFSET $6
 `
 
 type ListEventsParams struct {
@@ -940,6 +971,7 @@ type ListEventsParams struct {
 	ScanID    *uuid.UUID
 	AssetID   *uuid.UUID
 	Before    *uuid.UUID
+	RowOffset int32
 	RowLimit  int32
 }
 
@@ -969,6 +1001,7 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 		arg.ScanID,
 		arg.AssetID,
 		arg.Before,
+		arg.RowOffset,
 		arg.RowLimit,
 	)
 	if err != nil {

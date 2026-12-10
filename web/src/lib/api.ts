@@ -317,6 +317,8 @@ export interface AlertList {
   counts: { kind: AlertKind; title: string; last_day: number; last_week: number; total: number; closed: number }[]
   open: number
   closed: number
+  /** The alerts that match the list's own filters (state, kind, project). */
+  total: number
 }
 
 export interface AssetDetail {

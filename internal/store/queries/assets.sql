@@ -85,7 +85,7 @@ WHERE (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_i
   AND (sqlc.narg(http_status_re)::text IS NULL OR (hp.http_up AND hp.http_status::text ~ sqlc.narg(http_status_re)::text))
   AND (sqlc.narg(before)::uuid IS NULL OR a.id < sqlc.narg(before)::uuid)
 ORDER BY a.id DESC
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: CountAssets :one
 SELECT count(*) FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
@@ -172,7 +172,14 @@ WHERE (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_i
   AND (sqlc.narg(asset_id)::uuid IS NULL OR e.asset_id = sqlc.narg(asset_id)::uuid)
   AND (sqlc.narg(before)::uuid IS NULL OR e.id < sqlc.narg(before)::uuid)
 ORDER BY e.id DESC
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
+
+-- name: CountEvents :one
+SELECT count(*) FROM events e
+WHERE (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_id)::uuid)
+  AND (sqlc.narg(type)::text IS NULL OR e.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(scan_id)::uuid IS NULL OR e.scan_id = sqlc.narg(scan_id)::uuid)
+  AND (sqlc.narg(asset_id)::uuid IS NULL OR e.asset_id = sqlc.narg(asset_id)::uuid);
 
 -- name: ListAlerts :many
 -- Alerts are the events of the given types that happened after a project's first scan. An address
@@ -192,7 +199,7 @@ WHERE e.baseline = false
   AND (sqlc.narg(project_id)::uuid IS NULL OR e.project_id = sqlc.narg(project_id)::uuid)
   AND (sqlc.narg(before)::uuid IS NULL OR e.id < sqlc.narg(before)::uuid)
 ORDER BY e.id DESC
-LIMIT sqlc.arg(row_limit);
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: CountAlerts :many
 -- Open alerts per type; closed counts the closed ones of the same type.

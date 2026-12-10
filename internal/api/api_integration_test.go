@@ -1552,3 +1552,69 @@ func TestAssetListShowsAddressHostsWithHostnames(t *testing.T) {
 	}
 	admin.want(400, "GET", "/api/v1/assets?type=everything", nil)
 }
+
+// Lists can be read by page number: offset skips rows and the answer says how many there are in all.
+func TestListsCanBeReadByPageNumber(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := e.setupAdmin()
+	ctx := context.Background()
+	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Pages", "targets": []map[string]any{{"value": "pages.example"}}}).json(t)["id"].(string)
+	for i := 0; i < 7; i++ {
+		var aid string
+		if err := e.pool.QueryRow(ctx, `INSERT INTO assets (id, project_id, type, value, root_domain, scope_status, verification)
+			VALUES (gen_random_uuid(), $1, 'subdomain', $2, 'pages.example', 'in_scope', 'verified') RETURNING id::text`, pid, fmt.Sprintf("h%d.pages.example", i)).Scan(&aid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.pool.Exec(ctx, `INSERT INTO events (id, project_id, type, severity, asset_id, summary, dedup_key, baseline)
+			VALUES (gen_random_uuid(), $1, 'ASSET_DISCOVERED', 'info', $2::uuid, $3, $4, false)`, pid, aid, fmt.Sprintf("found h%d", i), fmt.Sprintf("k%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type page struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	read := func(path string) page {
+		t.Helper()
+		var p page
+		if err := json.Unmarshal(admin.want(200, "GET", path, nil).body, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, list := range []string{"/api/v1/assets?project_id=" + pid, "/api/v1/events?project_id=" + pid + "&type=ASSET_DISCOVERED", "/api/v1/alerts?project_id=" + pid + "&kind=new_subdomain"} {
+		seen := map[string]bool{}
+		for pageNo, want := range []int{3, 3, 1, 0} {
+			p := read(fmt.Sprintf("%s&limit=3&offset=%d", list, pageNo*3))
+			if p.Total != 7 || len(p.Items) != want {
+				t.Fatalf("%s page %d: %d items, total %d; want %d of 7", list, pageNo+1, len(p.Items), p.Total, want)
+			}
+			for _, it := range p.Items {
+				if seen[it.ID] {
+					t.Errorf("%s: %s appears on two pages", list, it.ID)
+				}
+				seen[it.ID] = true
+			}
+		}
+		if len(seen) != 7 {
+			t.Errorf("%s: the pages held %d different rows, want 7", list, len(seen))
+		}
+		admin.want(400, "GET", list+"&offset=-1", nil)
+		admin.want(400, "GET", list+"&offset=abc", nil)
+		admin.want(400, "GET", list+"&offset=99999999", nil)
+	}
+	// Scans and the audit log report a total too.
+	if p := read("/api/v1/scans?project_id=" + pid + "&offset=0"); p.Total != 0 || len(p.Items) != 0 {
+		t.Errorf("scans of a project never scanned: %+v", p)
+	}
+	all := read("/api/v1/audit-logs?limit=200")
+	if all.Total < 2 || all.Total != len(all.Items) {
+		t.Fatalf("audit log: %d items, total %d", len(all.Items), all.Total)
+	}
+	if p := read("/api/v1/audit-logs?limit=1&offset=1"); len(p.Items) != 1 || p.Items[0].ID != all.Items[1].ID || p.Total != all.Total {
+		t.Errorf("audit log, second entry by offset: %+v", p)
+	}
+	admin.want(400, "GET", "/api/v1/audit-logs?offset=x", nil)
+}
