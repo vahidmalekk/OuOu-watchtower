@@ -34,7 +34,9 @@ type CardFinding struct {
 
 // AssetCard is what a card shows about one host.
 type AssetCard struct {
-	AssetID string // UUID; goes into the button's callback data
+	AssetID string // UUID of the asset
+	// ButtonID is what the buttons carry: the ID of the delivery. Empty: the asset's ID (older cards).
+	ButtonID string
 	Host    string
 	Project string
 	Active  bool
@@ -57,6 +59,10 @@ type AssetCard struct {
 	VulnStatus string
 	VulnDetail string
 	Findings   []CardFinding // most severe first; the service scan's are the ones named "nmap/…"
+
+	// Updates: what changed on a host that was already known, in the scan the card is about (event
+	// summaries, oldest first). Empty on the card of a newly found host.
+	Updates []string
 
 	// IsAddress: the host is an IP address scanned as a target of its own, not a hostname.
 	IsAddress bool
@@ -158,6 +164,7 @@ const (
 	cardMaxTech     = 8
 	cardMaxPorts    = 12
 	cardMaxServices = 20
+	cardMaxUpdates  = 8
 )
 
 var severityMark = map[string]string{"critical": "🟣", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "🔵"}
@@ -205,7 +212,21 @@ func (c AssetCard) summaryLines() []string {
 	if c.IsAddress {
 		title = "🆕 <b>New host</b>"
 	}
+	if len(c.Updates) > 0 {
+		title = "🔔 <b>Changes on a host</b>"
+	}
 	l = append(l, title, "<code>"+esc(c.Host, 253)+"</code>", "📁 "+esc(c.Project, 80), "")
+	if len(c.Updates) > 0 {
+		l = append(l, "<b>What changed</b>")
+		for i, u := range c.Updates {
+			if i >= cardMaxUpdates {
+				l = append(l, fmt.Sprintf("… and %d more change(s)", len(c.Updates)-i))
+				break
+			}
+			l = append(l, "• "+esc(u, 240))
+		}
+		l = append(l, "")
+	}
 	if c.IsAddress {
 		// the host is the address
 	} else if len(c.IPs) > 0 {
@@ -391,29 +412,35 @@ func (c AssetCard) View(view string, now time.Time) string {
 	if !c.Active {
 		lines = append(lines, "", "⚠️ This host is no longer active.")
 	}
-	if view == CardActionNmap {
-		for n := cardMaxServices; ; n-- {
-			out := strings.Join(append(append([]string{}, lines...), c.nmapLines(now, n)...), "\n")
-			if len([]rune(out)) <= TelegramMaxText || n <= 1 {
-				return out
-			}
-		}
+	head := strings.Join(lines, "\n")
+	return head + c.Report(view, now, TelegramMaxText-len([]rune(head)))
+}
+
+// Report is what a report button adds under a card's short form, cut to fit budget characters:
+// the Nuclei report for CardActionDetails, the Nmap report for CardActionNmap, nothing otherwise.
+// Long names and addresses can make a full list too much for one message: fewer entries are listed,
+// and the text says how many are left out, rather than being cut somewhere.
+func (c AssetCard) Report(view string, now time.Time, budget int) string {
+	build, most := c.detailLines, cardMaxFindings
+	switch view {
+	case CardActionDetails:
+	case CardActionNmap:
+		build, most = c.nmapLines, cardMaxServices
+	default:
+		return ""
 	}
-	if view != CardActionDetails {
-		return strings.Join(lines, "\n")
-	}
-	// Long names and addresses can make twelve findings too much for one message: list fewer, and
-	// say how many are left out, rather than cut the text somewhere.
-	for n := cardMaxFindings; ; n-- {
-		out := strings.Join(append(append([]string{}, lines...), c.detailLines(now, n)...), "\n")
-		if len([]rune(out)) <= TelegramMaxText || n <= 1 {
+	for n := most; ; n-- {
+		out := "\n" + strings.Join(build(now, n), "\n")
+		if len([]rune(out)) <= budget || n <= 1 {
 			return out
 		}
 	}
 }
 
-// Callback data of the card's buttons: "d:<asset id>" asks for the Nuclei report, "n:<asset id>"
-// for the Nmap report, "s:<asset id>" for the short form again. Telegram allows 64 bytes; this is 38.
+// Callback data of the card's buttons: "d:<id>" asks for the Nuclei report, "n:<id>" for the Nmap
+// report, "s:<id>" for the short form again. The ID is that of the delivery (the message as sent),
+// so a press leads back to the very card; cards sent by earlier versions carry the asset's ID.
+// Telegram allows 64 bytes; this is 38.
 const (
 	CardActionDetails = "d"
 	CardActionNmap    = "n"
@@ -424,7 +451,11 @@ const (
 // that is not on screen, and one to fold an open report away.
 func (c AssetCard) Keyboard(view string) map[string]any {
 	btn := func(text, action string) map[string]string {
-		return map[string]string{"text": text, "callback_data": action + ":" + c.AssetID}
+		id := c.ButtonID
+		if id == "" {
+			id = c.AssetID
+		}
+		return map[string]string{"text": text, "callback_data": action + ":" + id}
 	}
 	var row []map[string]string
 	if view != CardActionDetails {

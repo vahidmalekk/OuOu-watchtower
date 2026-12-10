@@ -1374,8 +1374,8 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 		return out
 	}
 	cards := bodies(tgCards, "asset")
-	if len(cards) != 2 {
-		t.Fatalf("cards: %d, want one per new subdomain that resolves: %v", len(cards), cards)
+	if len(cards) != 3 {
+		t.Fatalf("cards: %d, want one per new subdomain that resolves and one for the host whose address changed: %v", len(cards), cards)
 	}
 	all := strings.Join(cards, "\n---\n")
 	if strings.Contains(all, "later.cards.test") || strings.Contains(all, "does not resolve yet") {
@@ -1387,12 +1387,12 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 			t.Errorf("cards lack %q:\n%s", want, all)
 		}
 	}
-	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset' AND format='html' AND asset_id IS NOT NULL AND next_attempt_at > created_at`, tgCards); n != 2 {
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset' AND format='html' AND asset_id IS NOT NULL AND next_attempt_at > created_at`, tgCards); n != 3 {
 		t.Errorf("cards are HTML, linked to their asset and sent after the digest: %d", n)
 	}
 	// The digest of that channel keeps everything else and does not repeat the new hosts.
 	dg := bodies(tgCards, "scan")
-	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "2 new host(s) follow as separate messages") {
+	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "3 host(s) follow as separate messages") || strings.Contains(dg[0], "www.cards.test now resolves") {
 		t.Errorf("digest of the card channel: %v", dg)
 	}
 	// Channels without cards are unchanged: one digest that lists the new hosts.
@@ -1406,18 +1406,18 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	}
 	// Re-processing the scan's result does not queue the cards again.
 	h.scan(p.ID)
-	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 2 {
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 3 {
 		t.Errorf("cards after another scan without new hosts: %d", n)
 	}	// When the name starts to resolve it gets its card, once.
 	testdb.Put(t, h.bin, "records.jsonl", rec("cards.test", "a", "192.0.2.1")+rec("www.cards.test", "a", "192.0.2.99")+
 		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4")+rec("later.cards.test", "a", "192.0.2.5"))
 	h.scan(p.ID)
 	cards = bodies(tgCards, "asset")
-	if all := strings.Join(cards, "\n"); len(cards) != 3 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "<code>192.0.2.5</code>") {
-		t.Errorf("the name that now resolves should get its card: %v", cards)
+	if all := strings.Join(cards, "\n"); len(cards) != 5 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "www.cards.test now resolves to 192.0.2.99 (was 192.0.2.2, 192.0.2.99)") || !strings.Contains(all, "<code>192.0.2.5</code>") {
+		t.Errorf("the name that now resolves should get its card, and the host whose address changed again its own message: %v", cards)
 	}
 	h.scan(p.ID)
-	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 3 {
+	if n := h.one(`SELECT count(*) FROM notification_deliveries WHERE channel_id=$1 AND kind='asset'`, tgCards); n != 5 {
 		t.Errorf("cards after one more scan: %d", n)
 	}
 }
@@ -2279,5 +2279,38 @@ func TestTelegramChannelGetsOneCardPerNewAddressHost(t *testing.T) {
 	}
 	if nu := card.View(notify.CardActionDetails, time.Now()); !strings.Contains(nu, "Nuclei is off in this project") || strings.Contains(nu, "Open mail relay") {
 		t.Errorf("Nuclei report:\n%s", nu)
+	}
+
+	// A later scan: a port opens on one of the known hosts. That host gets a message of its own saying
+	// what changed; the other host, on which nothing changed, gets none; no digest repeats it.
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.25","port":22,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.25","port":25,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.25","port":8025,"protocol":"tcp"}`+"\n"+`{"ip":"203.0.113.26","port":22,"protocol":"tcp"}`+"\n")
+	s3 := h.scan(p.ID)
+	var changes []string
+	rows, err := h.pool.Query(ctx, `SELECT body FROM notification_deliveries WHERE channel_id=$1 AND scan_id=$2 AND kind='asset'`, chID, s3.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var b string
+		rows.Scan(&b)
+		changes = append(changes, b)
+	}
+	rows.Close()
+	if len(changes) != 1 {
+		t.Fatalf("%d message(s) for the scan in which one host changed:\n%s\nevents: %s", len(changes), strings.Join(changes, "\n---\n"), strings.Join(h.events(p.ID, &s3.ID, false), "; "))
+	}
+	for _, want := range []string{"🔔 <b>Changes on a host</b>", "<code>203.0.113.25</code>", "<b>What changed</b>", "• Port 8025 is now open on 203.0.113.25", "Ports:</b> 22, 25, 8025"} {
+		if !strings.Contains(changes[0], want) {
+			t.Errorf("the host's message lacks %q:\n%s", want, changes[0])
+		}
+	}
+	if strings.Contains(changes[0], "New host") {
+		t.Errorf("a known host is not announced as new:\n%s", changes[0])
+	}
+	var digests int
+	var dbody string
+	_ = h.pool.QueryRow(ctx, `SELECT count(*), COALESCE(string_agg(body, ' '), '') FROM notification_deliveries WHERE channel_id=$1 AND scan_id=$2 AND kind='scan'`, chID, s3.ID).Scan(&digests, &dbody)
+	if strings.Contains(dbody, "8025") {
+		t.Errorf("the digest repeats the host's message:\n%s", dbody)
 	}
 }

@@ -1713,10 +1713,45 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 					cards = append(cards, card)
 				}
 			}
+			// A host that was already known gets a message of its own too, for what changed on it in
+			// this scan: a port opened or closed, a finding, another address, another HTTP status.
+			changed := map[uuid.UUID][]db.ListEventsRow{}
+			var changedOrder []uuid.UUID
+			for i := len(matched) - 1; i >= 0; i-- { // oldest first
+				e := matched[i]
+				if e.AssetID == nil || carded[*e.AssetID] || (e.Baseline && !project.NotifyBaseline) || e.Type == "ASSET_DISCOVERED" || e.Type == "ASSET_VERIFIED" {
+					continue
+				}
+				if _, seen := changed[*e.AssetID]; !seen {
+					changedOrder = append(changedOrder, *e.AssetID)
+				}
+				changed[*e.AssetID] = append(changed[*e.AssetID], e)
+			}
+			updated := map[uuid.UUID]bool{}
+			for _, id := range changedOrder {
+				if len(cards) >= notify.MaxCardsPerScan {
+					break
+				}
+				card, ok, err := notify.LoadAssetCard(ctx, q, id)
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					continue // not a host (a DNS record, an address that is only an answer): the digest says it
+				}
+				for _, e := range changed[id] {
+					card.Updates = append(card.Updates, e.Summary)
+				}
+				updated[id] = true
+				cards = append(cards, card)
+			}
 			digest = nil
 			for _, e := range matched {
 				if e.AssetID != nil && carded[*e.AssetID] && (e.Type == "ASSET_DISCOVERED" || e.Type == "VULNERABILITY_FOUND" || e.Type == "ASSET_VERIFIED") {
 					continue // the card says it
+				}
+				if e.AssetID != nil && updated[*e.AssetID] && e.Type != "ASSET_DISCOVERED" && e.Type != "ASSET_VERIFIED" {
+					continue // the host's own message says it
 				}
 				digest = append(digest, e)
 			}
@@ -1725,7 +1760,7 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		if len(digest) > 0 {
 			body := notify.ScanDigest(project.Name, out.State, now, digest, reports)
 			if len(cards) > 0 {
-				body += fmt.Sprintf("\n\n%d new host(s) follow as separate messages, each with buttons for its Nuclei and Nmap report.", len(cards))
+				body += fmt.Sprintf("\n\n%d host(s) follow as separate messages, each with buttons for its Nuclei and Nmap report.", len(cards))
 			}
 			if _, err := q.InsertScanDelivery(ctx, db.InsertScanDeliveryParams{ID: uuid.Must(uuid.NewV7()), ChannelID: ch.ID,
 				ProjectID: &scan.ProjectID, ScanID: &scan.ID, EventCount: int32(len(digest)), Body: body}); err != nil {

@@ -40,6 +40,12 @@ INSERT INTO notification_deliveries (id, channel_id, project_id, scan_id, kind, 
 VALUES (sqlc.arg(id), sqlc.arg(channel_id), sqlc.arg(project_id), sqlc.arg(scan_id), 'asset', 1, sqlc.arg(body), sqlc.arg(asset_id)::uuid, 'html', sqlc.arg(send_at))
 ON CONFLICT (channel_id, scan_id, asset_id) WHERE kind = 'asset' DO NOTHING;
 
+-- name: GetAssetDelivery :one
+-- One card as it was sent to a channel: the asset it is about and its text. The buttons under a card
+-- carry the delivery's ID, so a press finds the very message it belongs to.
+SELECT asset_id, body FROM notification_deliveries
+WHERE id = sqlc.arg(id) AND channel_id = sqlc.arg(channel_id) AND kind = 'asset' AND asset_id IS NOT NULL;
+
 -- name: AssetCardSent :one
 -- Whether this channel was ever sent a card for the asset: only then may its chat ask for details.
 SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'asset' AND channel_id = sqlc.arg(channel_id) AND asset_id = sqlc.arg(asset_id)::uuid);

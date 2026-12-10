@@ -79,6 +79,9 @@ type Querier interface {
 	GetAssetByKey(ctx context.Context, arg GetAssetByKeyParams) (Asset, error)
 	// What a Telegram card shows about one host.
 	GetAssetCard(ctx context.Context, id uuid.UUID) (GetAssetCardRow, error)
+	// One card as it was sent to a channel: the asset it is about and its text. The buttons under a card
+	// carry the delivery's ID, so a press finds the very message it belongs to.
+	GetAssetDelivery(ctx context.Context, arg GetAssetDeliveryParams) (GetAssetDeliveryRow, error)
 	GetChannel(ctx context.Context, id uuid.UUID) (NotificationChannel, error)
 	GetDelivery(ctx context.Context, id uuid.UUID) (NotificationDelivery, error)
 	GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostProfile, error)

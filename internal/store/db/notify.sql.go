@@ -248,6 +248,30 @@ func (q *Queries) GetAssetCard(ctx context.Context, id uuid.UUID) (GetAssetCardR
 	return i, err
 }
 
+const getAssetDelivery = `-- name: GetAssetDelivery :one
+SELECT asset_id, body FROM notification_deliveries
+WHERE id = $1 AND channel_id = $2 AND kind = 'asset' AND asset_id IS NOT NULL
+`
+
+type GetAssetDeliveryParams struct {
+	ID        uuid.UUID
+	ChannelID uuid.UUID
+}
+
+type GetAssetDeliveryRow struct {
+	AssetID *uuid.UUID
+	Body    string
+}
+
+// One card as it was sent to a channel: the asset it is about and its text. The buttons under a card
+// carry the delivery's ID, so a press finds the very message it belongs to.
+func (q *Queries) GetAssetDelivery(ctx context.Context, arg GetAssetDeliveryParams) (GetAssetDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, getAssetDelivery, arg.ID, arg.ChannelID)
+	var i GetAssetDeliveryRow
+	err := row.Scan(&i.AssetID, &i.Body)
+	return i, err
+}
+
 const getChannel = `-- name: GetChannel :one
 SELECT id, project_id, kind, name, enabled, config, secret, hint, event_types, min_severity, created_by, created_at, updated_at, vuln_min_severity, tg_update_offset, tg_bot_username, tg_polled_at, tg_next_poll_at, tg_poll_error, tg_poll_lease FROM notification_channels WHERE id = $1
 `

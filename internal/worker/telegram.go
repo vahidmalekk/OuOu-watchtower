@@ -211,12 +211,18 @@ func (w *Worker) handleCardPress(ctx context.Context, log *slog.Logger, ch db.No
 		answer(gone)
 		return
 	}
-	assetID, err := uuid.Parse(rawID)
+	pressed, err := uuid.Parse(rawID)
 	if err != nil {
 		answer(gone)
 		return
 	}
-	if sent, err := w.q.AssetCardSent(ctx, db.AssetCardSentParams{ChannelID: ch.ID, AssetID: assetID}); err != nil || !sent {
+	// The button names the delivery: the card as this channel was sent it. Its text stays the head of
+	// the message, so what the card announced (a new host, or what changed) is kept while a report is
+	// open. A card sent by an earlier version names the asset instead, and its head is written anew.
+	assetID, head := pressed, ""
+	if d, err := w.q.GetAssetDelivery(ctx, db.GetAssetDeliveryParams{ID: pressed, ChannelID: ch.ID}); err == nil && d.AssetID != nil {
+		assetID, head = *d.AssetID, d.Body
+	} else if sent, err := w.q.AssetCardSent(ctx, db.AssetCardSentParams{ChannelID: ch.ID, AssetID: pressed}); err != nil || !sent {
 		answer(gone)
 		return
 	}
@@ -225,7 +231,12 @@ func (w *Worker) handleCardPress(ctx context.Context, log *slog.Logger, ch db.No
 		answer("This host is no longer in the inventory.")
 		return
 	}
-	text := card.View(action, time.Now())
+	card.ButtonID = rawID
+	now := time.Now()
+	if head == "" {
+		head = card.View(notify.CardActionSummary, now)
+	}
+	text := head + card.Report(action, now, notify.TelegramMaxText-len([]rune(head)))
 	switch {
 	case !cb.HasPhoto:
 		err = notify.TelegramEditMessage(ctx, w.notifyCf, token, u.Chat.ID, cb.MessageID, text, card.Keyboard(action))
@@ -421,7 +432,7 @@ func (w *Worker) sendTelegram(ctx context.Context, log *slog.Logger, d db.Notifi
 		if d.Kind == "asset" && d.AssetID != nil {
 			// An asset card: HTML, with the Details button, and the host's screenshot when there is one
 			// and the text fits under a picture.
-			kb := notify.AssetCard{AssetID: d.AssetID.String()}.Keyboard(notify.CardActionSummary)
+			kb := notify.AssetCard{ButtonID: d.ID.String()}.Keyboard(notify.CardActionSummary)
 			msg["parse_mode"] = "HTML"
 			msg["reply_markup"] = kb
 			if len(photo) > 0 {

@@ -552,6 +552,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   answered…)". **Verified:** Go tests (card texts and buttons, the pipeline for a range scan, the
   worker's button handling against a stand-in Telegram API). **Not verified:** a real Telegram chat.
 
+- **2026-12-10, owner request — one Telegram message per host for changes too:** a host that was
+  already known and changed in a scan (port opened or closed, a finding, another address, another HTTP
+  status) now gets its own card, "Changes on a host", listing what changed, with the same Nuclei and
+  Nmap report buttons; the digest keeps only what is not about a host. The buttons now carry the ID
+  of the delivery, so a press keeps the card's own text as the head of the message and adds the
+  report under it; cards sent earlier (asset ID in the button) keep working. **Verified:** Go tests
+  (card text, a range scan in which one host changes, the worker's handling of both kinds of button
+  against a stand-in Telegram API). **Not verified:** a real Telegram chat.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

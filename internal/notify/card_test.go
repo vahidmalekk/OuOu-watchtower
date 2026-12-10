@@ -104,6 +104,34 @@ func TestAssetCard(t *testing.T) {
 			t.Errorf("Nmap report, %s: lacks %q:\n%s", name, tc.want, s)
 		}
 	}
+	// A known host on which something changed: the card says what, and stays the head of the message
+	// while a report is open.
+	u := h
+	u.ButtonID = "01a260c2-9d1c-7046-8d21-645ba7342ba6"
+	u.Updates = []string{"Port 3000 is now open on 203.0.113.25 — a web server answers there <b>", "High: Grafana v8.x - Arbitrary File Read — http://203.0.113.25:3000/x"}
+	us := u.View(CardActionSummary, now)
+	for _, want := range []string{"🔔 <b>Changes on a host</b>", "<b>What changed</b>", "• Port 3000 is now open on 203.0.113.25 — a web server answers there &lt;b&gt;", "• High: Grafana v8.x - Arbitrary File Read", "Ports:</b> 22, 25, 3306"} {
+		if !strings.Contains(us, want) {
+			t.Errorf("update card lacks %q:\n%s", want, us)
+		}
+	}
+	if strings.Contains(us, "New host") {
+		t.Errorf("a known host is not new:\n%s", us)
+	}
+	if rep := u.Report(CardActionNmap, now, TelegramMaxText-len([]rune(us))); !strings.HasPrefix(rep, "\n") || !strings.Contains(rep, "Nmap report") || u.Report(CardActionSummary, now, 100) != "" {
+		t.Errorf("report under a card: %q", rep)
+	}
+	if kb := fmt.Sprint(u.Keyboard(CardActionSummary)); !strings.Contains(kb, "d:"+u.ButtonID) || strings.Contains(kb, id) {
+		t.Errorf("the buttons carry the delivery's ID: %s", kb)
+	}
+	lots := u
+	for i := 0; i < 30; i++ {
+		lots.Updates = append(lots.Updates, fmt.Sprintf("change %d", i))
+	}
+	if ls := lots.View(CardActionSummary, now); !strings.Contains(ls, "… and 24 more change(s)") {
+		t.Errorf("a long list of changes is shortened:\n%s", ls)
+	}
+
 	// Many ports still fit one message.
 	wide := h
 	wide.Services = nil

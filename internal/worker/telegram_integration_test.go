@@ -407,8 +407,13 @@ func TestTelegramAssetCardsAndTheirDetailsButton(t *testing.T) {
 	sent := tg.cards[0]
 	tg.mu.Unlock()
 	kb, _ := json.Marshal(sent["reply_markup"])
-	if sent["parse_mode"] != "HTML" || sent["chat_id"] != "-100500" || sent["text"] != card || !strings.Contains(string(kb), `"callback_data":"d:`+host.String()+`"`) || !strings.Contains(string(kb), "Nuclei report") ||
-		!strings.Contains(string(kb), `"callback_data":"n:`+host.String()+`"`) || !strings.Contains(string(kb), "Nmap report") {
+	// The buttons carry the ID of the delivery, so a press leads back to this very message.
+	var delivery string
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM notification_deliveries WHERE kind='asset' AND asset_id=$1`, host).Scan(&delivery); err != nil {
+		t.Fatal(err)
+	}
+	if sent["parse_mode"] != "HTML" || sent["chat_id"] != "-100500" || sent["text"] != card || !strings.Contains(string(kb), `"callback_data":"d:`+delivery+`"`) || !strings.Contains(string(kb), "Nuclei report") ||
+		!strings.Contains(string(kb), `"callback_data":"n:`+delivery+`"`) || !strings.Contains(string(kb), "Nmap report") {
 		t.Errorf("card as sent: %v", sent)
 	}
 
@@ -450,19 +455,31 @@ func TestTelegramAssetCardsAndTheirDetailsButton(t *testing.T) {
 		t.Errorf("folded card: %s %s", text, kb)
 	}
 
+	// The Nmap button of the card as sent: the message keeps its own text and the report is added under it.
+	press("cb2n", -100500, "n:"+delivery)
+	waitFor("the Nmap report", func() bool { return len(tg.edits) == 3 })
+	tg.mu.Lock()
+	text, _ = tg.edits[2]["text"].(string)
+	kb, _ = json.Marshal(tg.edits[2]["reply_markup"])
+	tg.mu.Unlock()
+	if !strings.HasPrefix(text, card) || !strings.Contains(text, "Nmap report") || strings.Contains(text, "Nuclei report") ||
+		!strings.Contains(string(kb), `"d:`+delivery+`"`) || !strings.Contains(string(kb), `"s:`+delivery+`"`) || strings.Contains(string(kb), `"n:`) {
+		t.Errorf("Nmap report under the card: %s %s", text, kb)
+	}
+
 	// Refused, each with a neutral answer and no edit: another chat, a host this channel never got a
 	// card for, and data that is not a card action.
 	press("cb3", 4242, "d:"+host.String())
 	press("cb4", -100500, "d:"+other.String())
 	press("cb5", -100500, "d:not-an-id")
 	press("cb6", -100500, "d:"+uuid.Must(uuid.NewV7()).String())
-	waitFor("the refusals", func() bool { return len(tg.answers) == 6 })
+	waitFor("the refusals", func() bool { return len(tg.answers) == 7 })
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
-	if len(tg.edits) != 2 {
+	if len(tg.edits) != 3 {
 		t.Errorf("a refused press edited a message: %d edits", len(tg.edits))
 	}
-	for _, a := range tg.answers[2:] {
+	for _, a := range tg.answers[3:] {
 		if a["text"] != "These details are no longer available." {
 			t.Errorf("refusal answer: %v", a)
 		}
@@ -542,7 +559,7 @@ func TestTelegramCardCarriesTheScreenshot(t *testing.T) {
 	photo, text := tg.photos[0], tg.cards[0]
 	tg.mu.Unlock()
 	if photo["photo"] != string(picture) || photo["chat_id"] != "-100500" || photo["parse_mode"] != "HTML" || !strings.Contains(photo["caption"].(string), "shop.w.test") ||
-		!strings.Contains(photo["reply_markup"].(string), `"callback_data":"d:`+withPic.String()+`"`) {
+		!strings.Contains(photo["reply_markup"].(string), `"callback_data":"d:`) || strings.Contains(photo["reply_markup"].(string), withPic.String()) {
 		t.Errorf("photo card: %v", photo)
 	}
 	if !strings.Contains(text["text"].(string), "plain.w.test") {
