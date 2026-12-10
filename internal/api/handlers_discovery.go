@@ -913,6 +913,22 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, _ *Prin
 		last.Total += g.Total
 		last.Projects = append(last.Projects, share{ID: g.ProjectID, Name: g.ProjectName, Total: g.Total})
 	}
+	// Newly open ports per day, in the same shape.
+	ports, err := s.q.PortGrowth(ctx)
+	if err != nil {
+		s.internalError(w, r, "dashboard", err)
+		return
+	}
+	pp := make([]point, 0, len(ports))
+	for _, g := range ports {
+		day := g.Day.UTC().Format("2006-01-02")
+		if n := len(pp); n == 0 || pp[n-1].Day != day {
+			pp = append(pp, point{Day: day, Projects: []share{}})
+		}
+		last := &pp[len(pp)-1]
+		last.Total += g.Total
+		last.Projects = append(last.Projects, share{ID: g.ProjectID, Name: g.ProjectName, Total: g.Total})
+	}
 	srcOut := make([]map[string]any, 0, len(sources))
 	for _, x := range sources {
 		srcOut = append(srcOut, map[string]any{"tool": x.ToolID, "assets": x.Assets})
@@ -929,6 +945,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, _ *Prin
 		"notifications": map[string]any{"delivered_24h": deliveries.Delivered24h, "failed_24h": deliveries.Failed24h, "pending": deliveries.Pending},
 		"asset_growth":  gp,
 		"sources":       srcOut,
+		"port_growth":   pp,
 		"recent_events": events,
 	})
 }

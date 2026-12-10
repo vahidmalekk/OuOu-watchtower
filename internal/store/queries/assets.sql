@@ -144,6 +144,14 @@ WHERE a.type = 'subdomain' AND a.first_seen_at > now() - interval '30 days'
   AND (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
 GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC, 3;
 
+-- name: PortGrowth :many
+-- Newly open ports per day and project: ports that opened on a host whose ports had been scanned
+-- before. What a host's first port scan finds is its starting point and raises no such event.
+SELECT date_trunc('day', e.occurred_at)::timestamptz AS day, p.id AS project_id, p.name AS project_name, count(*)::int AS total
+FROM events e JOIN projects p ON p.id = e.project_id
+WHERE e.type = 'PORT_OPENED' AND e.baseline = false AND e.occurred_at > now() - interval '30 days'
+GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC, 3;
+
 -- name: SourceDistribution :many
 SELECT s.tool_id, count(DISTINCT s.asset_id)::int AS assets
 FROM asset_sources s JOIN assets a ON a.id = s.asset_id

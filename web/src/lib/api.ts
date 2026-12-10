@@ -570,6 +570,8 @@ export interface Dashboard {
   notifications: { delivered_24h: number; failed_24h: number; pending: number }
   /** New subdomains per day (first scans left out), with the projects they belong to, largest first. */
   asset_growth: { day: string; total: number; projects?: { id: string; name: string; total: number }[] }[]
+  /** Newly open ports per day (a host's first port scan left out), with the projects they belong to. */
+  port_growth: { day: string; total: number; projects?: { id: string; name: string; total: number }[] }[]
   sources: { tool: string; assets: number }[]
   recent_events: WatchEvent[]
 }

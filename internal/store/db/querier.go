@@ -174,6 +174,9 @@ type Querier interface {
 	MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error)
 	NextScheduledScan(ctx context.Context) (time.Time, error)
 	NucleiTemplateFacets(ctx context.Context) ([]NucleiTemplateFacetsRow, error)
+	// Newly open ports per day and project: ports that opened on a host whose ports had been scanned
+	// before. What a host's first port scan finds is its starting point and raises no such event.
+	PortGrowth(ctx context.Context) ([]PortGrowthRow, error)
 	ReactivateAsset(ctx context.Context, id uuid.UUID) error
 	RecordLoginFailure(ctx context.Context, id uuid.UUID) (int32, error)
 	RecordLoginSuccess(ctx context.Context, id uuid.UUID) error

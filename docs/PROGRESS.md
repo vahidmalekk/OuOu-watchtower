@@ -512,6 +512,11 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   of the port number is named as a guess. **Verified:** Go tests; httpx behaviour against stand-in
   servers. **Not verified:** a real scan.
 
+- **2026-12-10, owner request — Overview:** the "Discovery sources" card is gone; next to "New
+  subdomains per day" there is "New open ports per day" (the `PORT_OPENED` events of the last 30 days
+  per day and project, `port_growth` in the dashboard answer), drawn by the same chart. **Verified:**
+  Go API test; the page in Chrome with stand-in numbers.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

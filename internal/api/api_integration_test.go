@@ -1461,6 +1461,33 @@ func TestNewSubdomainsChartLeavesOutTheFirstScan(t *testing.T) {
 	if len(out.Growth) != 1 || total != 3 || out.Growth[0].Day != time.Now().UTC().Format("2006-01-02") {
 		t.Fatalf("new subdomains per day = %+v; want the 3 found after the first scans, today", out.Growth)
 	}
+	// Newly open ports are counted the same way, from the "port opened" events; a host's first port scan raises none.
+	for i, baseline := range []bool{false, false, true} {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO events (id, project_id, type, severity, summary, previous, current, source, baseline, dedup_key)
+			VALUES (gen_random_uuid(), $1, 'PORT_OPENED', 'medium', $2, '{}', '{}', '{}', $3, md5(random()::text))`, pid, fmt.Sprintf("Port %d is now open", 8000+i), baseline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO events (id, project_id, type, severity, summary, previous, current, source, baseline, dedup_key)
+		VALUES (gen_random_uuid(), $1, 'PORT_CLOSED', 'low', 'Port 21 is no longer open', '{}', '{}', '{}', false, md5(random()::text))`, pid); err != nil {
+		t.Fatal(err)
+	}
+	var ports struct {
+		Days []struct {
+			Day      string `json:"day"`
+			Total    int    `json:"total"`
+			Projects []struct {
+				Name  string `json:"name"`
+				Total int    `json:"total"`
+			} `json:"projects"`
+		} `json:"port_growth"`
+	}
+	if err := json.Unmarshal(admin.want(200, "GET", "/api/v1/dashboard", nil).body, &ports); err != nil {
+		t.Fatal(err)
+	}
+	if len(ports.Days) != 1 || ports.Days[0].Total != 2 || len(ports.Days[0].Projects) != 1 || ports.Days[0].Projects[0].Name != "Growth" || ports.Days[0].Day != time.Now().UTC().Format("2006-01-02") {
+		t.Errorf("new ports per day = %+v; want 2 for Growth today", ports.Days)
+	}
 	if ps := out.Growth[0].Projects; len(ps) != 2 || ps[0].Name != "Growth" || ps[0].Total != 2 || ps[1].Name != "Second" || ps[1].Total != 1 {
 		t.Errorf("projects of the day = %+v; want Growth 2, then Second 1", out.Growth[0].Projects)
 	}

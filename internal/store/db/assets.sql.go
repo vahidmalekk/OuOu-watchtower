@@ -1095,6 +1095,47 @@ func (q *Queries) MarkAssetVerified(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const portGrowth = `-- name: PortGrowth :many
+SELECT date_trunc('day', e.occurred_at)::timestamptz AS day, p.id AS project_id, p.name AS project_name, count(*)::int AS total
+FROM events e JOIN projects p ON p.id = e.project_id
+WHERE e.type = 'PORT_OPENED' AND e.baseline = false AND e.occurred_at > now() - interval '30 days'
+GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC, 3
+`
+
+type PortGrowthRow struct {
+	Day         time.Time
+	ProjectID   uuid.UUID
+	ProjectName string
+	Total       int32
+}
+
+// Newly open ports per day and project: ports that opened on a host whose ports had been scanned
+// before. What a host's first port scan finds is its starting point and raises no such event.
+func (q *Queries) PortGrowth(ctx context.Context) ([]PortGrowthRow, error) {
+	rows, err := q.db.Query(ctx, portGrowth)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PortGrowthRow
+	for rows.Next() {
+		var i PortGrowthRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.ProjectID,
+			&i.ProjectName,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reactivateAsset = `-- name: ReactivateAsset :exec
 UPDATE assets SET status = 'active', generation = generation + 1, missed_checks = 0, last_seen_at = now() WHERE id = $1
 `

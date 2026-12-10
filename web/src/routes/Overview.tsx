@@ -202,7 +202,37 @@ function niceCeil(n: number): number {
  * New subdomains per day as a line with a filled area, in the accent colour. Moving the pointer (or
  * the arrow keys, once the chart has focus) reads off one day; the table view holds the same numbers.
  */
-function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: number }) {
+type DailyChartText = {
+  id: string
+  title: string
+  description: string
+  column: string
+  one: string
+  many: string
+  caption: string
+}
+
+const SUBDOMAIN_CHART: DailyChartText = {
+  id: 'subdomains',
+  title: 'New subdomains per day',
+  description: "Subdomains first seen in the last 30 days, after each project's first scan",
+  column: 'New subdomains',
+  one: 'new subdomain',
+  many: 'new subdomains',
+  caption: 'A project’s first scan is its starting point and is not counted.',
+}
+
+const PORT_CHART: DailyChartText = {
+  id: 'ports',
+  title: 'New open ports per day',
+  description: 'Ports that opened in the last 30 days on hosts that had been port-scanned before',
+  column: 'New open ports',
+  one: 'new open port',
+  many: 'new open ports',
+  caption: 'What a host’s first port scan finds is its starting point and is not counted.',
+}
+
+function GrowthChart({ points, now, text }: { points: Dashboard['asset_growth']; now: number; text: DailyChartText }) {
   const [table, setTable] = useState(false)
   const [hover, setHover] = useState<number | null>(null)
   const series = dailySeries(points, now)
@@ -232,14 +262,14 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
     setHover(Math.min(series.length - 1, Math.max(0, Math.round(((px - L) / (W - L - R)) * (series.length - 1)))))
   }
   return (
-    <Card title="New subdomains per day" description="Subdomains first seen in the last 30 days, after each project's first scan" actions={<Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
+    <Card title={text.title} description={text.description} actions={<Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
       {table ? (
-        <TableRegion label="New subdomains per day">
+        <TableRegion label={text.title}>
           <table className="w-full border-collapse">
             <thead>
               <tr>
                 <th scope="col" className={th}>Day (UTC)</th>
-                <th scope="col" className={th}>New subdomains</th>
+                <th scope="col" className={th}>{text.column}</th>
                 <th scope="col" className={th}>Projects</th>
               </tr>
             </thead>
@@ -260,7 +290,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
             viewBox={`0 0 ${W} ${H}`}
             role="img"
             tabIndex={0}
-            aria-label={total === 0 ? 'No new subdomains in the last 30 days.' : `${total} new subdomain${total === 1 ? '' : 's'} in the last 30 days; the busiest day was ${busiest.day} with ${busiest.total}. Use the arrow keys to read single days and their projects.`}
+            aria-label={total === 0 ? `No ${text.many} in the last 30 days.` : `${total} ${total === 1 ? text.one : text.many} in the last 30 days; the busiest day was ${busiest.day} with ${busiest.total}. Use the arrow keys to read single days and their projects.`}
             className="h-auto w-full touch-none rounded-md"
             onPointerMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
             onPointerDown={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
@@ -273,7 +303,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
             }}
           >
             <defs>
-              <linearGradient id="wt-growth-area" x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`wt-growth-area-${text.id}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0" stopColor="var(--accent)" stopOpacity="0.32" />
                 <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
               </linearGradient>
@@ -287,7 +317,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
             {dayTicks.map((i) => (
               <text key={i} x={x(i)} y={H - 7} textAnchor={i === 0 ? 'start' : i === 29 ? 'end' : 'middle'} fontSize="10" fill="var(--text-muted)" fontFamily="var(--font-mono)">{short(series[i]?.day ?? '')}</text>
             ))}
-            <path d={area} fill="url(#wt-growth-area)" />
+            <path d={area} fill={`url(#wt-growth-area-${text.id})`} />
             <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             {/* Where the series ends today. */}
             {hover === null && <circle cx={x(series.length - 1)} cy={y(series[series.length - 1]?.total ?? 0)} r="4" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />}
@@ -328,7 +358,7 @@ function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: 
           {/* The same reading as the box in the chart, in words, for assistive technology. */}
           <p className="sr-only" aria-live="polite">{at ? `${at.day}: ${at.total} new${at.projects.length ? ` — ${at.projects.map((p) => `${p.name} ${p.total}`).join(', ')}` : ''}` : ''}</p>
           <figcaption className="mt-1 text-[0.75rem] text-muted">
-            {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} A project&rsquo;s first scan is its starting point and is not counted.
+            {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} {text.caption}
           </figcaption>
         </figure>
       )}
@@ -342,7 +372,6 @@ export function OverviewPage() {
   const s = status.data
   const d = dash.data
   const now = d ? new Date(d.server_time).getTime() : Date.now()
-  const srcMax = Math.max(1, ...(d?.sources ?? []).map((x) => x.assets))
   return (
     <>
       <PageHeader title="Overview" description="Attack surface and platform health at a glance." actions={
@@ -429,27 +458,9 @@ export function OverviewPage() {
             </section>
           </div>
 
-          <div className="grid items-start gap-6 xl:grid-cols-[3fr_2fr]">
-            {d ? <GrowthChart points={d.asset_growth} now={now} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
-            <Card title="Discovery sources" description="How many subdomains each tool has found">
-              {!d ? (
-                <Skeleton className="h-20 w-full" />
-              ) : d.sources.length === 0 ? (
-                <EmptyState icon={Radar} title="No sources yet" />
-              ) : (
-                <ul className="flex flex-col gap-3">
-                  {d.sources.map((x) => (
-                    <li key={x.tool}>
-                      <div className="mb-1 flex justify-between gap-3 text-[0.8125rem]">
-                        <label htmlFor={`src-${x.tool}`} className="font-mono">{x.tool}</label>
-                        <span className="num font-mono text-muted">{x.assets}</span>
-                      </div>
-                      <progress id={`src-${x.tool}`} className="wt-progress" max={srcMax} value={x.assets} aria-valuetext={`${x.assets} subdomains`} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Card>
+          <div className="grid items-start gap-6 xl:grid-cols-2">
+            {d ? <GrowthChart points={d.asset_growth} now={now} text={SUBDOMAIN_CHART} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
+            {d ? <GrowthChart points={d.port_growth ?? []} now={now} text={PORT_CHART} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
           </div>
 
           <Card title="Recent changes" flush actions={<Link to="/events" className={cx(linkCls, 'text-[0.8125rem]')}>All events</Link>}>
