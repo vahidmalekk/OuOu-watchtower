@@ -25,12 +25,19 @@ UPDATE host_profiles
 SET ports_checked_at = now(), ports_skipped = '', ports = sqlc.arg(ports), services = sqlc.arg(services), updated_at = now()
 WHERE asset_id = sqlc.arg(asset_id);
 
+-- name: SetHostPortServices :exec
+-- The service scan's result for a host: what runs on its non-web ports. services is the host's list
+-- of filter names with the identified protocols added.
+UPDATE host_profiles
+SET port_services = sqlc.arg(port_services), services_checked_at = now(), services = sqlc.arg(services), updated_at = now()
+WHERE asset_id = sqlc.arg(asset_id);
+
 -- name: SetHostPortsSkipped :exec
 UPDATE host_profiles SET ports_skipped = sqlc.arg(reason), updated_at = now() WHERE asset_id = sqlc.arg(asset_id);
 
 -- name: ListProbeHosts :many
 SELECT a.id, a.type, a.value, a.generation, hp.ips, hp.cdn_checked, hp.cdn_name, hp.http_checked_at, hp.http_up, hp.http_status,
-       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints
+       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server
 FROM assets a JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain', 'ip_address') AND a.scope_status = 'in_scope'
   AND a.status = 'active' AND a.verification = 'verified' AND cardinality(hp.ips) > 0

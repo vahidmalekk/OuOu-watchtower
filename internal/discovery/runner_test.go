@@ -56,7 +56,8 @@ func newHarness(t *testing.T) *harness {
 		}
 		// The virtual host scan makes real connections to the addresses hosts resolve to. The tests
 		// that are not about it use documentation addresses, so it is off unless a test turns it on.
-		if err := h.q.EnsureTool(context.Background(), db.EnsureToolParams{ID: d.ID, Enabled: d.ID != "vhost", Config: []byte("{}")}); err != nil {
+		// The service scan is off as well: the tests about ports would otherwise all have to supply a report.
+		if err := h.q.EnsureTool(context.Background(), db.EnsureToolParams{ID: d.ID, Enabled: d.ID != "vhost" && d.ID != "nmap", Config: []byte("{}")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2088,4 +2089,109 @@ func TestOpenedPortAlertSaysWhatAnswersThere(t *testing.T) {
 		"Port 8443 is now open on 203.0.113.90 — a web server answers there over HTTPS (401, “Admin”)",
 		"Port 9000 is now open on 203.0.113.90 (no web server answered there; the port number is usually http-alt)",
 	})
+}
+
+// nmapReport builds a report in the format Nmap 7.99 printed.
+func nmapReport(hosts ...string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?><nmaprun scanner="nmap" version="7.99">` + strings.Join(hosts, "") + `</nmaprun>` + "\n"
+}
+
+func TestServiceScanIdentifiesNonWebPortsAndReportsMisconfigurations(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if _, err := h.q.UpdateTool(ctx, db.UpdateToolParams{Enabled: true, Config: []byte("{}"), ID: "nmap"}); err != nil {
+		t.Fatal(err)
+	}
+	p := h.addressProject("Svc", 3, map[string]string{"203.0.113.25": "ip_address", "203.0.113.26": "ip_address"}, map[string]bool{"screenshot": false, "nuclei": false, "dnsx-ptr": false})
+	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
+		`{"ip":"203.0.113.25","port":22,"protocol":"tcp"}`, `{"ip":"203.0.113.25","port":25,"protocol":"tcp"}`, `{"ip":"203.0.113.25","port":8080,"protocol":"tcp"}`,
+		`{"ip":"203.0.113.26","port":443,"protocol":"tcp"}`,
+	}, "\n")+"\n")
+	// 8080 on .25 and 443 on .26 are web servers: the service scan leaves them alone.
+	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"203.0.113.25:8080","url":"http://203.0.113.25:8080","status_code":200,"title":"App","failed":false}`+"\n"+
+		`{"input":"203.0.113.26","url":"https://203.0.113.26","status_code":200,"title":"Shop","failed":false}`+"\n")
+	relay := `<host><address addr="203.0.113.25" addrtype="ipv4"/><ports>` +
+		`<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="8.9p1" method="probed"/></port>` +
+		`<port protocol="tcp" portid="25"><state state="open"/><service name="smtp" product="Postfix smtpd" method="probed"/><script id="smtp-commands" output="mail.corp.test, PIPELINING"/><script id="smtp-open-relay" output="Server is an open relay (16/16 tests)"/></port>` +
+		`</ports></host>`
+	testdb.Put(t, h.bin, "nmap.xml", nmapReport(relay))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s %s\n%s", s.State, s.Error, s.Stats, h.logs)
+	}
+	ex := h.execs(s.ID)["nmap:identify services on open ports"]
+	if ex.State != "COMPLETED" || ex.Findings != 1 || !strings.Contains(ex.Detail, "1 of 1 address(es) examined on 2 port(s): 2 open port(s) looked at, 2 identified, 1 finding(s)") {
+		t.Fatalf("service scan: %+v", ex)
+	}
+	// Only the address with non-web ports is examined, and only on those ports.
+	nt, _ := os.ReadFile(filepath.Join(h.bin, "nmap.targets"))
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "nmap.argv"))
+	if strings.TrimSpace(string(nt)) != "203.0.113.25" || !strings.Contains(string(argv), " -p 22,25 ") || !strings.Contains(string(argv), "-sT") {
+		t.Errorf("targets %q, argv %s", nt, argv)
+	}
+	prof := h.profile(p.ID, "203.0.113.25")
+	ps := strings.ReplaceAll(string(prof.PortServices), " ", "")
+	for _, want := range []string{`"port":22`, `"product":"OpenSSH"`, `"version":"8.9p1"`, `"port":25`, `"id":"smtp-open-relay"`, `Serverisanopenrelay(16/16tests)`} {
+		if !strings.Contains(ps, want) {
+			t.Errorf("stored services lack %s: %s", want, prof.PortServices)
+		}
+	}
+	if strings.Contains(ps, `"port":8080`) || prof.ServicesCheckedAt == nil {
+		t.Errorf("stored services: %s (checked %v)", prof.PortServices, prof.ServicesCheckedAt)
+	}
+	if got := strings.Join(prof.Services, ","); !strings.Contains(got, "smtp") || !strings.Contains(got, "ssh") {
+		t.Errorf("filter names: %s", got)
+	}
+	// The open relay is a finding, announced once.
+	type vuln struct{ tpl, name, sev, at, status string }
+	vulns := func() []vuln {
+		rows, err := h.pool.Query(ctx, `SELECT template_id, name, severity, matched_at, status FROM vulnerabilities WHERE project_id=$1 ORDER BY template_id`, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []vuln
+		for rows.Next() {
+			var v vuln
+			rows.Scan(&v.tpl, &v.name, &v.sev, &v.at, &v.status)
+			out = append(out, v)
+		}
+		return out
+	}
+	if v := vulns(); len(v) != 1 || v[0] != (vuln{"nmap/smtp-open-relay", "Open mail relay", "high", "tcp://203.0.113.25:25", "open"}) {
+		t.Fatalf("findings: %+v", v)
+	}
+	if ev := strings.Join(h.events(p.ID, &s.ID, false), "; "); !strings.Contains(ev, "VULNERABILITY_FOUND 203.0.113.25") {
+		t.Errorf("events: %s", ev)
+	}
+	s2 := h.scan(p.ID)
+	if ev := strings.Join(h.events(p.ID, &s2.ID, false), "; "); strings.Contains(ev, "VULNERABILITY_FOUND") {
+		t.Errorf("the same finding was announced again: %s", ev)
+	}
+	// The relay is closed: after the configured number of checks the finding is resolved.
+	fixed := strings.Replace(relay, "Server is an open relay (16/16 tests)", "Server doesn&apos;t seem to be an open relay, all tests failed", 1)
+	testdb.Put(t, h.bin, "nmap.xml", nmapReport(fixed))
+	var last db.GetScanRow
+	for i := 0; i < 3; i++ {
+		last = h.scan(p.ID)
+	}
+	if v := vulns(); len(v) != 1 || v[0].status != "resolved" {
+		t.Errorf("after the relay was closed: %+v", v)
+	}
+	if ev := strings.Join(h.events(p.ID, &last.ID, false), "; "); !strings.Contains(ev, "VULNERABILITY_RESOLVED 203.0.113.25") {
+		t.Errorf("events of the resolving scan: %s", ev)
+	}
+	// A report that cannot be read fails the step and changes nothing.
+	testdb.Put(t, h.bin, "nmap.xml", "<nmaprun><host>")
+	s3 := h.scan(p.ID)
+	if ex := h.execs(s3.ID)["nmap:identify services on open ports"]; ex.State != "FAILED" || !strings.Contains(ex.Detail, "could not be read") {
+		t.Errorf("unreadable report: %+v", ex)
+	}
+	// A project that does not permit vulnerability checks never runs it.
+	q := h.addressProject("SvcProbeOnly", 2, map[string]string{"203.0.113.27": "ip_address"}, map[string]bool{"screenshot": false, "dnsx-ptr": false})
+	testdb.Put(t, h.bin, "naabu.jsonl", `{"ip":"203.0.113.27","port":22,"protocol":"tcp"}`+"\n")
+	s4 := h.scan(q.ID)
+	if _, planned := h.execs(s4.ID)["nmap:identify services on open ports"]; planned {
+		t.Error("the service scan must not run in a project limited to probing")
+	}
 }

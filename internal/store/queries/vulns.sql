@@ -35,6 +35,8 @@ WHERE id = sqlc.arg(id);
 UPDATE vulnerabilities SET misses = misses + 1
 WHERE project_id = sqlc.arg(project_id) AND status = 'open' AND asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
   AND last_scan_id IS DISTINCT FROM sqlc.arg(scan_id)::uuid
+  -- Each checker only speaks for its own findings: the service scan's are named "nmap/…".
+  AND (template_id LIKE 'nmap/%') = sqlc.arg(from_service_scan)::bool
 RETURNING id, asset_id, template_id, name, severity, matched_at, misses, generation;
 
 -- name: ResolveVulnerability :exec

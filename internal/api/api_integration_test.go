@@ -751,7 +751,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 		{"name": "x", "targets": []map[string]any{{"value": "-oJ"}}},
 		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "scan_interval_seconds": 5},
 		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "max_intrusiveness": 4}, // level 4 does not exist
-		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "tools": map[string]bool{"nmap": true}},
+		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "tools": map[string]bool{"masscan": true}},
 		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "timezone": "Mars/Olympus"},
 		{"name": "x", "targets": []map[string]any{{"value": "example.com"}}, "exclusions": []string{"not valid!"}},
 	}
@@ -821,7 +821,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 
 	// --- tools: settings are validated against the schema; there is no way to pass raw arguments ---
 	toolsList := admin.want(200, "GET", "/api/v1/tools", nil).json(t)["items"].([]any)
-	if len(toolsList) != 12 || toolsList[0].(map[string]any)["health"] != "unknown" {
+	if len(toolsList) != 13 || toolsList[0].(map[string]any)["health"] != "unknown" {
 		t.Errorf("tools: %d, first health %v (no worker is running in this test)", len(toolsList), toolsList[0].(map[string]any)["health"])
 	}
 	for _, cfg := range []map[string]any{{"threads": 99999}, {"extra_args": "--output /etc/cron.d/x"}, {"resolvers": []string{"8.8.8.8; id"}}, {"resolvers": []string{"-r"}}, {"rate_limit": "fast"}} {
@@ -831,7 +831,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 	}
 	admin.want(200, "PATCH", "/api/v1/tools/dnsx", map[string]any{"config": map[string]any{"threads": 10, "resolvers": []string{"192.0.2.53:53"}}})
 	admin.want(200, "PATCH", "/api/v1/tools/subfinder", map[string]any{"enabled": false})
-	admin.want(404, "PATCH", "/api/v1/tools/nmap", map[string]any{"enabled": true})
+	admin.want(404, "PATCH", "/api/v1/tools/masscan", map[string]any{"enabled": true})
 	admin.want(422, "PATCH", "/api/v1/tools/dnsx-bruteforce", map[string]any{"config": map[string]any{"threads": 5}})
 	for _, it := range admin.want(200, "GET", "/api/v1/tools", nil).json(t)["items"].([]any) {
 		m := it.(map[string]any)
@@ -1053,7 +1053,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 	if admin.want(200, "GET", "/api/v1/assets?q=%25", nil).json(t)["total"] != float64(0) {
 		t.Error("percent sign in search must match literally")
 	}
-	for _, q := range []string{"type=weapon", "status=deleted", "project_id=1%20OR%201=1", "limit=100000", "tool=nmap", "new_within_hours=-1",
+	for _, q := range []string{"type=weapon", "status=deleted", "project_id=1%20OR%201=1", "limit=100000", "tool=masscan", "new_within_hours=-1",
 		"port=0", "port=70000", "port=abc", "cdn=maybe", "http=sideways", "service=%27%3B%20DROP%20TABLE%20assets%3B--"} {
 		admin.want(400, "GET", "/api/v1/assets?"+q, nil)
 	}

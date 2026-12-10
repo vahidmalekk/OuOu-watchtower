@@ -687,3 +687,96 @@ func TestPlainHTTPOn443IsATarget(t *testing.T) {
 		t.Errorf("parsed: %+v", f)
 	}
 }
+
+func TestNmapAdapter(t *testing.T) {
+	d, ok := Lookup("nmap")
+	if !ok || d.Intrusiveness != Vuln || d.Module != ModuleServiceScan || !d.AnyVersion {
+		t.Fatalf("descriptor: %+v", d)
+	}
+	cfg, _ := Validate(d, map[string]any{})
+	dir := t.TempDir()
+	inv, err := NmapInvocation("/b", dir, []string{"203.0.113.50", "198.51.100.2"}, []int{25, 22, 25, 6379}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(inv.Args, " ")
+	for _, want := range []string{"-sT ", "-Pn", " -n ", "-sV", "--script default,smtp-open-relay,", "--host-timeout 5m", "-p 22,25,6379 ", "-oX -", "-iL " + filepath.Join(dir, "targets.txt")} {
+		if !strings.Contains(argv+" ", want) {
+			t.Errorf("argv lacks %q: %s", want, argv)
+		}
+	}
+	// Never a scan type that needs raw packets, never a script category that guesses passwords or exploits.
+	for _, bad := range []string{"-sS", "-O", "brute", "exploit", "dos", "vuln", "--script-args"} {
+		if strings.Contains(argv, bad) {
+			t.Errorf("argv contains %q: %s", bad, argv)
+		}
+	}
+	written, _ := os.ReadFile(filepath.Join(dir, "targets.txt"))
+	if string(written) != "203.0.113.50\n198.51.100.2\n" {
+		t.Errorf("targets: %q", written)
+	}
+	off, _ := Validate(d, map[string]any{"misconfig_checks": false})
+	inv, _ = NmapInvocation("/b", dir, []string{"203.0.113.50"}, []int{22}, off)
+	if a := strings.Join(inv.Args, " "); !strings.Contains(a, "--script default ") || strings.Contains(a, "smtp-open-relay") {
+		t.Errorf("default scripts only: %s", a)
+	}
+	for _, bad := range [][]string{{"example.com"}, {"2001:db8::1"}, {"203.0.113.0/24"}, {"203.0.113.50 --script evil"}} {
+		if _, err := NmapInvocation("/b", dir, bad, []int{22}, cfg); err == nil {
+			t.Errorf("%v accepted as a target", bad)
+		}
+	}
+	for _, bad := range [][]int{{0}, {70000}, {}} {
+		if _, err := NmapInvocation("/b", dir, []string{"203.0.113.50"}, bad, cfg); err == nil {
+			t.Errorf("ports %v accepted", bad)
+		}
+	}
+
+	// The report Nmap 7.99 printed for stand-in services: anonymous FTP, an SSH banner, an SMTP
+	// server that relays for anyone, a Redis without a password, and one closed port.
+	data, err := os.ReadFile(filepath.Join("testdata", "nmap-7.99.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports, done, err := ParseNmapXML(data)
+	if err != nil || len(done) != 1 || len(ports) != 4 {
+		t.Fatalf("parsed %d ports, hosts %v: %v", len(ports), done, err)
+	}
+	by := map[int]NmapPort{}
+	for _, p := range ports {
+		by[p.Port] = p
+		if p.IP != "127.0.0.1" {
+			t.Errorf("address of port %d: %q", p.Port, p.IP)
+		}
+	}
+	if _, closed := by[9999]; closed {
+		t.Error("a closed port was returned")
+	}
+	if p := by[22]; p.Name != "ssh" || p.ServiceLabel() != "OpenSSH 8.9p1 Ubuntu 3ubuntu0.6" || len(NmapFindings(p)) != 0 {
+		t.Errorf("ssh: %+v", p)
+	}
+	want := map[int][2]string{21: {"Anonymous FTP login", "medium"}, 25: {"Open mail relay", "high"}, 6379: {"Redis answers without a password", "high"}}
+	for port, w := range want {
+		fs := NmapFindings(by[port])
+		if len(fs) != 1 || fs[0].Name != w[0] || fs[0].Severity != w[1] || fs[0].Evidence == "" {
+			t.Errorf("port %d findings: %+v", port, fs)
+		}
+	}
+	if p := by[25]; p.ServiceLabel() != "Postfix smtpd" || len(p.Scripts) != 2 {
+		t.Errorf("smtp: %+v", p)
+	}
+	// A script that only reports its own failure, or says the check did not succeed, is not a finding.
+	for _, sc := range []NmapScript{{"redis-info", "ERROR: Script execution failed (use -d to debug)"}, {"smtp-open-relay", "Server doesn't seem to be an open relay, all tests failed"}, {"ftp-anon", "got code 530 'Login incorrect.'"}} {
+		if fs := NmapFindings(NmapPort{Port: 1, Scripts: []NmapScript{sc}}); len(fs) != 0 {
+			t.Errorf("%s %q raised %+v", sc.ID, sc.Output, fs)
+		}
+	}
+	// A name that only comes from the port table is not an identification.
+	guess, _, _ := ParseNmapXML([]byte(`<nmaprun><host><address addr="203.0.113.9" addrtype="ipv4"/><ports><port protocol="tcp" portid="9999"><state state="open"/><service name="abyss" method="table" conf="3"/></port></ports></host>
+		<host timedout="true"><address addr="203.0.113.10" addrtype="ipv4"/><ports><port protocol="tcp" portid="22"><state state="open"/><service name="ssh" method="probed"/></port></ports></host></nmaprun>`))
+	if len(guess) != 1 || guess[0].Name != "" || guess[0].ServiceLabel() != "" {
+		t.Errorf("table guess / timed-out host: %+v", guess)
+	}
+	if _, _, err := ParseNmapXML([]byte("not xml <")); err == nil {
+		t.Error("broken output was accepted")
+	}
+}

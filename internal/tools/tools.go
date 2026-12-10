@@ -31,6 +31,7 @@ const (
 	ModuleVulnScan      = "vuln-scan"
 	ModuleScreenshot    = "screenshot"
 	ModuleVHost         = "vhost-scan"
+	ModuleServiceScan   = "service-scan"
 )
 
 // Module describes a discovery module for the API and UI.
@@ -48,6 +49,7 @@ var Modules = []Module{
 	{ModuleHTTPProbe, "HTTP probing and technology detection", "Checks which hostnames answer HTTP, with status, title, web server and recognised technologies. Runs only in projects that permit active probing."},
 	{ModuleVHost, "Virtual host scanning", "Looks for sites that a web server serves under a name DNS does not point at it. Runs only in projects that permit active probing."},
 	{ModuleScreenshot, "Screenshots", "Takes a picture of every web page that answers, for a quick look at what each host serves. Runs only in projects that permit active probing."},
+	{ModuleServiceScan, "Service identification", "Finds out what runs on open ports that are not web servers and checks those services for misconfigurations. Runs only in projects that permit vulnerability checks."},
 	{ModuleVulnScan, "Vulnerability checks", "Updates the Nuclei templates, then checks every in-scope hostname that answers HTTP for known vulnerabilities and misconfigurations. Runs only in projects that permit vulnerability checks."},
 }
 
@@ -96,7 +98,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.
@@ -287,6 +289,8 @@ type Installation struct {
 
 var versionRe = regexp.MustCompile(`(?:Current|Engine) Version:\s*v?([0-9][0-9A-Za-z.\-]*)`)
 
+var nmapVersionRe = regexp.MustCompile(`Nmap version ([0-9][0-9A-Za-z.]*)`)
+
 var bareVersionRe = regexp.MustCompile(`(?m)^v([0-9]+\.[0-9]+\.[0-9]+)\s*$`)
 
 // Detect runs the tool's version command. binDir is where tool binaries live.
@@ -304,6 +308,9 @@ func Detect(ctx context.Context, d Descriptor, binDir string) Installation {
 	args, re := []string{"-version", "-duc"}, versionRe
 	if d.ID == amassDescriptor.ID {
 		args, re = []string{"-version"}, bareVersionRe // prints just "v4.2.0"
+	}
+	if d.ID == nmapDescriptor.ID {
+		args, re = []string{"--version"}, nmapVersionRe // "Nmap version 7.99 ( https://nmap.org )"
 	}
 	res := Run(ctx, Invocation{Path: binDir + "/" + d.Binary, Args: args}, 20*time.Second, func(line []byte) error {
 		out.Write(line)

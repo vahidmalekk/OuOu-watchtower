@@ -293,6 +293,9 @@ type profileDTO struct {
 	Ports          []int32         `json:"ports"`
 	Tech           []string        `json:"tech"`
 	Services       []string        `json:"services"`
+	// PortServices: what the service scan found on the non-web ports (detail view only).
+	PortServices      json.RawMessage `json:"port_services,omitempty"`
+	ServicesCheckedAt *time.Time      `json:"services_checked_at,omitempty"`
 }
 
 func nz[T any](v []T) []T {
@@ -617,6 +620,7 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request, _ *Princ
 		p := &profileDTO{IPs: nz(hp.Ips), CDNChecked: hp.CdnChecked, CDNName: hp.CdnName, HTTPCheckedAt: hp.HttpCheckedAt, HTTPURL: hp.HttpUrl,
 			HTTPTitle: hp.HttpTitle, HTTPServer: hp.HttpServer, HTTPEndpoints: rawOrEmpty(hp.HttpEndpoints), PortsCheckedAt: hp.PortsCheckedAt,
 			PortsSkipped: hp.PortsSkipped, Ports: nz(hp.Ports), Tech: nz(hp.Tech), Services: nz(hp.Services)}
+		p.PortServices, p.ServicesCheckedAt = rawOrEmpty(hp.PortServices), hp.ServicesCheckedAt
 		if hp.HttpUp != nil {
 			p.HTTPUp = *hp.HttpUp
 		}

@@ -130,6 +130,8 @@ type HostProfile struct {
 	VulnStatus           string
 	VulnDetail           string
 	VulnTemplatesVersion string
+	PortServices         []byte
+	ServicesCheckedAt    *time.Time
 }
 
 type HostScreenshot struct {

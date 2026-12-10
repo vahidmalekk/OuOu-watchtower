@@ -198,6 +198,9 @@ type Querier interface {
 	SetAssetAttributes(ctx context.Context, arg SetAssetAttributesParams) error
 	SetAssetScope(ctx context.Context, arg SetAssetScopeParams) error
 	SetHostHTTP(ctx context.Context, arg SetHostHTTPParams) error
+	// The service scan's result for a host: what runs on its non-web ports. services is the host's list
+	// of filter names with the identified protocols added.
+	SetHostPortServices(ctx context.Context, arg SetHostPortServicesParams) error
 	SetHostPorts(ctx context.Context, arg SetHostPortsParams) error
 	SetHostPortsSkipped(ctx context.Context, arg SetHostPortsSkippedParams) error
 	SetHostsVulnStatus(ctx context.Context, arg SetHostsVulnStatusParams) error

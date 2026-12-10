@@ -189,6 +189,31 @@ Find them under Assets with **Type → IP address**. An address that one of your
 resolves to is listed there too, as out of scope: it is not probed on its own unless you add it as a
 target.
 
+### Service scan (Nmap, optional)
+
+Open ports that are not web servers are, by default, only labelled with the service that usually uses the
+port number ("22 ssh?"). The **Nmap service scan** finds out what really runs there and checks it:
+
+- For every open port on which no web server answered, it reports the program and version (for example
+  "OpenSSH 8.9p1") and runs Nmap's default check scripts plus a set of misconfiguration checks.
+- What a check shows to be wrong becomes a finding on the Vulnerabilities page, in the alerts and in
+  notifications, like a Nuclei finding: an **open mail relay**, **anonymous FTP login**, **Redis**,
+  **MongoDB** or **Memcached answering without a password**, a **MySQL** or **SQL Server account without
+  a password**, **rsync** listing its modules, **Telnet** without encryption, **VNC** without a password.
+- The host's detail view shows, per port, what was identified and the full output of each check, so a
+  result that is not raised as a finding can still be read.
+
+It only looks at ports the port scan found open, never at hosts behind a CDN, never guesses passwords
+and never exploits anything; but it does use the service the way an attacker would test it (it asks a
+mail server to relay a test message, logs in to FTP as "anonymous"). It therefore counts as a
+vulnerability check: tick it per project next to Nuclei. It needs the port scan.
+
+**Nmap is not included by default.** It has its own licence (the Nmap Public Source License), which is
+not a standard open-source licence. To use it, set `WATCHTOWER_WITH_NMAP=true` in `.env` and rebuild the
+worker (`docker compose build worker && docker compose up -d worker`): the image then installs Alpine's
+nmap packages. Without it the tool is listed as "not installed" and the step is skipped. It does not
+tell you which CVEs a version has; it identifies the version.
+
 ### Virtual hosts
 
 A web server can serve many sites on one address and picks the site by the name in the request. The

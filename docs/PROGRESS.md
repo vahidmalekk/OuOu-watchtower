@@ -517,6 +517,21 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   per day and project, `port_growth` in the dashboard answer), drawn by the same chart. **Verified:**
   Go API test; the page in Chrome with stand-in numbers.
 
+- **2026-12-10, owner request — Nmap service scan** (schema v14, tool `nmap`, level 3, module
+  `service-scan`): after the HTTP probe, the open ports on which no web server answered are examined
+  with `nmap -sT -Pn -n -sV --script default,<misconfiguration checks>`; the report (XML) is parsed
+  into per-port service data (`host_profiles.port_services`) and, by rules on the scripts' wording,
+  into findings stored like Nuclei's under `nmap/<script>` (resolved by the service scan alone).
+  **Licence:** Nmap is under the NPSL, whose text counts software "designed specifically to execute
+  Covered Software and parse the results" as a derivative work when distributed with it; Watchtower
+  therefore does not ship Nmap: the worker image installs Alpine's packages only when built with
+  `WATCHTOWER_WITH_NMAP=true` (default false). **Verified:** Nmap 7.99 from that image stage, run as an
+  unprivileged user in a container without network against stand-in services — it reported the open
+  relay, the anonymous FTP login, the Redis without a password and the SSH version; that report is the
+  parser's test fixture. Go tests for the adapter and the pipeline step. **Not verified:** the other
+  rules' wording (MongoDB, MySQL, SQL Server, Memcached, rsync, Telnet, VNC) against real services; a
+  real scan of an Internet host.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

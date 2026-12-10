@@ -443,13 +443,16 @@ const missVulnerabilities = `-- name: MissVulnerabilities :many
 UPDATE vulnerabilities SET misses = misses + 1
 WHERE project_id = $1 AND status = 'open' AND asset_id = ANY($2::uuid[])
   AND last_scan_id IS DISTINCT FROM $3::uuid
+  -- Each checker only speaks for its own findings: the service scan's are named "nmap/…".
+  AND (template_id LIKE 'nmap/%') = $4::bool
 RETURNING id, asset_id, template_id, name, severity, matched_at, misses, generation
 `
 
 type MissVulnerabilitiesParams struct {
-	ProjectID uuid.UUID
-	AssetIds  []uuid.UUID
-	ScanID    uuid.UUID
+	ProjectID       uuid.UUID
+	AssetIds        []uuid.UUID
+	ScanID          uuid.UUID
+	FromServiceScan bool
 }
 
 type MissVulnerabilitiesRow struct {
@@ -465,7 +468,12 @@ type MissVulnerabilitiesRow struct {
 
 // Open findings on the hosts that were just checked, which this scan did not report again.
 func (q *Queries) MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error) {
-	rows, err := q.db.Query(ctx, missVulnerabilities, arg.ProjectID, arg.AssetIds, arg.ScanID)
+	rows, err := q.db.Query(ctx, missVulnerabilities,
+		arg.ProjectID,
+		arg.AssetIds,
+		arg.ScanID,
+		arg.FromServiceScan,
+	)
 	if err != nil {
 		return nil, err
 	}

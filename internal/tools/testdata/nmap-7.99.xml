@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.99 scan initiated Thu Dec 10 11:48:16 2026 as: /usr/bin/nmap -sT -Pn -n -sV -&#45;version-intensity 5 -&#45;script default,smtp-open-relay,redis-info,mongodb-info,mongodb-databases,mysql-empty-password,ms-sql-empty-password,memcached-info,rsync-list-modules,ldap-rootdse,smb2-security-mode,telnet-encryption -&#45;script-timeout 60s -&#45;host-timeout 5m -&#45;max-retries 2 -T4 -p 21,22,25,6379,9999 -oX - 127.0.0.1 -->
+<nmaprun scanner="nmap" args="/usr/bin/nmap -sT -Pn -n -sV -&#45;version-intensity 5 -&#45;script default,smtp-open-relay,redis-info,mongodb-info,mongodb-databases,mysql-empty-password,ms-sql-empty-password,memcached-info,rsync-list-modules,ldap-rootdse,smb2-security-mode,telnet-encryption -&#45;script-timeout 60s -&#45;host-timeout 5m -&#45;max-retries 2 -T4 -p 21,22,25,6379,9999 -oX - 127.0.0.1" start="1796903296" startstr="Thu Dec 10 11:48:16 2026" version="7.99" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="5" services="21-22,25,6379,9999"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<host starttime="1796903297" endtime="1796903364"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="127.0.0.1" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+<ports><port protocol="tcp" portid="21"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ftp" product="vsftpd" version="3.0.3" ostype="Unix" method="probed" conf="10"><cpe>cpe:/a:vsftpd:vsftpd:3.0.3</cpe></service><script id="ftp-anon" output="Anonymous FTP login allowed (FTP code 230)&#xa;Can&apos;t get directory listing: PASV failed: 500 Unknown command."/></port>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ssh" product="OpenSSH" version="8.9p1 Ubuntu 3ubuntu0.6" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:8.9p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service></port>
+<port protocol="tcp" portid="25"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="smtp" product="Postfix smtpd" hostname=" mail.corp.test" method="probed" conf="10"><cpe>cpe:/a:postfix:postfix</cpe></service><script id="smtp-commands" output="mail.corp.test, PIPELINING, 8BITMIME"/><script id="smtp-open-relay" output="Server is an open relay (16/16 tests)"/></port>
+<port protocol="tcp" portid="6379"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="redis" product="Redis key-value store" version="7.2.4" extrainfo="64 bits" method="probed" conf="10"><cpe>cpe:/a:redislabs:redis:7.2.4</cpe><cpe>cpe:/a:redis:redis:7.2.4</cpe></service><script id="redis-info" output="&#xa;  Version: 7.2.4&#xa;  Operating System: Linux 5.15.0 x86_64&#xa;  Architecture: 64 bits&#xa;  Process ID: 1&#xa;  Connected clients: 1&#xa;  Role: master"><elem key="Version">7.2.4</elem>
+<elem key="Operating System">Linux 5.15.0 x86_64</elem>
+<elem key="Architecture">64 bits</elem>
+<elem key="Process ID">1</elem>
+<elem key="Connected clients">1</elem>
+<elem key="Role">master</elem>
+</script></port>
+<port protocol="tcp" portid="9999"><state state="closed" reason="conn-refused" reason_ttl="0"/><service name="abyss" method="table" conf="3"/></port>
+</ports>
+<times srtt="138" rttvar="1659" to="100000"/>
+</host>
+<runstats><finished time="1796903364" timestr="Thu Dec 10 11:49:24 2026" summary="Nmap done at Thu Dec 10 11:49:24 2026; 1 IP address (1 host up) scanned in 68.08 seconds" elapsed="68.08" exit="success"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

@@ -41,6 +41,7 @@ const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   httpx: { title: 'HTTP probe', icon: Radar },
   vhost: { title: 'Virtual hosts', icon: Layers },
   screenshot: { title: 'Screenshots', icon: Camera },
+  nmap: { title: 'Service scan (Nmap)', icon: Server },
   'nuclei|update templates': { title: 'Update templates', icon: RefreshCw },
   'nuclei|check for vulnerabilities': { title: 'Vulnerability checks', icon: ShieldAlert },
 }

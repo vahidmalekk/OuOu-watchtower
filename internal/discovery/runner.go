@@ -362,6 +362,10 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	}
 	shot, _ := tools.Lookup("screenshot")
 	add("screenshot", shot, "take screenshots")
+	// What runs on the open ports that are not web servers (level 3: it also tests the services).
+	if nm, ok := tools.Lookup("nmap"); ok {
+		add("services", nm, "identify services on open ports")
+	}
 	// Vulnerability checks (level 3): templates are updated first, every time.
 	nuclei, _ := tools.Lookup("nuclei")
 	add("nuclei-update", nuclei, "update templates")
@@ -539,6 +543,12 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 		if ctx.Err() == nil && p.state == "PENDING" {
 			x.step(ctx, "Taking screenshots")
 			x.runScreenshots(ctx, p)
+		}
+	}
+	for _, p := range byKind("services") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Identifying services on open ports")
+			x.runServices(ctx, p)
 		}
 	}
 	templatesReady := false
@@ -2759,6 +2769,213 @@ func (x *run) reportOpenedPorts(ctx context.Context, httpDone bool) {
 	x.portOpened = nil
 }
 
+// runServices examines the open ports on which no web server answered: what runs there, and whether
+// it is misconfigured. It only looks at ports the port scan found open, on addresses that passed the
+// probe rules (in scope, not behind a CDN, not internal unless allowed). What it identifies is stored
+// with the host; a misconfiguration it shows becomes a finding like Nuclei's, under "nmap/<script>".
+func (x *run) runServices(ctx context.Context, p *plan) {
+	bg := context.WithoutCancel(ctx)
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		x.startExec(ctx, p)
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return
+	}
+	cfg := x.cfg["nmap"]
+	type host struct {
+		row   db.ListProbeHostsRow
+		ports map[int32]bool // the ports of this host to examine
+	}
+	byIP := map[string][]*host{}
+	var addrs []string
+	union := map[int]bool{}
+	for _, r := range rows {
+		if r.CdnName != "" || len(r.Ports) == 0 {
+			continue // behind a CDN the ports are the provider's
+		}
+		web := map[int32]bool{}
+		var endpoints []httpEndpoint
+		_ = json.Unmarshal(r.HttpEndpoints, &endpoints)
+		for _, u := range append([]string{r.HttpUrl}, func() (out []string) {
+			for _, e := range endpoints {
+				out = append(out, e.URL)
+			}
+			return out
+		}()...) {
+			if port, _, ok := portOfURL(u); ok {
+				web[port] = true
+			}
+		}
+		h := &host{row: r, ports: map[int32]bool{}}
+		for _, port := range r.Ports {
+			if !web[port] {
+				h.ports[port] = true
+			}
+		}
+		if len(h.ports) == 0 {
+			continue
+		}
+		for _, ip := range r.Ips {
+			if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() {
+				continue
+			}
+			if len(byIP[ip]) == 0 {
+				addrs = append(addrs, ip)
+			}
+			byIP[ip] = append(byIP[ip], h)
+		}
+	}
+	left := 0
+	if limit := max(1, cfg.Int("max_hosts")); len(addrs) > limit {
+		left = len(addrs) - limit
+		addrs = addrs[:limit]
+	}
+	for _, ip := range addrs {
+		for _, h := range byIP[ip] {
+			for port := range h.ports {
+				union[int(port)] = true
+			}
+		}
+	}
+	if len(addrs) == 0 {
+		x.startExec(ctx, p)
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "Nothing to examine: no host has an open port other than its web servers.")
+		return
+	}
+	ports := make([]int, 0, len(union))
+	for port := range union {
+		ports = append(ports, port)
+	}
+	var report bytes.Buffer
+	var found []tools.NmapPort
+	var done []string
+	findings := 0
+	p.counts = func() (int, int) { return findings, 0 }
+	state, _ := x.runToolT(ctx, p, time.Duration(max(5, cfg.Int("max_minutes")))*time.Minute, func(dir string) (tools.Invocation, error) {
+		return tools.NmapInvocation(x.Cfg.BinDir, dir, addrs, ports, cfg)
+	}, func(line []byte) bool {
+		report.Write(line)
+		report.WriteByte('\n')
+		return true
+	}, func(state *string, res tools.Result) string {
+		var perr error
+		found, done, perr = tools.ParseNmapXML(report.Bytes())
+		if perr != nil {
+			if *state == "COMPLETED" {
+				*state = "FAILED"
+			}
+			return "Nmap's report could not be read: " + truncate(perr.Error(), 200)
+		}
+		named := 0
+		for _, f := range found {
+			findings += len(tools.NmapFindings(f))
+			if f.ServiceLabel() != "" {
+				named++
+			}
+		}
+		detail := fmt.Sprintf("%d of %d address(es) examined on %d port(s): %d open port(s) looked at, %d identified, %d finding(s)", len(done), len(addrs), len(ports), len(found), named, findings)
+		if left > 0 {
+			detail += fmt.Sprintf("; %d address(es) left for a later scan (limit per scan)", left)
+		}
+		if n := len(addrs) - len(done); n > 0 && *state == "COMPLETED" {
+			detail += fmt.Sprintf("; %d not finished within the time per address", n)
+		}
+		return detail + "."
+	})
+	// Whatever Nmap reported is evidence, also from a run that was cut short.
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	byAddr := map[string][]tools.NmapPort{}
+	for _, f := range found {
+		byAddr[f.IP] = append(byAddr[f.IP], f)
+	}
+	checked := map[uuid.UUID]db.ListProbeHostsRow{}
+	stored := map[uuid.UUID]bool{}
+	for _, ip := range done {
+		for _, h := range byIP[ip] {
+			r := h.row
+			checked[r.ID] = r
+			var mine []tools.NmapPort
+			for _, f := range byAddr[ip] {
+				if h.ports[int32(f.Port)] {
+					mine = append(mine, f)
+				}
+			}
+			if !stored[r.ID] { // a host with several addresses keeps the first address's report
+				stored[r.ID] = true
+				sort.Slice(mine, func(i, j int) bool { return mine[i].Port < mine[j].Port })
+				raw, _ := json.Marshal(append([]tools.NmapPort{}, mine...))
+				names := map[string]bool{}
+				for _, s := range r.Services {
+					names[s] = true
+				}
+				for _, f := range mine {
+					if f.Name != "" {
+						names[f.Name] = true
+					}
+				}
+				if err := x.Q.SetHostPortServices(bg, db.SetHostPortServicesParams{PortServices: raw, Services: keys(names), AssetID: r.ID}); err != nil {
+					x.log.Error("could not store port services", "error", err.Error())
+				}
+				x.count("ports_identified", len(mine))
+			}
+			a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+			for _, f := range mine {
+				at := fmt.Sprintf("tcp://%s:%d", r.Value, f.Port)
+				for _, v := range tools.NmapFindings(f) {
+					row, err := x.Q.UpsertVulnerability(bg, db.UpsertVulnerabilityParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, AssetID: r.ID,
+						TemplateID: "nmap/" + v.Script, Matcher: "", MatchedAt: at, Name: v.Name, Severity: v.Severity,
+						Description: truncate(v.Description+" Service: "+f.ServiceLabel()+".", 2000), Tags: []string{"nmap", "misconfiguration"}, Refs: []string{},
+						Extracted: []string{truncate(v.Evidence, 700)}, ScanID: &x.scan.ID, TemplatesVersion: "", EngineVersion: x.versions[p.tool], Endpoint: at})
+					if err != nil {
+						x.log.Error("could not store vulnerability", "error", err.Error())
+						continue
+					}
+					_ = x.Q.InsertVulnerabilitySighting(bg, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: ""})
+					x.count("vulnerabilities_seen", 1)
+					if row.Triage != "none" {
+						continue // a person already decided about this finding
+					}
+					summary := fmt.Sprintf("%s: %s — %s", title(v.Severity), v.Name, at)
+					if row.Generation > 1 {
+						summary += " (back after being resolved)"
+					}
+					x.event(bg, "VULNERABILITY_FOUND", v.Severity, &a, summary, nil,
+						map[string]any{"vulnerability_id": row.ID, "template_id": "nmap/" + v.Script, "name": v.Name, "severity": v.Severity, "matched_at": at},
+						map[string]any{"module": p.module, "tool": p.tool}, fmt.Sprintf("%s|%d", row.ID, row.Generation))
+				}
+			}
+		}
+	}
+	if state != "COMPLETED" || len(checked) == 0 {
+		return // an incomplete look says nothing about what is gone
+	}
+	ids := make([]uuid.UUID, 0, len(checked))
+	for id := range checked {
+		ids = append(ids, id)
+	}
+	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: true})
+	if err != nil {
+		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())
+		return
+	}
+	for _, m := range missed {
+		if m.Misses < x.threshold {
+			continue
+		}
+		if err := x.Q.ResolveVulnerability(bg, m.ID); err != nil {
+			continue
+		}
+		r := checked[m.AssetID]
+		a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
+		x.event(bg, "VULNERABILITY_RESOLVED", m.Severity, &a,
+			fmt.Sprintf("No longer found: %s — %s (not reported in %d consecutive checks)", m.Name, truncate(m.MatchedAt, 200), m.Misses),
+			map[string]any{"status": "open"}, map[string]any{"status": "resolved", "vulnerability_id": m.ID, "template_id": m.TemplateID},
+			map[string]any{"module": p.module, "tool": p.tool}, fmt.Sprintf("%s|%d", m.ID, m.Generation))
+		x.count("vulnerabilities_resolved", 1)
+	}
+}
+
 func keysOf(m map[string]map[int32]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -3449,7 +3666,7 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 		x.log.Error("could not record checked hosts", "error", err.Error())
 	}
 	x.count("hosts_vuln_checked", len(ids))
-	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID})
+	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false})
 	if err != nil {
 		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())
 		return

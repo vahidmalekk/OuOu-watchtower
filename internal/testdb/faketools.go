@@ -133,11 +133,26 @@ cat "$dir/nuclei.extra.jsonl" 2>/dev/null
 exit 0
 `
 
+// fakeNmap replays nmap.xml (a report in the format Nmap 7.99 printed) and records what it was asked.
+const fakeNmap = `#!/bin/sh
+dir=$(dirname "$0")
+case " $* " in
+  *" --version "*) echo "Nmap version 7.99 ( https://nmap.org )"; exit 0 ;;
+esac
+echo "$*" >> "$dir/nmap.argv"
+prev=""; list=""
+for a in "$@"; do [ "$prev" = "-iL" ] && list="$a"; prev="$a"; done
+cp "$list" "$dir/nmap.targets"
+[ -f "$dir/nmap.fail" ] && exit 1
+cat "$dir/nmap.xml" 2>/dev/null
+exit 0
+`
+
 // FakeTools installs the replay scripts in a temporary directory and returns it.
 func FakeTools(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, body := range map[string]string{"subfinder": fakeSubfinder, "amass": fakeAmass, "dnsx": fakeDnsx, "naabu": fakeNaabu, "httpx": fakeHttpx, "nuclei": fakeNuclei} {
+	for name, body := range map[string]string{"subfinder": fakeSubfinder, "amass": fakeAmass, "dnsx": fakeDnsx, "naabu": fakeNaabu, "httpx": fakeHttpx, "nuclei": fakeNuclei, "nmap": fakeNmap} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}

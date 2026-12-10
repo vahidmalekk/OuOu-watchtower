@@ -236,6 +236,20 @@ export interface HostProfile {
   ports: number[]
   tech: string[]
   services: string[]
+  /** What the service scan (Nmap) found on the open ports that are not web servers. Detail view only. */
+  port_services?: PortService[]
+  services_checked_at?: string | null
+}
+
+export interface PortService {
+  port: number
+  /** The protocol spoken (ssh, smtp, …), when identified. */
+  name: string
+  product: string
+  version: string
+  info: string
+  tls?: boolean
+  scripts: { id: string; output: string }[]
 }
 
 export interface WatchEvent {

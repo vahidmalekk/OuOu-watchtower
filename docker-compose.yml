@@ -173,6 +173,8 @@ services:
         COMMIT: ${WATCHTOWER_COMMIT:-unknown}
         GOPROXY: ${WATCHTOWER_GOPROXY:-https://proxy.golang.org,direct}
         ALPINE_MIRROR: ${WATCHTOWER_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+        # true: install Nmap from Alpine's packages into the worker image (it has its own licence; see .env.example).
+        WITH_NMAP: ${WATCHTOWER_WITH_NMAP:-false}
     command: ["worker"]
     environment:
       <<: *db-env

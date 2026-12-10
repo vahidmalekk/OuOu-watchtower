@@ -13,7 +13,7 @@ import (
 )
 
 const getHostProfile = `-- name: GetHostProfile :one
-SELECT asset_id, project_id, ips, cdn_checked, cdn_name, http_checked_at, http_up, http_status, http_url, http_title, http_server, http_endpoints, ports_checked_at, ports_skipped, ports, tech, services, updated_at, vuln_checked_at, vuln_scan_id, vuln_status, vuln_detail, vuln_templates_version FROM host_profiles WHERE asset_id = $1
+SELECT asset_id, project_id, ips, cdn_checked, cdn_name, http_checked_at, http_up, http_status, http_url, http_title, http_server, http_endpoints, ports_checked_at, ports_skipped, ports, tech, services, updated_at, vuln_checked_at, vuln_scan_id, vuln_status, vuln_detail, vuln_templates_version, port_services, services_checked_at FROM host_profiles WHERE asset_id = $1
 `
 
 func (q *Queries) GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostProfile, error) {
@@ -43,13 +43,15 @@ func (q *Queries) GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostPr
 		&i.VulnStatus,
 		&i.VulnDetail,
 		&i.VulnTemplatesVersion,
+		&i.PortServices,
+		&i.ServicesCheckedAt,
 	)
 	return i, err
 }
 
 const listProbeHosts = `-- name: ListProbeHosts :many
 SELECT a.id, a.type, a.value, a.generation, hp.ips, hp.cdn_checked, hp.cdn_name, hp.http_checked_at, hp.http_up, hp.http_status,
-       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints
+       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server
 FROM assets a JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain', 'ip_address') AND a.scope_status = 'in_scope'
   AND a.status = 'active' AND a.verification = 'verified' AND cardinality(hp.ips) > 0
@@ -73,6 +75,7 @@ type ListProbeHostsRow struct {
 	Services       []string
 	HttpUrl        string
 	HttpEndpoints  []byte
+	HttpServer     string
 }
 
 func (q *Queries) ListProbeHosts(ctx context.Context, projectID uuid.UUID) ([]ListProbeHostsRow, error) {
@@ -101,6 +104,7 @@ func (q *Queries) ListProbeHosts(ctx context.Context, projectID uuid.UUID) ([]Li
 			&i.Services,
 			&i.HttpUrl,
 			&i.HttpEndpoints,
+			&i.HttpServer,
 		); err != nil {
 			return nil, err
 		}
@@ -185,6 +189,25 @@ func (q *Queries) SetHostHTTP(ctx context.Context, arg SetHostHTTPParams) error 
 		arg.CdnName,
 		arg.AssetID,
 	)
+	return err
+}
+
+const setHostPortServices = `-- name: SetHostPortServices :exec
+UPDATE host_profiles
+SET port_services = $1, services_checked_at = now(), services = $2, updated_at = now()
+WHERE asset_id = $3
+`
+
+type SetHostPortServicesParams struct {
+	PortServices []byte
+	Services     []string
+	AssetID      uuid.UUID
+}
+
+// The service scan's result for a host: what runs on its non-web ports. services is the host's list
+// of filter names with the identified protocols added.
+func (q *Queries) SetHostPortServices(ctx context.Context, arg SetHostPortServicesParams) error {
+	_, err := q.db.Exec(ctx, setHostPortServices, arg.PortServices, arg.Services, arg.AssetID)
 	return err
 }
 

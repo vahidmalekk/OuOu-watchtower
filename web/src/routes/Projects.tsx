@@ -262,6 +262,9 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
     setF((x) => {
       const tools = { ...x.tools, [id]: on }
       if ((id === 'nuclei' || id === 'screenshot' || id === 'vhost') && on) tools.httpx = true
+      // The service scan examines the ports the port scan found.
+      if (id === 'nmap' && on) tools.naabu = true
+      if (id === 'naabu' && !on) tools.nmap = false
       if (id === 'httpx' && !on) { tools.nuclei = false; tools.screenshot = false; tools.vhost = false }
       return { ...x, tools }
     })

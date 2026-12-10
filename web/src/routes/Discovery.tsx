@@ -902,17 +902,54 @@ function HostProfileSection({ p }: { p: HostProfile }) {
             'None of the scanned ports is open'
           ) : (
             <ul className="flex flex-wrap gap-1.5">
-              {p.ports.map((port) => (
-                <li key={port}>
-                  <Tag>
-                    {port}
-                    {portService[port] ? ` ${portService[port]}?` : ''}
-                  </Tag>
-                </li>
-              ))}
+              {p.ports.map((port) => {
+                // An identified service is stated; otherwise the usual service of the port number, as a guess.
+                const known = p.port_services?.find((x) => x.port === port)
+                const label = known ? known.product || known.name : ''
+                return (
+                  <li key={port}>
+                    <Tag>
+                      {port}
+                      {label ? ` ${label}` : portService[port] ? ` ${portService[port]}?` : ''}
+                    </Tag>
+                  </li>
+                )
+              })}
             </ul>
           ),
         },
+        ...(p.services_checked_at
+          ? [{
+              term: 'Services on open ports',
+              value: !p.port_services || p.port_services.length === 0 ? (
+                'The service scan found nothing to report on the ports that are not web servers.'
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {p.port_services.map((svc) => (
+                    <li key={svc.port}>
+                      <span className="num font-mono font-medium">{svc.port}</span>{' '}
+                      <span>{[svc.product, svc.version].filter(Boolean).join(' ') || svc.name || 'not identified'}</span>
+                      {svc.name && svc.product && <span className="text-muted"> · {svc.name}{svc.tls ? ' over TLS' : ''}</span>}
+                      {svc.info && <span className="text-muted"> · {svc.info}</span>}
+                      {svc.scripts.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-[0.75rem] text-muted">What Nmap’s checks reported ({svc.scripts.length})</summary>
+                          <ul className="mt-1 flex flex-col gap-1.5">
+                            {svc.scripts.map((sc) => (
+                              <li key={sc.id}>
+                                <span className="font-mono text-[0.75rem] font-medium">{sc.id}</span>
+                                <pre className="mt-0.5 max-h-48 overflow-auto rounded-md border border-border bg-bg p-2 font-mono text-[0.75rem] whitespace-pre-wrap text-text">{sc.output}</pre>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ),
+            }]
+          : []),
         { term: 'Technologies', value: p.tech.length ? <span className="flex flex-wrap gap-1.5">{p.tech.map((t) => <Tag key={t}>{t}</Tag>)}</span> : p.http_checked_at ? 'None recognised' : '—' },
       ]}
     />
