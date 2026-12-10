@@ -13,10 +13,11 @@ import (
 )
 
 const assetGrowth = `-- name: AssetGrowth :many
-SELECT date_trunc('day', first_seen_at)::timestamptz AS day, count(*)::int AS total
-FROM assets
-WHERE type = 'subdomain' AND first_seen_at > now() - interval '30 days'
-  AND ($1::uuid IS NULL OR project_id = $1::uuid)
+SELECT date_trunc('day', a.first_seen_at)::timestamptz AS day, count(*)::int AS total
+FROM assets a LEFT JOIN scans s ON s.id = a.first_scan_id
+WHERE a.type = 'subdomain' AND a.first_seen_at > now() - interval '30 days'
+  AND NOT COALESCE(s.is_baseline, false)
+  AND ($1::uuid IS NULL OR a.project_id = $1::uuid)
 GROUP BY 1 ORDER BY 1
 `
 
@@ -25,6 +26,8 @@ type AssetGrowthRow struct {
 	Total int32
 }
 
+// Subdomains first seen per day. What a project's first scan finds is its starting point, not
+// something new, so those are left out.
 func (q *Queries) AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error) {
 	rows, err := q.db.Query(ctx, assetGrowth, projectID)
 	if err != nil {

@@ -468,6 +468,13 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   running, finished and early scans, both themes, 900 and 1440 px, opening a node, the button at rest
   and hovered. **Not verified:** against a real running scan; Safari and Firefox.
 
+- **2026-12-10, owner request — Overview chart:** "New subdomains per day" is a line with a filled
+  area in the accent colour over the last 30 days (days without discoveries are 0), with a crosshair
+  and value on hover or with the arrow keys, and the table view as before. Subdomains found by a
+  project's first scan are no longer counted (`AssetGrowth` joins the scan and leaves out baseline
+  scans). **Verified:** Go API test for the first-scan rule; the chart in Chrome with stand-in numbers,
+  both themes, empty state, hover, keyboard and table.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

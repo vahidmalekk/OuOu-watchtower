@@ -175,19 +175,59 @@ function DiscoveryActivity({ d, now }: { d: Dashboard; now: number }) {
   )
 }
 
-/** A small bar chart drawn with SVG attributes (no inline styles), with a table alternative. */
-function GrowthChart({ points }: { points: Dashboard['asset_growth'] }) {
+/** The last 30 days, one entry per day (UTC), with 0 for the days on which nothing new was found. */
+function dailySeries(points: Dashboard['asset_growth'], now: number): { day: string; total: number }[] {
+  const byDay = new Map(points.map((p) => [p.day, p.total]))
+  const out: { day: string; total: number }[] = []
+  const today = new Date(now)
+  for (let back = 29; back >= 0; back--) {
+    const day = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - back)).toISOString().slice(0, 10)
+    out.push({ day, total: byDay.get(day) ?? 0 })
+  }
+  return out
+}
+
+/** A round number at or above n, for the top of the value axis. */
+function niceCeil(n: number): number {
+  if (n <= 4) return 4
+  const pow = 10 ** Math.floor(Math.log10(n))
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * pow >= n) return m * pow
+  return 10 * pow
+}
+
+/**
+ * New subdomains per day as a line with a filled area, in the accent colour. Moving the pointer (or
+ * the arrow keys, once the chart has focus) reads off one day; the table view holds the same numbers.
+ */
+function GrowthChart({ points, now }: { points: Dashboard['asset_growth']; now: number }) {
   const [table, setTable] = useState(false)
-  const max = Math.max(1, ...points.map((p) => p.total))
-  const total = points.reduce((a, p) => a + p.total, 0)
-  const w = 560
-  const h = 140
-  const bw = points.length ? Math.min(40, (w - 8) / points.length - 4) : 0
+  const [hover, setHover] = useState<number | null>(null)
+  const series = dailySeries(points, now)
+  const total = series.reduce((a, p) => a + p.total, 0)
+  const max = Math.max(...series.map((p) => p.total))
+  const top = niceCeil(max)
+  const W = 560
+  const H = 168
+  const L = 34 // room for the value axis
+  const R = 12
+  const T = 12
+  const B = 24 // room for the day axis
+  const x = (i: number) => L + (i / (series.length - 1)) * (W - L - R)
+  const y = (v: number) => T + (1 - v / top) * (H - T - B)
+  const line = series.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join(' ')
+  const area = `${line} L${x(series.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`
+  const busiest = series.reduce((a, p) => (p.total > a.total ? p : a), { day: '', total: 0 })
+  const at = hover === null ? null : series[hover]
+  const ticks = [0, top / 2, top]
+  const dayTicks = [0, 7, 14, 21, 29]
+  const short = (day: string) => day.slice(5)
+  const pick = (clientX: number, box: DOMRect) => {
+    const px = ((clientX - box.left) / box.width) * W
+    setHover(Math.min(series.length - 1, Math.max(0, Math.round(((px - L) / (W - L - R)) * (series.length - 1)))))
+  }
   return (
-    <Card title="New subdomains per day" description="First-seen dates over the last 30 days" actions={points.length > 0 && <Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
-      {points.length === 0 ? (
-        <EmptyState icon={Radar} title="No subdomains discovered yet" />
-      ) : table ? (
+    <Card title="New subdomains per day" description="Subdomains first seen in the last 30 days, after each project's first scan" actions={<Button size="sm" variant="ghost" aria-pressed={table} onClick={() => setTable((t) => !t)}>{table ? 'Show chart' : 'Show as table'}</Button>}>
+      {table ? (
         <TableRegion label="New subdomains per day">
           <table className="w-full border-collapse">
             <thead>
@@ -197,7 +237,7 @@ function GrowthChart({ points }: { points: Dashboard['asset_growth'] }) {
               </tr>
             </thead>
             <tbody>
-              {points.map((p) => (
+              {[...series].reverse().map((p) => (
                 <tr key={p.day}>
                   <td className={td + ' num font-mono'}>{p.day}</td>
                   <td className={td + ' num font-mono'}>{p.total}</td>
@@ -208,23 +248,55 @@ function GrowthChart({ points }: { points: Dashboard['asset_growth'] }) {
         </TableRegion>
       ) : (
         <figure>
-          <svg viewBox={`0 0 ${w} ${h + 22}`} role="img" aria-label={`${total} subdomains first seen in the last 30 days, on ${points.length} day${points.length === 1 ? '' : 's'}; the busiest day had ${max}.`} className="h-auto w-full text-accent">
-            <line x1="0" y1={h} x2={w} y2={h} stroke="var(--border-strong)" strokeWidth="1" />
-            {points.map((p, i) => {
-              const bh = Math.max(2, (p.total / max) * (h - 18))
-              const x = 4 + i * ((w - 8) / points.length) + ((w - 8) / points.length - bw) / 2
-              return (
-                <g key={p.day}>
-                  <rect x={x} y={h - bh} width={bw} height={bh} rx="2" fill="currentColor" />
-                  <text x={x + bw / 2} y={h - bh - 5} textAnchor="middle" fontSize="11" fill="var(--text)" fontFamily="var(--font-mono)">{p.total}</text>
-                  {(points.length <= 10 || i === 0 || i === points.length - 1) && (
-                    <text x={x + bw / 2} y={h + 15} textAnchor="middle" fontSize="10" fill="var(--text-muted)" fontFamily="var(--font-mono)">{p.day.slice(5)}</text>
-                  )}
+          <svg
+            viewBox={`0 0 ${W} ${H}`}
+            role="img"
+            tabIndex={0}
+            aria-label={total === 0 ? 'No new subdomains in the last 30 days.' : `${total} new subdomain${total === 1 ? '' : 's'} in the last 30 days; the busiest day was ${busiest.day} with ${busiest.total}. Use the arrow keys to read single days.`}
+            className="h-auto w-full touch-none rounded-md"
+            onPointerMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
+            onPointerDown={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
+            onPointerLeave={() => setHover(null)}
+            onBlur={() => setHover(null)}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+              e.preventDefault()
+              setHover((h) => Math.min(series.length - 1, Math.max(0, (h ?? series.length - 1) + (e.key === 'ArrowRight' ? 1 : -1))))
+            }}
+          >
+            <defs>
+              <linearGradient id="wt-growth-area" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor="var(--accent)" stopOpacity="0.32" />
+                <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {ticks.map((t) => (
+              <g key={t}>
+                <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke={t === 0 ? 'var(--border-strong)' : 'var(--border)'} strokeWidth="1" strokeDasharray={t === 0 ? undefined : '2 4'} />
+                <text x={L - 6} y={y(t) + 3.5} textAnchor="end" fontSize="10" fill="var(--text-muted)" fontFamily="var(--font-mono)">{Number.isInteger(t) ? t : t.toFixed(1)}</text>
+              </g>
+            ))}
+            {dayTicks.map((i) => (
+              <text key={i} x={x(i)} y={H - 7} textAnchor={i === 0 ? 'start' : i === 29 ? 'end' : 'middle'} fontSize="10" fill="var(--text-muted)" fontFamily="var(--font-mono)">{short(series[i]?.day ?? '')}</text>
+            ))}
+            <path d={area} fill="url(#wt-growth-area)" />
+            <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+            {/* Where the series ends today. */}
+            {hover === null && <circle cx={x(series.length - 1)} cy={y(series[series.length - 1]?.total ?? 0)} r="4" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />}
+            {at && hover !== null && (
+              <g>
+                <line x1={x(hover)} x2={x(hover)} y1={T} y2={y(0)} stroke="var(--text-muted)" strokeWidth="1" />
+                <circle cx={x(hover)} cy={y(at.total)} r="4.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />
+                <g transform={`translate(${Math.min(W - R - 62, Math.max(L + 62, x(hover)))},${y(at.total) < T + 34 ? y(at.total) + 30 : y(at.total) - 14})`}>
+                  <rect x="-62" y="-13" width="124" height="20" rx="4" fill="var(--raised)" stroke="var(--border-strong)" />
+                  <text x="0" y="1" textAnchor="middle" fontSize="10.5" fill="var(--text)" fontFamily="var(--font-mono)">{at.day} · {at.total} new</text>
                 </g>
-              )
-            })}
+              </g>
+            )}
           </svg>
-          <figcaption className="mt-1 text-[0.75rem] text-muted">{total} in total. The first scan of a project counts as that day&rsquo;s discoveries.</figcaption>
+          <figcaption className="mt-1 text-[0.75rem] text-muted" aria-live="polite">
+            {total === 0 ? 'Nothing new in the last 30 days.' : `${total} in total; the busiest day was ${busiest.day} with ${busiest.total}.`} A project&rsquo;s first scan is its starting point and is not counted.
+          </figcaption>
         </figure>
       )}
     </Card>
@@ -325,7 +397,7 @@ export function OverviewPage() {
           </div>
 
           <div className="grid items-start gap-6 xl:grid-cols-[3fr_2fr]">
-            {d ? <GrowthChart points={d.asset_growth} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
+            {d ? <GrowthChart points={d.asset_growth} now={now} /> : <Card><Skeleton className="h-32 w-full" /></Card>}
             <Card title="Discovery sources" description="How many subdomains each tool has found">
               {!d ? (
                 <Skeleton className="h-20 w-full" />

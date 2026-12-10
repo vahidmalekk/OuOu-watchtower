@@ -130,10 +130,13 @@ WHERE (sqlc.narg(project_id)::uuid IS NULL OR project_id = sqlc.narg(project_id)
 GROUP BY type, status, verification, scope_status;
 
 -- name: AssetGrowth :many
-SELECT date_trunc('day', first_seen_at)::timestamptz AS day, count(*)::int AS total
-FROM assets
-WHERE type = 'subdomain' AND first_seen_at > now() - interval '30 days'
-  AND (sqlc.narg(project_id)::uuid IS NULL OR project_id = sqlc.narg(project_id)::uuid)
+-- Subdomains first seen per day. What a project's first scan finds is its starting point, not
+-- something new, so those are left out.
+SELECT date_trunc('day', a.first_seen_at)::timestamptz AS day, count(*)::int AS total
+FROM assets a LEFT JOIN scans s ON s.id = a.first_scan_id
+WHERE a.type = 'subdomain' AND a.first_seen_at > now() - interval '30 days'
+  AND NOT COALESCE(s.is_baseline, false)
+  AND (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
 GROUP BY 1 ORDER BY 1;
 
 -- name: SourceDistribution :many

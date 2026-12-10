@@ -1398,3 +1398,51 @@ func TestWorkerSettings(t *testing.T) {
 	e.client().want(401, "GET", "/api/v1/workers/settings", nil)
 	e.client().want(401, "PUT", "/api/v1/workers/settings", full(nil))
 }
+
+func TestNewSubdomainsChartLeavesOutTheFirstScan(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := e.setupAdmin()
+	ctx := context.Background()
+	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Growth", "targets": []map[string]any{{"value": "growth.example"}}}).json(t)["id"].(string)
+	scan := func(baseline bool) string {
+		t.Helper()
+		var id string
+		if err := e.pool.QueryRow(ctx, `INSERT INTO scans (id, project_id, trigger, state, is_baseline, timeout_seconds, max_attempts, finished_at)
+			VALUES (gen_random_uuid(), $1, 'manual', 'COMPLETED', $2, 60, 1, now()) RETURNING id::text`, pid, baseline).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	asset := func(host string, firstScan *string, typ string) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, `INSERT INTO assets (id, project_id, type, value, root_domain, scope_status, first_scan_id)
+			VALUES (gen_random_uuid(), $1, $2, $3, 'growth.example', 'in_scope', $4::uuid)`, pid, typ, host, firstScan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, later := scan(true), scan(false)
+	// Found by the project's first scan: the starting point, not something new.
+	for _, h := range []string{"www", "mail", "api"} {
+		asset(h+".growth.example", &first, "subdomain")
+	}
+	// Found afterwards: new.
+	asset("new1.growth.example", &later, "subdomain")
+	asset("new2.growth.example", &later, "subdomain")
+	asset("203.0.113.7", &later, "ip_address") // not a subdomain
+	var out struct {
+		Growth []struct {
+			Day   string `json:"day"`
+			Total int    `json:"total"`
+		} `json:"asset_growth"`
+	}
+	if err := json.Unmarshal(admin.want(200, "GET", "/api/v1/dashboard", nil).body, &out); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, g := range out.Growth {
+		total += g.Total
+	}
+	if len(out.Growth) != 1 || total != 2 || out.Growth[0].Day != time.Now().UTC().Format("2006-01-02") {
+		t.Errorf("new subdomains per day = %+v; want the 2 found after the first scan, today", out.Growth)
+	}
+}
