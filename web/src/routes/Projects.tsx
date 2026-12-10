@@ -162,9 +162,27 @@ function intervalSeconds(f: Form): number | null {
   return Number(f.schedule)
 }
 
-/** What the project is permitted to do follows from the tools that are ticked. */
-function levelOf(tools: Record<string, boolean>, meta: Meta): number {
-  return Math.max(0, ...meta.tools.filter((t) => tools[t.id]).map((t) => t.intrusiveness))
+/** Whether a target line is an IP address or an address range rather than a hostname. */
+function isAddressTarget(line: string): boolean {
+  const v = line.trim()
+  return /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(v) || (v.includes(':') && /^[0-9a-f:.]+(\/\d{1,3})?$/i.test(v))
+}
+
+/** Which kinds of target the project has: hostnames, addresses, or both. */
+function targetKinds(targetLines: string[]): { names: boolean; addresses: boolean } {
+  return { names: targetLines.some((l) => !isAddressTarget(l)), addresses: targetLines.some(isAddressTarget) }
+}
+
+type MetaTool = Meta['tools'][number]
+
+/** A tool is offered when the project has the kind of target it works on. */
+function applies(t: MetaTool, kinds: { names: boolean; addresses: boolean }): boolean {
+  return t.targets === 'names' ? kinds.names : t.targets === 'addresses' ? kinds.addresses : true
+}
+
+/** What the project is permitted to do follows from the tools that are ticked (of those that apply). */
+function levelOf(tools: Record<string, boolean>, meta: Meta, kinds: { names: boolean; addresses: boolean }): number {
+  return Math.max(0, ...meta.tools.filter((t) => tools[t.id] && applies(t, kinds)).map((t) => t.intrusiveness))
 }
 
 const levelText = ['Passive only', 'Passive sources and DNS resolution', 'Passive sources, DNS resolution, HTTP probing and port scanning', 'Passive sources, DNS resolution, HTTP probing, port scanning and vulnerability checks']
@@ -234,7 +252,11 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const channels = useQuery({ queryKey: ['channels'], queryFn: () => api<Page<Channel>>('GET', '/notification-channels') })
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }))
-  const level = levelOf(f.tools, meta)
+  const kinds = targetKinds(lines(f.targets))
+  // A project of addresses alone has nothing to do with subdomains: only the tools that work on addresses are shown.
+  const addressesOnly = kinds.addresses && !kinds.names
+  const shownTools = meta.tools.filter((t) => applies(t, kinds))
+  const level = levelOf(f.tools, meta, kinds)
   // Nuclei checks the web servers httpx finds, so the two go together.
   const toggleTool = (id: string, on: boolean) =>
     setF((x) => {
@@ -264,7 +286,7 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
     tags: lines(f.tags),
     timezone: f.timezone,
     status: f.status,
-    max_intrusiveness: levelOf(f.tools, meta),
+    max_intrusiveness: levelOf(f.tools, meta, kinds),
     scan_interval_seconds: intervalSeconds(f),
     inactive_after_misses: Number(f.misses),
     notify_baseline: f.notifyBaseline,
@@ -308,12 +330,16 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
           const badT = res.targets.filter((x) => !x.ok)
           const badE = res.exclusions.filter((x) => !x.ok)
           if (badT.length) errs.targets = `${badT.length} target${badT.length === 1 ? ' is' : 's are'} not valid — see the list below.`
+          // A new project of addresses alone starts with the two tools that can scan an address ticked.
+          else if (!project && addressesOnly && !f.tools.naabu && !f.tools.httpx) setF((x) => ({ ...x, tools: { ...x.tools, naabu: true, httpx: true } }))
           if (badE.length) errs.exclusions = `${badE.length} exclusion${badE.length === 1 ? ' is' : 's are'} not valid — see the list below.`
         }
       }
     }
-    if (step === 2 && !Object.values(f.tools).some(Boolean)) {
-      errs.tools = 'Tick at least one tool.'
+    if (step === 2) {
+      if (!shownTools.some((t) => f.tools[t.id])) errs.tools = 'Tick at least one tool.'
+      // An address has no DNS to look at: the only way to learn anything about it is to connect to it.
+      else if (addressesOnly && !f.tools.naabu && !f.tools.httpx) errs.tools = 'IP addresses can only be scanned by connecting to them: tick the port scan (naabu) or the HTTP probe (httpx).'
     }
     if (step === 3) {
       const secs = intervalSeconds(f)
@@ -521,12 +547,17 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
               ) : (
                 <p className="text-[0.8125rem]"><span className="font-medium">This project will use:</span> {(levelText[level] ?? '').toLowerCase()}.</p>
               )}
-              {meta.modules.map((m) => (
+              {addressesOnly && (
+                <Alert tone="info" title="This project has only IP address targets">
+                  Subdomain discovery and the DNS tools are not shown: they need a domain. The addresses are scanned directly — open ports, web pages, screenshots and, if you tick it, vulnerability checks — and reverse DNS looks up the hostname each address points back to.
+                </Alert>
+              )}
+              {meta.modules.filter((m) => shownTools.some((t) => t.module === m.id)).map((m) => (
                 <fieldset key={m.id} className="rounded-md border border-border p-4">
                   <legend className="px-1 text-[0.8125rem] font-semibold">{m.name}</legend>
-                  <p className="mb-3 text-[0.8125rem] text-muted">{m.description}</p>
+                  <p className="mb-3 text-[0.8125rem] text-muted">{addressesOnly && m.id === 'dns-resolve' ? 'Looks up the hostname each scanned address points back to.' : m.description}</p>
                   <div className="flex flex-col gap-3">
-                    {meta.tools.filter((t) => t.module === m.id).map((t) => {
+                    {shownTools.filter((t) => t.module === m.id).map((t) => {
                       return (
                         <CheckField
                           key={t.id}
@@ -655,7 +686,7 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
                   { term: 'Targets', value: <span className="font-mono whitespace-pre-wrap">{lines(f.targets).join('\n')}</span> },
                   { term: 'Excluded', value: lines(f.exclusions).length ? <span className="font-mono whitespace-pre-wrap">{lines(f.exclusions).join('\n')}</span> : 'None' },
                   { term: 'Permitted', value: levelText[level] ?? '' },
-                  { term: 'Tools', value: meta.tools.filter((t) => f.tools[t.id]).map((t) => t.name).join(', ') || 'None' },
+                  { term: 'Tools', value: shownTools.filter((t) => f.tools[t.id]).map((t) => t.name).join(', ') || 'None' },
                   { term: 'Schedule', value: interval(secs) },
                   { term: 'Inactive after', value: `${f.misses} consecutive negative checks` },
                   { term: 'Notifications', value: `${applying.length} channel${applying.length === 1 ? '' : 's'}${f.notifyBaseline ? ', including the first scan' : ', not for the first scan'}` },

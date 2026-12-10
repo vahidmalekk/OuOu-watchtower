@@ -36,6 +36,7 @@ var amassDescriptor = Descriptor{
 	PinnedVersion:  "4.2.0",
 	License:        "Apache-2.0",
 	Homepage:       "https://github.com/owasp-amass/amass",
+	Targets:        TargetsNames,
 	DefaultEnabled: true,
 	DisableEffect:  "Names that only Amass's data sources know are no longer found. Subfinder and crt.sh keep running.",
 	Options: []Option{

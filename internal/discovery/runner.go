@@ -348,6 +348,10 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	naabu, _ := tools.Lookup("naabu")
 	httpx, _ := tools.Lookup("httpx")
 	add("ports", naabu, "scan open ports")
+	// Address targets only: which hostname does each address claim to be?
+	if ptr, ok := tools.Lookup("dnsx-ptr"); ok && hasAddrs {
+		add("ptr", ptr, "reverse lookup of addresses")
+	}
 	add("http", httpx, "probe HTTP")
 	vh, _ := tools.Lookup("vhost")
 	if len(hosts) > 0 { // there is no name to try without a domain
@@ -501,6 +505,12 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 		if ctx.Err() == nil && p.state == "PENDING" {
 			x.step(ctx, "Scanning open ports")
 			x.runPorts(ctx, p)
+		}
+	}
+	for _, p := range byKind("ptr") {
+		if ctx.Err() == nil && p.state == "PENDING" {
+			x.step(ctx, "Looking up the names of addresses")
+			x.runPTR(ctx, p)
 		}
 	}
 	for _, p := range byKind("http") {
@@ -2701,6 +2711,98 @@ func (x *run) addressHost(ctx context.Context, ip, tool string, target bool) (db
 		return db.Asset{}, err
 	}
 	return a, nil
+}
+
+// runPTR asks DNS which hostname each address host claims to be. It applies to address targets only:
+// for a hostname the forward lookup already says where it points. A name found this way is recorded
+// and related to its address; whether it may be scanned is decided by the project's scope like for
+// any other name, so in a project of addresses alone it is listed as out of scope.
+func (x *run) runPTR(ctx context.Context, p *plan) {
+	rows, err := x.probeHosts(ctx)
+	if err != nil {
+		x.finish(ctx, p, "FAILED", tools.Result{ExitCode: -1, Err: err}, 0, 0, "")
+		return
+	}
+	byIP := map[string]db.ListProbeHostsRow{}
+	var addrs []string
+	for _, r := range rows {
+		if r.Type == "ip_address" {
+			byIP[r.Value] = r
+			addrs = append(addrs, r.Value)
+		}
+	}
+	if len(addrs) == 0 {
+		x.finish(ctx, p, "COMPLETED", tools.Result{}, 0, 0, "No address to look up: none of the address targets is a host yet (nothing answered the port scan).")
+		return
+	}
+	names := map[string][]string{}
+	x.runToolT(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxPTRInvocation(x.Cfg.BinDir, dir, addrs, x.cfg["dnsx-ptr"])
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		if _, asked := byIP[f.Host]; !asked {
+			return false
+		}
+		var found []string
+		for _, raw := range f.Records["PTR"] {
+			if h, err := scope.CanonicalHost(raw); err == nil {
+				found = append(found, h)
+			}
+		}
+		if len(found) == 0 {
+			return false
+		}
+		sort.Strings(found)
+		x.mu.Lock()
+		names[f.Host] = found
+		x.mu.Unlock()
+		return true
+	}, func(state *string, res tools.Result) string {
+		n := 0
+		for _, l := range names {
+			n += len(l)
+		}
+		return fmt.Sprintf("%d address(es) asked; %d of them have a name (%d name(s) in all).", len(addrs), len(names), n)
+	})
+	// A name that was returned is evidence whether or not the run ended cleanly.
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, ip := range addrs {
+		list := names[ip]
+		if len(list) == 0 {
+			continue
+		}
+		row := byIP[ip]
+		addr, err := x.Q.GetAssetByKey(ctx, db.GetAssetByKeyParams{ProjectID: x.project.ID, Type: "ip_address", Value: ip})
+		if err != nil {
+			continue
+		}
+		x.mergeAttributes(ctx, addr, map[string]any{"ptr": list})
+		x.observe(ctx, p, addr, map[string]any{"ptr": list})
+		for _, name := range list {
+			sc := x.scope.ClassifyHost(name)
+			a, isNew, err := x.ensureAsset(ctx, typeOf(name), name, sc, nil, false)
+			if err != nil {
+				x.log.Error("could not store asset", "error", err.Error())
+				continue
+			}
+			_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: a.ID, ToolID: p.tool, Provider: "ptr"})
+			_ = x.Q.UpsertRelationship(ctx, db.UpsertRelationshipParams{FromAssetID: row.ID, ToAssetID: a.ID, Type: "ptr_to"})
+			x.count("ptr_names", 1)
+			if !isNew || sc == scope.Excluded {
+				continue
+			}
+			sev := "low" // a name outside the scope is worth knowing, not worth an alarm
+			if sc == scope.InScope {
+				sev = "medium"
+			}
+			x.event(ctx, "ASSET_DISCOVERED", sev, &a, fmt.Sprintf("New hostname %s — reverse DNS (PTR) of %s", name, ip), nil,
+				map[string]any{"type": a.Type, "value": name, "scope_status": sc, "address": ip}, map[string]any{"module": p.module, "tool": p.tool}, "")
+		}
+	}
 }
 
 func serviceHint(port int32) string {

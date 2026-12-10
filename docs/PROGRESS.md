@@ -495,6 +495,14 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   says what to switch on. **Verified:** Go tests (address-only project over two scans, mixed project,
   range expansion with exclusions). IPv6 targets are not scanned (stated in a warning).
 
+- **2026-12-10, owner request — address projects:** tool descriptors carry `targets` ("names",
+  "addresses" or both); the project form offers only the tools that fit the targets and, for a new
+  project of addresses alone, ticks the port scan and HTTP probe. New tool `dnsx-ptr` (reverse DNS,
+  level 1, shares dnsx's settings): after the port scan it looks up the PTR record of every address
+  host; names are stored on the address (`ptr` attribute), as assets classified by the project's scope
+  and related with `ptr_to`. Observed with dnsx 1.3.1 against public resolvers before writing the
+  parser. **Verified:** Go tests (adapter, pipeline). **Not verified:** the form in a browser test.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

@@ -28,6 +28,7 @@ var subfinderDescriptor = Descriptor{
 	PinnedVersion:   "2.17.0",
 	License:         "MIT",
 	Homepage:        "https://github.com/projectdiscovery/subfinder",
+	Targets:        TargetsNames,
 	DefaultEnabled:  true,
 	DisableEffect:   "Passive subdomain discovery stops. New subdomains are then only found by DNS brute force, if that tool is enabled.",
 	Options: []Option{

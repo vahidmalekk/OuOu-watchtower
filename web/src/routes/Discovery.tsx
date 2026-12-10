@@ -948,6 +948,7 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
               { term: 'Last verified', value: d.asset.last_verified_at ? `${utc(d.asset.last_verified_at)} UTC` : 'never', mono: true },
               ...(d.asset.missed_checks > 0 ? [{ term: 'Missed checks', value: String(d.asset.missed_checks), mono: true }] : []),
               ...(d.asset.attributes.wildcard_match ? [{ term: 'Note', value: 'Resolves to its zone’s wildcard answer. It is kept because an outside source (certificate logs or passive DNS) reported the name; guessed names that only match the wildcard are discarded.' }] : []),
+              ...(Array.isArray(d.asset.attributes.ptr) && d.asset.attributes.ptr.length > 0 ? [{ term: 'Reverse DNS (PTR)', value: (d.asset.attributes.ptr as unknown[]).filter((x): x is string => typeof x === 'string').join(', '), mono: true }] : []),
               ...(d.asset.attributes.wildcard_dns ? [{ term: 'Note', value: 'This zone answers for any name (wildcard DNS).' }] : []),
             ]}
           />
@@ -1033,7 +1034,7 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
 }
 
 export function AssetsPage() {
-  const [f, setF] = useUrlFilters({ q: '', project_id: '', type: 'subdomain', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' })
+  const [f, setF] = useUrlFilters({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' })
   const facets = useQuery({ queryKey: ['asset-services', f.project_id], queryFn: () => api<{ items: { name: string; hosts: number }[] }>('GET', `/assets/services${f.project_id ? `?project_id=${f.project_id}` : ''}`), refetchInterval: 30_000 })
   const [port, setPort] = useState(f.port)
   const [code, setCode] = useState(f.http_status)
@@ -1084,7 +1085,7 @@ export function AssetsPage() {
   // DNS records get their own column (type and value) instead of being squeezed into the asset name.
   const showRecord = f.type === 'dns_record' || (f.type === '' && rows.some((a) => a.type === 'dns_record'))
   // Hostnames, and addresses (an address that is a target of its own is probed like a hostname).
-  const showHost = f.type === '' || f.type === 'subdomain' || f.type === 'root_domain' || f.type === 'ip_address'
+  const showHost = f.type === '' || f.type === 'host' || f.type === 'subdomain' || f.type === 'root_domain' || f.type === 'ip_address'
   return (
     <>
       <PageHeader
@@ -1103,11 +1104,11 @@ export function AssetsPage() {
             <TextField label="Search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Part of a hostname or record, or an exact IP address" mono />
           </div>
           <ProjectSelect value={f.project_id} onChange={(v) => setF({ project_id: v })} />
-          {sel('Type', 'type', [['', 'All types'], ['subdomain', 'Subdomains'], ['root_domain', 'Root domains'], ['dns_record', 'DNS records'], ['ip_address', 'IP addresses']])}
+          {sel('Type', 'type', [['host', 'Hosts — hostnames and scanned IP addresses'], ['', 'All types'], ['subdomain', 'Subdomains'], ['root_domain', 'Root domains'], ['dns_record', 'DNS records'], ['ip_address', 'IP addresses']])}
           {sel('Status', 'status', [['', 'Active and inactive'], ['active', 'Active'], ['inactive', 'Inactive']])}
           {sel('Verification', 'verification', [['', 'Verified and unverified'], ['verified', 'Verified by DNS'], ['unverified', 'Unverified']])}
           {sel('Scope', 'scope', [['in_scope', 'In scope — your authorized targets'], ['out_of_scope', 'Out of scope — third parties your names point to'], ['excluded', 'Excluded by you'], ['all', 'Any scope']])}
-          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx'], ['vhost', 'Virtual host scan']])}
+          {sel('Found by', 'tool', [['', 'Any tool'], ['subfinder', 'Subfinder'], ['crtsh', 'crt.sh'], ['wayback', 'Wayback Machine'], ['amass', 'Amass'], ['dnsx-bruteforce', 'dnsx brute force'], ['dnsx', 'dnsx'], ['dnsx-ptr', 'Reverse DNS (PTR)'], ['naabu', 'Port scan (address ranges)'], ['vhost', 'Virtual host scan']])}
           {sel('First seen', 'new_within_hours', [['', 'Any time'], ['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']])}
           <SelectField label="Technology or service" value={f.service} onChange={(e) => setF({ service: e.target.value })} hint={facets.data && facets.data.items.length === 0 ? 'Filled in once hosts have been probed.' : undefined}>
             <option value="">Any</option>
@@ -1123,7 +1124,7 @@ export function AssetsPage() {
           <TextField label="HTTP status code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. 200, 5xx or 30[12]" hint="A code (404), a class (4xx), or a regular expression over the three digits: 30[12], 200|404, 4.. , 5\d\d." mono />
           <TextField label="Open port" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="e.g. 5432" mono />
           <div className="flex items-end">
-            <Button disabled={active === 0} onClick={() => { setSearch(''); setPort(''); setCode(''); setF({ q: '', project_id: '', type: 'subdomain', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' }) }}>
+            <Button disabled={active === 0} onClick={() => { setSearch(''); setPort(''); setCode(''); setF({ q: '', project_id: '', type: 'host', status: '', verification: '', scope: 'in_scope', tool: '', new_within_hours: '', service: '', cdn: '', http: '', http_status: '', port: '' }) }}>
               Reset filters
             </Button>
           </div>
@@ -1150,7 +1151,7 @@ export function AssetsPage() {
                     {showHost && <th scope="col" className={th}>IP address</th>}
                     {showHost && <th scope="col" className={th}>HTTP</th>}
                     {showHost && <th scope="col" className={th}>Open ports</th>}
-                    {f.type === '' && <th scope="col" className={th}>Type</th>}
+                    {(f.type === '' || f.type === 'host') && <th scope="col" className={th}>Type</th>}
                     <th scope="col" className={th}>Status</th>
                     <th scope="col" className={th}>Verification</th>
                     <th scope="col" className={th}>Scope</th>
@@ -1165,6 +1166,10 @@ export function AssetsPage() {
                           {a.type === 'dns_record' && typeof a.attributes.host === 'string' ? a.attributes.host : a.value}
                         </button>
                         <OpenHostLink a={a} compact />
+                        {/* What reverse DNS says this address is called. */}
+                        {a.type === 'ip_address' && Array.isArray(a.attributes.ptr) && a.attributes.ptr.length > 0 && (
+                          <span className="block font-mono text-[0.75rem] [overflow-wrap:anywhere] text-muted">PTR: {(a.attributes.ptr as unknown[]).filter((x): x is string => typeof x === 'string').join(', ')}</span>
+                        )}
                         {!f.project_id && <span className="block text-[0.75rem] text-muted">{a.project_name}</span>}
                       </th>
                       {showRecord && (
@@ -1191,7 +1196,7 @@ export function AssetsPage() {
                       {showHost && a.scope_status === 'in_scope' && <td className={td + ' whitespace-nowrap'}><AddressCell p={a.profile} /></td>}
                       {showHost && a.scope_status === 'in_scope' && <td className={td}><HttpCell p={a.profile} /></td>}
                       {showHost && a.scope_status === 'in_scope' && <td className={td + ' max-w-44'}><PortsCell p={a.profile} /></td>}
-                      {f.type === '' && <td className={td + ' whitespace-nowrap'}>{assetTypeLabels[a.type] ?? a.type}</td>}
+                      {(f.type === '' || f.type === 'host') && <td className={td + ' whitespace-nowrap'}>{assetTypeLabels[a.type] ?? a.type}</td>}
                       <td className={td}><StatusBadge status={a.status} /></td>
                       <td className={td}><StatusBadge status={a.verification} /></td>
                       <td className={td}><StatusBadge status={a.scope_status} /></td>

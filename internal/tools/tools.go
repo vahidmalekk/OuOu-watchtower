@@ -89,11 +89,14 @@ type Descriptor struct {
 	Options         []Option `json:"options"`
 	// SharesConfigWith names another tool whose settings this one also uses (same binary).
 	SharesConfigWith string `json:"shares_config_with,omitempty"`
+	// Targets says what kind of target the tool works on: "names" (it needs a domain), "addresses"
+	// (it only applies to IP address and range targets) or "" (both).
+	Targets string `json:"targets,omitempty"`
 }
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.

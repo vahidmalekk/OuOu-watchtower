@@ -177,6 +177,14 @@ probe ticked):
 - A project with only addresses runs no subdomain or DNS tool. Addresses are scanned over IPv4; the
   limit of hosts per scan (Workers → Usage limits) also bounds how many addresses of a range are scanned.
 
+**Reverse DNS (PTR).** For address targets the scan also asks DNS which hostname each scanned address
+points back to. The names are shown with the address (in the table and in its detail view) and listed
+as assets of their own. In a project of addresses alone they are *out of scope*: they are not scanned,
+and "Scan this" on such a name adds it to the project if it is yours.
+
+**The project form** shows only the tools that fit the targets: with addresses alone, the subdomain
+and DNS tools are hidden and the port scan and HTTP probe start ticked.
+
 Find them under Assets with **Type → IP address**. An address that one of your hostnames merely
 resolves to is listed there too, as out of scope: it is not probed on its own unless you add it as a
 target.

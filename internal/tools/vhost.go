@@ -14,6 +14,7 @@ var vhostDescriptor = Descriptor{
 	PinnedVersion:  "built-in",
 	License:        "Apache-2.0 (part of Watchtower)",
 	Homepage:       "https://github.com/vahidmalekk/OuOu-watchtower",
+	Targets:        TargetsNames,
 	DefaultEnabled: true,
 	DisableEffect:  "Sites that are only reachable by name on a known address, and origin servers reachable around their CDN, are no longer found. Results already stored stay until the hosts are deleted.",
 	Options: []Option{

@@ -33,6 +33,7 @@ var crtshDescriptor = Descriptor{
 	PinnedVersion:  "built-in",
 	License:        "Public web service (no software distributed)",
 	Homepage:       "https://crt.sh",
+	Targets:        TargetsNames,
 	DefaultEnabled: true,
 	DisableEffect:  "Certificate names are then only collected through Subfinder's own crt.sh source, which gives up sooner when the service is slow.",
 	Options: []Option{

@@ -550,7 +550,8 @@ export interface WorkerInfo {
 
 export interface Meta {
   modules: { id: string; name: string; description: string }[]
-  tools: { id: string; name: string; module: string; description: string; intrusiveness: number; default_enabled: boolean }[]
+  /** targets: 'names' (the tool needs a domain), 'addresses' (IP and range targets only) or '' (both). */
+  tools: { id: string; name: string; module: string; description: string; intrusiveness: number; default_enabled: boolean; targets: string }[]
   event_types: string[]
   default_event_types: string[]
   severities: string[]

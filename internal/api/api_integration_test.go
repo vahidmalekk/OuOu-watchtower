@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -820,7 +821,7 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 
 	// --- tools: settings are validated against the schema; there is no way to pass raw arguments ---
 	toolsList := admin.want(200, "GET", "/api/v1/tools", nil).json(t)["items"].([]any)
-	if len(toolsList) != 11 || toolsList[0].(map[string]any)["health"] != "unknown" {
+	if len(toolsList) != 12 || toolsList[0].(map[string]any)["health"] != "unknown" {
 		t.Errorf("tools: %d, first health %v (no worker is running in this test)", len(toolsList), toolsList[0].(map[string]any)["health"])
 	}
 	for _, cfg := range []map[string]any{{"threads": 99999}, {"extra_args": "--output /etc/cron.d/x"}, {"resolvers": []string{"8.8.8.8; id"}}, {"resolvers": []string{"-r"}}, {"rate_limit": "fast"}} {
@@ -1463,4 +1464,64 @@ func TestNewSubdomainsChartLeavesOutTheFirstScan(t *testing.T) {
 	if ps := out.Growth[0].Projects; len(ps) != 2 || ps[0].Name != "Growth" || ps[0].Total != 2 || ps[1].Name != "Second" || ps[1].Total != 1 {
 		t.Errorf("projects of the day = %+v; want Growth 2, then Second 1", out.Growth[0].Projects)
 	}
+}
+
+func TestAssetListShowsAddressHostsWithHostnames(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := e.setupAdmin()
+	ctx := context.Background()
+	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Hosts", "targets": []map[string]any{{"value": "hosts.example"}, {"value": "203.0.113.50"}}}).json(t)["id"].(string)
+	add := func(typ, value, scope string, profile bool) {
+		t.Helper()
+		var id string
+		if err := e.pool.QueryRow(ctx, `INSERT INTO assets (id, project_id, type, value, root_domain, scope_status, verification)
+			VALUES (gen_random_uuid(), $1, $2, $3, '', $4, 'verified') RETURNING id::text`, pid, typ, value, scope).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if profile {
+			if _, err := e.pool.Exec(ctx, `INSERT INTO host_profiles (asset_id, project_id, ips, ports, ports_checked_at) VALUES ($1::uuid, $2, ARRAY[$3], '{22}', now())`, id, pid, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("subdomain", "www.hosts.example", "in_scope", false)
+	add("ip_address", "203.0.113.50", "in_scope", true)       // an address target: a host of its own
+	add("ip_address", "198.51.100.9", "out_of_scope", false)  // merely what a hostname resolves to
+	add("dns_record", "www.hosts.example A 198.51.100.9", "in_scope", false)
+	values := func(path string) string {
+		t.Helper()
+		var out struct {
+			Items []struct {
+				Value   string `json:"value"`
+				Profile *struct {
+					Ports []int `json:"ports"`
+				} `json:"profile"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(admin.want(200, "GET", path, nil).body, &out); err != nil {
+			t.Fatal(err)
+		}
+		var v []string
+		for _, i := range out.Items {
+			s := i.Value
+			if i.Profile != nil && len(i.Profile.Ports) > 0 {
+				s += fmt.Sprintf(" ports=%v", i.Profile.Ports)
+			}
+			v = append(v, s)
+		}
+		sort.Strings(v)
+		return strings.Join(v, "; ")
+	}
+	// What the Assets page asks for by default: hostnames and scanned addresses together, with the open ports.
+	if got := values("/api/v1/assets?project_id=" + pid + "&type=host&scope=in_scope"); got != "203.0.113.50 ports=[22]; www.hosts.example" {
+		t.Errorf("hosts = %q", got)
+	}
+	// An address that is only a DNS answer is not a host.
+	if got := values("/api/v1/assets?project_id=" + pid + "&type=host"); strings.Contains(got, "198.51.100.9") || strings.Contains(got, " A ") {
+		t.Errorf("type=host lists things that are not hosts: %q", got)
+	}
+	if got := values("/api/v1/assets?project_id=" + pid + "&type=subdomain"); got != "www.hosts.example" {
+		t.Errorf("subdomains = %q", got)
+	}
+	admin.want(400, "GET", "/api/v1/assets?type=everything", nil)
 }

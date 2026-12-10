@@ -1877,6 +1877,7 @@ func TestProjectOfAddressesIsScannedWithoutDNS(t *testing.T) {
 	// One single address and one small range, the way a user enters "203.0.113.50" and "198.51.100.0/29".
 	p := h.addressProject("Addrs", 2, map[string]string{"203.0.113.50": "ip_address", "198.51.100.0/29": "cidr"},
 		map[string]bool{"subfinder": false, "crtsh": false, "wayback": false, "amass": false, "dnsx": false, "dnsx-bruteforce": false, "vhost": false, "nuclei": false, "screenshot": false})
+	os.Remove(filepath.Join(h.bin, "dnsx.argv"))
 	testdb.Put(t, h.bin, "naabu.jsonl", strings.Join([]string{
 		`{"ip":"203.0.113.50","port":8080,"protocol":"tcp"}`,
 		`{"ip":"198.51.100.2","port":22,"protocol":"tcp"}`,
@@ -1887,17 +1888,49 @@ func TestProjectOfAddressesIsScannedWithoutDNS(t *testing.T) {
 		`{"input":"203.0.113.50:8080","url":"http://203.0.113.50:8080","status_code":200,"title":"Test page","webserver":"nginx","failed":false}`,
 		`{"input":"198.51.100.2","url":"https://198.51.100.2","status_code":403,"title":"Forbidden","failed":false}`,
 	}, "\n")+"\n")
+	// What reverse DNS says about the two addresses that will turn out to be hosts.
+	testdb.Put(t, h.bin, "records.jsonl", `{"host":"203.0.113.50","ptr":["srv1.hoster.example."],"status_code":"NOERROR"}`+"\n"+
+		`{"host":"198.51.100.2","ptr":["mail.corp.example","Second.Corp.Example"],"status_code":"NOERROR"}`+"\n"+
+		`{"host":"198.51.100.3","ptr":["never-a-host.example"],"status_code":"NOERROR"}`+"\n")
 	s := h.scan(p.ID)
 	if s.State != "COMPLETED" {
 		t.Fatalf("scan: %s %s %s\n%s", s.State, s.Error, s.Stats, h.logs)
 	}
-	// No name is involved, so no DNS tool runs: only the port scan and the HTTP probe.
+	// No subdomain or resolution step runs: the port scan, the reverse lookup and the HTTP probe.
 	ex := h.execs(s.ID)
-	if len(ex) != 2 || ex["naabu:scan open ports"].State != "COMPLETED" || ex["httpx:probe HTTP"].State != "COMPLETED" {
+	if len(ex) != 3 || ex["naabu:scan open ports"].State != "COMPLETED" || ex["httpx:probe HTTP"].State != "COMPLETED" {
 		t.Fatalf("executions: %+v", ex)
 	}
-	if _, err := os.Stat(filepath.Join(h.bin, "dnsx.argv")); err == nil {
-		t.Error("a project of addresses must not run any DNS query")
+	// The only DNS query is the reverse lookup, and only of the addresses that are hosts.
+	argv, _ := os.ReadFile(filepath.Join(h.bin, "dnsx.argv"))
+	if lines := strings.Split(strings.TrimSpace(string(argv)), "\n"); len(lines) != 1 || !strings.HasSuffix(lines[0], " -ptr") {
+		t.Errorf("DNS queries of a project of addresses: %q", argv)
+	}
+	ptr := ex["dnsx-ptr:reverse lookup of addresses"]
+	if ptr.State != "COMPLETED" || ptr.Findings != 2 || !strings.Contains(ptr.Detail, "2 address(es) asked; 2 of them have a name (3 name(s) in all)") {
+		t.Errorf("reverse lookup: %+v", ptr)
+	}
+	// The names are recorded with their address, out of scope (the project's scope is the addresses).
+	names := h.assets(p.ID, "subdomain")
+	for _, n := range []string{"srv1.hoster.example", "mail.corp.example", "second.corp.example"} {
+		if a, ok := names[n]; !ok || a.ScopeStatus != "out_of_scope" {
+			t.Errorf("name %s: %+v (present %v)", n, a, ok)
+		}
+	}
+	if _, ok := names["never-a-host.example"]; ok {
+		t.Error("an address that is not a host must not be looked up")
+	}
+	if n := h.one(`SELECT count(*) FROM asset_relationships r JOIN assets f ON f.id=r.from_asset_id JOIN assets t ON t.id=r.to_asset_id
+		WHERE r.type='ptr_to' AND f.value='198.51.100.2' AND t.value IN ('mail.corp.example','second.corp.example')`); n != 2 {
+		t.Errorf("address-to-name relations: %d", n)
+	}
+	if n := h.one(`SELECT count(*) FROM assets WHERE project_id=$1 AND value='203.0.113.50' AND attributes->'ptr' = '["srv1.hoster.example"]'::jsonb`, p.ID); n != 1 {
+		t.Errorf("the name is not recorded on the address (%d)", n)
+	}
+	// A name outside the scope is never probed.
+	ht0, _ := os.ReadFile(filepath.Join(h.bin, "httpx.targets"))
+	if strings.Contains(string(ht0), "example") {
+		t.Errorf("a reverse-DNS name was probed:\n%s", ht0)
 	}
 	// The single address and the six hosts of the /29 are scanned: not its network or broadcast address.
 	nt, _ := os.ReadFile(filepath.Join(h.bin, "naabu.targets"))

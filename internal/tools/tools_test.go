@@ -628,3 +628,36 @@ func TestHttpxFollowsRedirectsButNeverIntoInternalAddresses(t *testing.T) {
 		t.Errorf("a final address that is not a web address was kept: %q", f.FinalURL)
 	}
 }
+
+func TestReverseLookupAdapter(t *testing.T) {
+	d, ok := Lookup("dnsx-ptr")
+	if !ok || d.Targets != TargetsAddresses || d.Intrusiveness != DNS || d.SharesConfigWith != "dnsx" || !d.DefaultEnabled {
+		t.Fatalf("descriptor: %+v", d)
+	}
+	cfg, _ := Validate(dnsxDescriptor, map[string]any{"resolvers": []any{"9.9.9.9"}})
+	inv, err := DnsxPTRInvocation("/b", t.TempDir(), []string{"203.0.113.50", "198.51.100.2"}, cfg)
+	if err != nil || !strings.HasSuffix(strings.Join(inv.Args, " "), " -ptr") || !strings.Contains(strings.Join(inv.Args, " "), "-r 9.9.9.9") {
+		t.Fatalf("invocation: %v %v", err, inv.Args)
+	}
+	for _, bad := range [][]string{{"example.com"}, {"2001:db8::1"}, {"203.0.113.50 -o /tmp/x"}, {"203.0.113.0/24"}} {
+		if _, err := DnsxPTRInvocation("/b", t.TempDir(), bad, cfg); err == nil {
+			t.Errorf("%v accepted as a reverse lookup target", bad)
+		}
+	}
+	// As dnsx v1.3.1 printed it.
+	f, ok := ParseDnsxLine([]byte(`{"host":"8.8.8.8","ttl":664,"resolver":["8.8.8.8:53"],"ptr":["dns.google"],"status_code":"NOERROR"}`))
+	if !ok || f.Host != "8.8.8.8" || strings.Join(f.Records["PTR"], ",") != "dns.google" {
+		t.Errorf("parsed: %+v", f)
+	}
+	// Tools that need a domain say so, so that a project of addresses is not offered them.
+	for _, id := range []string{"subfinder", "crtsh", "wayback", "amass", "dnsx-bruteforce", "dnsx", "vhost"} {
+		if d, _ := Lookup(id); d.Targets != TargetsNames {
+			t.Errorf("%s: targets %q, want names", id, d.Targets)
+		}
+	}
+	for _, id := range []string{"naabu", "httpx", "screenshot", "nuclei"} {
+		if d, _ := Lookup(id); d.Targets != "" {
+			t.Errorf("%s works on names and addresses alike: targets %q", id, d.Targets)
+		}
+	}
+}

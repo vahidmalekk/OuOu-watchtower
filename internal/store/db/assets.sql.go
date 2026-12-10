@@ -174,7 +174,9 @@ func (q *Queries) CountAlerts(ctx context.Context, arg CountAlertsParams) ([]Cou
 const countAssets = `-- name: CountAssets :one
 SELECT count(*) FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
-  AND ($2::text IS NULL OR a.type = $2::text)
+  AND ($2::text IS NULL OR a.type = $2::text
+       OR ($2::text = 'host' AND (a.type IN ('root_domain', 'subdomain')
+           OR (a.type = 'ip_address' AND EXISTS (SELECT 1 FROM host_profiles h WHERE h.asset_id = a.id)))))
   AND ($3::text IS NULL OR a.status = $3::text)
   AND ($4::text IS NULL OR a.scope_status = $4::text)
   AND ($5::text IS NULL OR a.verification = $5::text)
@@ -732,7 +734,9 @@ SELECT a.id, a.project_id, a.type, a.value, a.root_domain, a.status, a.verificat
        COALESCE(hp.services, '{}')::text[] AS services
 FROM assets a JOIN projects p ON p.id = a.project_id LEFT JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
-  AND ($2::text IS NULL OR a.type = $2::text)
+  AND ($2::text IS NULL OR a.type = $2::text
+       OR ($2::text = 'host' AND (a.type IN ('root_domain', 'subdomain')
+           OR (a.type = 'ip_address' AND EXISTS (SELECT 1 FROM host_profiles h WHERE h.asset_id = a.id)))))
   AND ($3::text IS NULL OR a.status = $3::text)
   AND ($4::text IS NULL OR a.scope_status = $4::text)
   AND ($5::text IS NULL OR a.verification = $5::text)

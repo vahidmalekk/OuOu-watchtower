@@ -68,7 +68,9 @@ SELECT a.*, p.name AS project_name,
        COALESCE(hp.services, '{}')::text[] AS services
 FROM assets a JOIN projects p ON p.id = a.project_id LEFT JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
-  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text
+       OR (sqlc.narg(type)::text = 'host' AND (a.type IN ('root_domain', 'subdomain')
+           OR (a.type = 'ip_address' AND EXISTS (SELECT 1 FROM host_profiles h WHERE h.asset_id = a.id)))))
   AND (sqlc.narg(status)::text IS NULL OR a.status = sqlc.narg(status)::text)
   AND (sqlc.narg(scope_status)::text IS NULL OR a.scope_status = sqlc.narg(scope_status)::text)
   AND (sqlc.narg(verification)::text IS NULL OR a.verification = sqlc.narg(verification)::text)
@@ -88,7 +90,9 @@ LIMIT sqlc.arg(row_limit);
 -- name: CountAssets :one
 SELECT count(*) FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE (sqlc.narg(project_id)::uuid IS NULL OR a.project_id = sqlc.narg(project_id)::uuid)
-  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text)
+  AND (sqlc.narg(type)::text IS NULL OR a.type = sqlc.narg(type)::text
+       OR (sqlc.narg(type)::text = 'host' AND (a.type IN ('root_domain', 'subdomain')
+           OR (a.type = 'ip_address' AND EXISTS (SELECT 1 FROM host_profiles h WHERE h.asset_id = a.id)))))
   AND (sqlc.narg(status)::text IS NULL OR a.status = sqlc.narg(status)::text)
   AND (sqlc.narg(scope_status)::text IS NULL OR a.scope_status = sqlc.narg(scope_status)::text)
   AND (sqlc.narg(verification)::text IS NULL OR a.verification = sqlc.narg(verification)::text)

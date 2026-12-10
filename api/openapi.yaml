@@ -296,7 +296,7 @@ paths:
       summary: Search and filter the asset inventory, newest first
       parameters:
         - { name: project_id, in: query, schema: { type: string, format: uuid } }
-        - { name: type, in: query, schema: { type: string, enum: [root_domain, subdomain, ip_address, dns_record] } }
+        - { name: type, in: query, description: "host = hostnames and IP addresses that are hosts of their own", schema: { type: string, enum: [host, root_domain, subdomain, ip_address, dns_record] } }
         - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
         - { name: scope, in: query, schema: { type: string, enum: [in_scope, out_of_scope, excluded] } }
         - { name: verification, in: query, schema: { type: string, enum: [verified, unverified] } }

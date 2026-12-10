@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,6 +40,7 @@ var dnsxDescriptor = Descriptor{
 	PinnedVersion:  "1.3.1",
 	License:        "MIT",
 	Homepage:       "https://github.com/projectdiscovery/dnsx",
+	Targets:          TargetsNames,
 	DefaultEnabled: true,
 	DisableEffect:  "Discovered subdomains are no longer verified, DNS records are not collected, and DNS and IP changes and asset inactivity cannot be detected.",
 	Options:        dnsxOptions,
@@ -55,6 +57,7 @@ var dnsxBruteDescriptor = Descriptor{
 	PinnedVersion:    "1.3.1",
 	License:          "MIT",
 	Homepage:         "https://github.com/projectdiscovery/dnsx",
+	Targets:          TargetsNames,
 	DefaultEnabled:   true,
 	DisableEffect:    "Subdomains that no passive source knows about are no longer found by guessing common names.",
 	SharesConfigWith: "dnsx",
@@ -62,6 +65,50 @@ var dnsxBruteDescriptor = Descriptor{
 		{Key: "use_builtin", Label: "Use the built-in word list", Help: "A list of common subdomain names that comes with Watchtower.", Type: "bool", Default: true},
 		{Key: "custom_words", Label: "Your own word list", Help: "One word per line, for example dev or api.dev. Each is tried as a subdomain of every authorized domain, in addition to the built-in list if that is on. Three DNS queries are sent per word and domain.", Type: "list", Item: "label", Max: MaxCustomWords, Default: []string{}},
 	},
+}
+
+// What kind of target a tool works on (Descriptor.Targets).
+const (
+	TargetsNames     = "names"
+	TargetsAddresses = "addresses"
+)
+
+// The reverse lookup is dnsx asked for PTR records. Observed with dnsx v1.3.1:
+//
+//	dnsx -json -omit-raw -ptr          (addresses on stdin)
+//	  -> {"host":"8.8.8.8","ptr":["dns.google"],"status_code":"NOERROR"}
+//	  An address without a PTR record produces no line.
+var dnsxPTRDescriptor = Descriptor{
+	ID:               "dnsx-ptr",
+	Name:             "Reverse DNS (PTR)",
+	Module:           ModuleDNSResolve,
+	Description:      "For the IP address and range targets of a project: asks DNS which hostname each scanned address claims to be (its PTR record). The names are recorded with the address; a name outside the project's scope is listed as out of scope and is not scanned unless you add it as a target.",
+	Binary:           "dnsx",
+	Intrusiveness:    DNS,
+	OutputFormat:     "JSON Lines",
+	PinnedVersion:    "1.3.1",
+	License:          "MIT",
+	Homepage:         "https://github.com/projectdiscovery/dnsx",
+	Targets:          TargetsAddresses,
+	DefaultEnabled:   true,
+	DisableEffect:    "The hostnames that address targets point back to are no longer looked up.",
+	SharesConfigWith: "dnsx",
+	Options:          []Option{},
+}
+
+// DnsxPTRInvocation asks for the PTR records of IPv4 addresses.
+func DnsxPTRInvocation(binDir, dir string, addrs []string, cfg Config) (Invocation, error) {
+	var b strings.Builder
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || !ip.Is4() {
+			return Invocation{}, errors.New("refusing to run dnsx: a reverse lookup target is not an IPv4 address")
+		}
+		b.WriteString(ip.String())
+		b.WriteByte('\n')
+	}
+	args := append(dnsxCommon(cfg), "-ptr")
+	return Invocation{Path: binDir + "/dnsx", Args: args, Dir: dir, Stdin: strings.NewReader(b.String())}, nil
 }
 
 // MaxCustomWords bounds the operator's own brute-force word list.
@@ -202,6 +249,7 @@ func ParseDnsxLine(line []byte) (Finding, bool) {
 		MX      []string `json:"mx"`
 		NS      []string `json:"ns"`
 		TXT     []string `json:"txt"`
+		PTR     []string `json:"ptr"`
 		CDN     bool     `json:"cdn"`
 		CDNName string   `json:"cdn-name"`
 	}
@@ -223,6 +271,7 @@ func ParseDnsxLine(line []byte) (Finding, bool) {
 	add("MX", r.MX)
 	add("NS", r.NS)
 	add("TXT", r.TXT)
+	add("PTR", r.PTR)
 	return f, true
 }
 

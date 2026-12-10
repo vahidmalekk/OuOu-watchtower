@@ -36,6 +36,7 @@ const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   'dnsx|wildcard check': { title: 'Wildcard check', icon: Network },
   'dnsx|resolve hostnames': { title: 'Resolve hostnames', icon: Network },
   'dnsx|confirm missing names': { title: 'Confirm missing names', icon: Network },
+  'dnsx-ptr': { title: 'Reverse DNS (PTR)', icon: Server },
   naabu: { title: 'Port scan', icon: Plug },
   httpx: { title: 'HTTP probe', icon: Radar },
   vhost: { title: 'Virtual hosts', icon: Layers },

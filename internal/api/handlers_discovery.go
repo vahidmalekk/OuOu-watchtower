@@ -304,7 +304,9 @@ func nz[T any](v []T) []T {
 
 var serviceFilterRe = regexp.MustCompile(`^[a-z0-9][a-z0-9 ._+#/:-]{0,59}$`)
 
-var assetTypes = []string{"root_domain", "subdomain", "ip_address", "dns_record"}
+// "host" selects everything that is probed: hostnames, and IP addresses that are hosts of their own
+// (address and range targets).
+var assetTypes = []string{"host", "root_domain", "subdomain", "ip_address", "dns_record"}
 
 var statusPatternChars = regexp.MustCompile(`^[0-9xX|()\[\]^$.*+?{},\\d-]{1,60}$`)
 

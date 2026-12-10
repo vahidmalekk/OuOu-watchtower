@@ -36,6 +36,7 @@ var waybackDescriptor = Descriptor{
 	PinnedVersion:  "built-in",
 	License:        "Public web service (no software distributed)",
 	Homepage:       "https://web.archive.org",
+	Targets:        TargetsNames,
 	DefaultEnabled: true,
 	DisableEffect:  "Hostnames that are only known from archived pages are no longer found.",
 	Options: []Option{

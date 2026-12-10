@@ -829,10 +829,12 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, _ *Principal
 		Description    string `json:"description"`
 		Intrusiveness  int    `json:"intrusiveness"`
 		DefaultEnabled bool   `json:"default_enabled"`
+		// Targets: "names" (needs a domain), "addresses" (IP and range targets only) or "" (both).
+		Targets string `json:"targets"`
 	}
 	var tb []toolBrief
 	for _, d := range tools.Registry() {
-		tb = append(tb, toolBrief{d.ID, d.Name, d.Module, d.Description, d.Intrusiveness, d.DefaultEnabled})
+		tb = append(tb, toolBrief{d.ID, d.Name, d.Module, d.Description, d.Intrusiveness, d.DefaultEnabled, d.Targets})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"modules": tools.Modules, "tools": tb, "event_types": notify.EventTypes,
 		"default_event_types": notify.DefaultEventTypes, "severities": notify.Severities,
