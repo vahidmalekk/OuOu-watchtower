@@ -458,6 +458,16 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   violations. **Not verified:** Safari and Firefox; the existing browser test suite (it expects the
   root address to lead to sign-in when signed out).
 
+- **2026-12-10, owner requests — interface:** the scan page draws the scan as a **workflow**
+  (`web/src/components/ScanWorkflow.tsx`): one node per step joined in running order, the subdomain
+  sources side by side, state shown by colour, icon and an animated link into the running step; rows
+  wrap to the width of the card; a node opens that step's output. The **primary button** has a light
+  that travels around its edge (`.wt-shiny` in `styles/index.css`, token colours, still under reduced
+  motion and when disabled). The **Overview** header links to the project on GitHub. **Verified** in
+  Chrome through Playwright on the deployed front end with stand-in API answers (no account was used):
+  running, finished and early scans, both themes, 900 and 1440 px, opening a node, the button at rest
+  and hovered. **Not verified:** against a real running scan; Safari and Firefox.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

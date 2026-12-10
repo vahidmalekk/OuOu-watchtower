@@ -12,6 +12,7 @@ import { LazyMotion, animate, domAnimation, m, useInView, useMotionValue, useRed
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SVGProps } from 'react'
 import { Brand } from '../components/Brand'
 import { cx } from '../components/ui'
+import { REPOSITORY_URL as REPOSITORY } from '../lib/project'
 import { sessionQuery } from '../lib/session'
 import { useTheme } from '../lib/theme'
 
@@ -39,7 +40,6 @@ const Stop = ({ at, color, alpha }: { at: number | string; color: string; alpha?
 
 /* ---------- content ---------- */
 
-const REPOSITORY = 'https://github.com/vahidmalekk/OuOu-watchtower'
 
 const COPY = {
   eyebrow: 'Open-source attack surface monitoring',

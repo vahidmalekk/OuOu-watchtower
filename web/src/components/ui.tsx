@@ -63,15 +63,25 @@ export function Button({ variant = 'secondary', size = 'md', busy, icon: Icon, c
         'inline-flex items-center justify-center gap-2 rounded-md border font-medium whitespace-nowrap transition-colors',
         'disabled:cursor-not-allowed disabled:opacity-60',
         size === 'sm' ? 'min-h-8 px-2.5 text-[0.8125rem]' : 'min-h-10 px-4 text-sm',
-        variant === 'primary' && 'border-accent bg-accent text-on-accent hover:brightness-110',
+        variant === 'primary' && 'wt-shiny',
         variant === 'secondary' && 'border-border-strong bg-surface text-text hover:bg-raised',
         variant === 'ghost' && 'border-transparent text-muted hover:bg-raised hover:text-text',
         variant === 'danger' && 'border-critical bg-transparent text-critical hover:bg-raised',
         className,
       )}
     >
-      {busy ? <LoaderCircle aria-hidden className="wt-spin size-4" /> : Icon ? <Icon aria-hidden className="size-4" /> : null}
-      {children}
+      {variant === 'primary' ? (
+        // The primary button's moving light needs its content in an element of its own (see .wt-shiny).
+        <span className="wt-shiny-label inline-flex items-center justify-center gap-2">
+          {busy ? <LoaderCircle aria-hidden className="wt-spin size-4" /> : Icon ? <Icon aria-hidden className="size-4" /> : null}
+          {children}
+        </span>
+      ) : (
+        <>
+          {busy ? <LoaderCircle aria-hidden className="wt-spin size-4" /> : Icon ? <Icon aria-hidden className="size-4" /> : null}
+          {children}
+        </>
+      )}
     </button>
   )
 }

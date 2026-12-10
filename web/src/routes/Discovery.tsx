@@ -3,6 +3,7 @@ import { Link, useParams } from '@tanstack/react-router'
 import { BellRing, Boxes, Cloud, Download, ExternalLink, Gauge, Globe, History, Network, Plug, Radar, Search, Server, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
+import { ScanWorkflow } from '../components/ScanWorkflow'
 import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, TextField, cx, td, th, useToast } from '../components/ui'
 import { api, ApiError, type AlertItem, type AlertKind, type AlertList, type Asset, type AssetDetail, type HostProfile, type Page, type Project, type Scan, type ToolExecution, type Vulnerability, type VulnerabilityList, type WatchEvent } from '../lib/api'
 import { assetTypeLabels, elapsed, eventLabels, portService, utc } from '../lib/format'
@@ -288,6 +289,14 @@ export function ScanDetailPage() {
           </p>
         </Card>
 
+        <Card title="Workflow" description="The steps of this scan, left to right. Subdomain sources run side by side. Press a step to see its output." flush>
+          {execs.length === 0 ? (
+            <EmptyState icon={Radar} title={active ? 'Planning the steps…' : 'No step was run'} />
+          ) : (
+            <ScanWorkflow scan={scan} execs={execs} now={now} onOpen={setLog} />
+          )}
+        </Card>
+
         <Card title="Tool runs" description="Each tool Watchtower ran in this scan, in order" flush>
           {execs.length === 0 ? (
             <EmptyState icon={Radar} title={active ? 'Planning tool runs…' : 'No tool was run'} />
@@ -349,7 +358,7 @@ export function ScanDetailPage() {
       <Dialog open={log !== null} onClose={() => setLog(null)} title={log ? `${log.tool_id} — ${log.input}` : ''} footer={<Button onClick={() => setLog(null)}>Close</Button>}>
         {log && (
           <div className="flex flex-col gap-3">
-            <DataList items={[{ term: 'State', value: <StatusBadge status={log.state} /> }, { term: 'Exit code', value: log.exit_code ?? '—', mono: true }, { term: 'Error', value: log.error || '—' }]} />
+            <DataList items={[{ term: 'State', value: <StatusBadge status={log.state} /> }, { term: 'What happened', value: log.detail || '—' }, { term: 'Results', value: `${log.findings} accepted, ${log.rejected} rejected`, mono: true }, { term: 'Took', value: elapsed(log.started_at, log.finished_at, Date.now()), mono: true }, { term: 'Exit code', value: log.exit_code ?? '—', mono: true }, { term: 'Error', value: log.error || '—' }]} />
             <div>
               <h3 className="mb-1.5 text-[0.8125rem] font-medium text-muted">Last lines of the tool&rsquo;s error output (secrets removed)</h3>
               <pre tabIndex={0} className="max-h-72 overflow-auto rounded-md border border-border bg-bg p-3 font-mono text-[0.75rem] whitespace-pre-wrap text-text">{log.stderr_tail || '(empty)'}</pre>

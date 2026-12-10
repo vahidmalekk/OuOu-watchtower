@@ -154,3 +154,276 @@ progress.wt-progress::-moz-progress-bar {
     border: 1px solid CanvasText;
   }
 }
+
+/* ---------- scan workflow (components/ScanWorkflow.tsx) ---------- */
+.wt-flow {
+  /* A faint dotted canvas, like a workflow editor. */
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+  background-color: var(--bg);
+}
+.wt-flow-node {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  gap: 0.625rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 0 0.75rem;
+  transition:
+    border-color 200ms ease,
+    transform 200ms ease,
+    box-shadow 200ms ease;
+}
+button.wt-flow-node {
+  cursor: pointer;
+}
+button.wt-flow-node:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -8px rgb(0 0 0 / 0.5);
+  border-color: var(--text-muted);
+}
+.wt-flow-icon {
+  display: grid;
+  width: 1.875rem;
+  height: 1.875rem;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--raised);
+  color: var(--text-muted);
+}
+.wt-flow-state {
+  color: var(--text-subtle);
+}
+.wt-flow-node-done .wt-flow-state {
+  color: var(--success);
+}
+.wt-flow-node-done .wt-flow-icon {
+  color: var(--text);
+}
+.wt-flow-node-running {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  animation: wt-flow-glow 1.8s ease-in-out infinite;
+}
+.wt-flow-node-running .wt-flow-state,
+.wt-flow-node-running .wt-flow-icon {
+  color: var(--accent);
+}
+.wt-flow-node-failed {
+  border-color: var(--critical);
+}
+.wt-flow-node-failed .wt-flow-state {
+  color: var(--critical);
+}
+.wt-flow-node-pending,
+.wt-flow-node-skipped,
+.wt-flow-node-cancelled {
+  border-style: dashed;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+.wt-flow-link {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+.wt-flow-link-done {
+  stroke: var(--success);
+  opacity: 0.75;
+}
+.wt-flow-link-running {
+  stroke: var(--accent);
+  stroke-dasharray: 5 5;
+  animation: wt-flow-dash 0.7s linear infinite;
+}
+.wt-flow-link-failed {
+  stroke: var(--critical);
+  opacity: 0.8;
+}
+.wt-flow-link-pending,
+.wt-flow-link-skipped,
+.wt-flow-link-cancelled {
+  stroke: var(--border);
+  stroke-dasharray: 3 5;
+}
+.wt-flow-port circle {
+  fill: var(--bg);
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+.wt-flow-port-done circle {
+  stroke: var(--success);
+}
+.wt-flow-port-running circle {
+  stroke: var(--accent);
+}
+@keyframes wt-flow-dash {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+@keyframes wt-flow-glow {
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+}
+
+/* ---------- the primary button: a light that travels around its edge ---------- */
+@property --wt-shine-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@property --wt-shine-offset {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@property --wt-shine-percent {
+  syntax: "<percentage>";
+  initial-value: 5%;
+  inherits: false;
+}
+@property --wt-shine-color {
+  syntax: "<color>";
+  initial-value: white;
+  inherits: false;
+}
+.wt-shiny {
+  --shiny-bg: var(--raised);
+  --shiny-highlight: var(--accent);
+  --shiny-highlight-soft: color-mix(in srgb, var(--accent) 55%, var(--text));
+  --wt-shine-color: var(--text);
+  --shiny-run: wt-shine-angle linear infinite;
+  --shiny-duration: 3s;
+  --shiny-ease: 800ms cubic-bezier(0.25, 1, 0.5, 1);
+
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid transparent;
+  color: var(--text);
+  background:
+    linear-gradient(var(--shiny-bg), var(--shiny-bg)) padding-box,
+    conic-gradient(
+        from calc(var(--wt-shine-angle) - var(--wt-shine-offset)),
+        var(--border-strong),
+        var(--shiny-highlight) var(--wt-shine-percent),
+        var(--wt-shine-color) calc(var(--wt-shine-percent) * 2),
+        var(--shiny-highlight) calc(var(--wt-shine-percent) * 3),
+        var(--border-strong) calc(var(--wt-shine-percent) * 4)
+      )
+      border-box;
+  transition: var(--shiny-ease);
+  transition-property: --wt-shine-offset, --wt-shine-percent, --wt-shine-color;
+}
+.wt-shiny::before,
+.wt-shiny::after,
+.wt-shiny > .wt-shiny-label::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 50%;
+  translate: -50% -50%;
+  z-index: -1;
+}
+.wt-shiny:active:not(:disabled) {
+  translate: 0 1px;
+}
+/* A field of dots that the travelling light reveals. */
+.wt-shiny::before {
+  --dot: 2px;
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
+  background: radial-gradient(circle at var(--dot) var(--dot), var(--text) calc(var(--dot) / 4), transparent 0) padding-box;
+  background-size: calc(var(--dot) * 2) calc(var(--dot) * 2);
+  background-repeat: space;
+  mask-image: conic-gradient(from calc(var(--wt-shine-angle) + 45deg), black, transparent 10% 90%, black);
+  border-radius: inherit;
+  opacity: 0.35;
+}
+/* The shimmer inside. */
+.wt-shiny::after {
+  --shiny-run: wt-shine-spin linear infinite;
+  width: 100%;
+  aspect-ratio: 1;
+  background: linear-gradient(-50deg, transparent, var(--shiny-highlight), transparent);
+  mask-image: radial-gradient(circle at bottom, transparent 40%, black);
+  opacity: 0.45;
+}
+.wt-shiny > .wt-shiny-label {
+  z-index: 1;
+}
+.wt-shiny > .wt-shiny-label::before {
+  width: calc(100% + 1rem);
+  height: calc(100% + 1rem);
+  box-shadow: inset 0 -1ex 1.5rem 2px var(--shiny-highlight);
+  opacity: 0;
+  transition: opacity var(--shiny-ease);
+  animation: calc(var(--shiny-duration) * 1.5) wt-shine-breathe linear infinite;
+}
+.wt-shiny,
+.wt-shiny::before,
+.wt-shiny::after {
+  animation:
+    var(--shiny-run) var(--shiny-duration),
+    var(--shiny-run) calc(var(--shiny-duration) / 0.4) reverse paused;
+  animation-composition: add;
+}
+.wt-shiny:is(:hover, :focus-visible):not(:disabled) {
+  --wt-shine-percent: 20%;
+  --wt-shine-offset: 95deg;
+  --wt-shine-color: var(--shiny-highlight-soft);
+}
+.wt-shiny:is(:hover, :focus-visible):not(:disabled),
+.wt-shiny:is(:hover, :focus-visible):not(:disabled)::before,
+.wt-shiny:is(:hover, :focus-visible):not(:disabled)::after {
+  animation-play-state: running;
+}
+.wt-shiny:is(:hover, :focus-visible):not(:disabled) > .wt-shiny-label::before {
+  opacity: 0.55;
+}
+.wt-shiny:disabled,
+.wt-shiny:disabled::before,
+.wt-shiny:disabled::after {
+  animation: none;
+}
+@keyframes wt-shine-angle {
+  to {
+    --wt-shine-angle: 360deg;
+  }
+}
+@keyframes wt-shine-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+@keyframes wt-shine-breathe {
+  from,
+  to {
+    scale: 1;
+  }
+  50% {
+    scale: 1.2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wt-flow-node-running,
+  .wt-flow-link-running,
+  .wt-shiny,
+  .wt-shiny::before,
+  .wt-shiny::after,
+  .wt-shiny > .wt-shiny-label::before {
+    animation: none;
+  }
+  button.wt-flow-node:hover {
+    transform: none;
+  }
+}

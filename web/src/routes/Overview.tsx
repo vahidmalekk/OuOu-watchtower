@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CalendarClock, Cpu, Database, HardDrive, History, MemoryStick, Radar, Server, type LucideIcon } from 'lucide-react'
+import { CalendarClock, Cpu, Database, ExternalLink, HardDrive, History, MemoryStick, Radar, Server, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { ScanProgress } from '../components/ScanProgress'
 import { Button, Card, DataList, EmptyState, ErrorState, PageHeader, SeverityBadge, Skeleton, Stat, StatusBadge, TableRegion, cx, td, th } from '../components/ui'
 import { api, type Dashboard, type HostUsage, type SystemStatus } from '../lib/api'
 import { duration, elapsed, eventLabels, fromNow, size, utc, utcTime } from '../lib/format'
+import { REPOSITORY_LABEL, REPOSITORY_URL } from '../lib/project'
 
 const componentIcon: Record<string, LucideIcon> = { api: Server, database: Database, scheduler: CalendarClock, workers: Cpu }
 const linkCls = 'font-medium text-link underline underline-offset-2'
@@ -239,7 +240,17 @@ export function OverviewPage() {
   const srcMax = Math.max(1, ...(d?.sources ?? []).map((x) => x.assets))
   return (
     <>
-      <PageHeader title="Overview" description="Attack surface and platform health at a glance." actions={d && <p className="num font-mono text-[0.75rem] text-muted">Updated {utcTime(d.server_time)} UTC</p>} />
+      <PageHeader title="Overview" description="Attack surface and platform health at a glance." actions={
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <a href={REPOSITORY_URL} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1.5 font-mono text-[0.75rem] font-medium text-link underline underline-offset-2">
+              <ExternalLink aria-hidden className="size-3.5" />
+              {REPOSITORY_LABEL}
+              <span className="sr-only"> (the project on GitHub, opens in a new tab)</span>
+            </a>
+            {d && <p className="num font-mono text-[0.75rem] text-muted">Updated {utcTime(d.server_time)} UTC</p>}
+          </div>
+        }
+      />
       {dash.error && !d ? (
         <ErrorState error={dash.error} onRetry={() => void dash.refetch()} />
       ) : (
