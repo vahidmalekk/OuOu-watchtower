@@ -2412,6 +2412,7 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var checked, unreachable, cut, stopped, flooded, silent, requests, hidden, origin int
+	var perAddress []string
 	var stopReason string
 	var addresses []string
 	sem := make(chan struct{}, 4)
@@ -2428,10 +2429,31 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 				mu.Unlock()
 				return
 			}
-			res, err := vhost.Scan(tctx, t.ep, candidates(t), opt)
+			cands := candidates(t)
+			res, err := vhost.Scan(tctx, t.ep, cands, opt)
 			mu.Lock()
 			defer mu.Unlock()
 			requests += res.Requests
+			// One line per address, so that what happened at a given server can be read afterwards.
+			outcome := "checked"
+			switch {
+			case err != nil:
+				outcome = "did not answer: " + truncate(err.Error(), 120)
+			case res.Stopped != "":
+				outcome = "stopped: " + res.Stopped
+			}
+			if res.Silent {
+				outcome += "; drops unknown names"
+			}
+			if res.Flooded {
+				outcome += "; guesses discarded"
+			}
+			if len(res.Unstable) > 0 {
+				outcome += "; no stable reference for " + strings.Join(res.Unstable, ", ")
+			}
+			perAddress = append(perAddress, fmt.Sprintf("%s — %s; %d of %d names answered, %d found", t.ep.String(), outcome, res.Tested, len(cands), len(res.Hits)))
+			x.log.Info("virtual host check of one address", "endpoint", t.ep.String(), "outcome", outcome, "names", len(cands), "answered", res.Tested,
+				"failed", res.Errors, "requests", res.Requests, "found", len(res.Hits))
 			if err != nil {
 				unreachable++
 				return
@@ -2491,13 +2513,25 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 	if left > 0 {
 		detail += fmt.Sprintf("; %d left for a later scan (limit per scan)", left)
 	}
+	detail += "."
+	if len(perAddress) > 0 {
+		sort.Strings(perAddress)
+		shown := perAddress
+		if len(shown) > 12 {
+			shown = shown[:12]
+		}
+		detail += " Per address: " + strings.Join(shown, " | ")
+		if more := len(perAddress) - len(shown); more > 0 {
+			detail += fmt.Sprintf(" | … and %d more", more)
+		}
+	}
 	state, res := "COMPLETED", tools.Result{}
 	if ctx.Err() != nil {
 		state, res = "CANCELLED", tools.Result{ExitCode: -1, Err: ctx.Err(), Cancelled: true}
 	}
 	x.log.Info("tool finished", "tool_id", p.tool, "module_id", p.module, "input", p.input, "state", state,
 		"findings", found, "rejected", unreachable, "duration_ms", time.Since(started).Milliseconds())
-	x.finish(ctx, p, state, res, found, unreachable, detail+".")
+	x.finish(ctx, p, state, res, found, unreachable, detail)
 }
 
 // recordVHost stores one virtual host and reports it once. It returns the kind: "hidden" when the
