@@ -1618,3 +1618,43 @@ func TestListsCanBeReadByPageNumber(t *testing.T) {
 	}
 	admin.want(400, "GET", "/api/v1/audit-logs?offset=x", nil)
 }
+
+// A session started over HTTPS gets a Secure cookie even when no public URL is configured: the
+// frontend proxy says the connection was HTTPS, and only a trusted proxy is believed.
+func TestSessionCookieIsSecureOverHTTPS(t *testing.T) {
+	login := func(e *env, proto string) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"email": "admin@example.com", "password": adminPassword})
+		req, _ := http.NewRequest("POST", e.url+"/api/v1/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if proto != "" {
+			req.Header.Set("X-Forwarded-Proto", proto)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("login: status %d", res.StatusCode)
+		}
+		return res.Header.Get("Set-Cookie")
+	}
+	trusting := newEnv(t, func(c *config.Config) { c.Server.TrustedProxies = "127.0.0.0/8,::1/128" })
+	trusting.setupAdmin()
+	if sc := login(trusting, "https"); !strings.Contains(sc, "Secure") {
+		t.Errorf("over HTTPS through the proxy the cookie must be Secure: %s", sc)
+	}
+	if sc := login(trusting, "http"); strings.Contains(sc, "Secure") {
+		t.Errorf("over plain HTTP the cookie must stay usable: %s", sc)
+	}
+	if sc := login(trusting, ""); strings.Contains(sc, "Secure") {
+		t.Errorf("without the header the cookie is not Secure: %s", sc)
+	}
+	// A client that is not the proxy cannot switch the flag by sending the header itself.
+	plain := newEnv(t, nil)
+	plain.setupAdmin()
+	if sc := login(plain, "https"); strings.Contains(sc, "Secure") {
+		t.Errorf("the header was believed from an untrusted client: %s", sc)
+	}
+}

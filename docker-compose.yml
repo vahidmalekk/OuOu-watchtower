@@ -218,8 +218,23 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.frontend
+      args:
+        ALPINE_MIRROR: ${WATCHTOWER_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
     ports:
       - "${WATCHTOWER_BIND_ADDRESS:-127.0.0.1}:${WATCHTOWER_PORT:-8080}:8080"
+      # HTTPS. Plain HTTP on the port above redirects here unless WATCHTOWER_TLS=off.
+      - "${WATCHTOWER_BIND_ADDRESS:-127.0.0.1}:${WATCHTOWER_TLS_PORT:-8443}:8443"
+    environment:
+      WATCHTOWER_TLS: ${WATCHTOWER_TLS:-selfsigned}
+      WATCHTOWER_TLS_NAMES: ${WATCHTOWER_TLS_NAMES:-}
+      WATCHTOWER_TLS_PORT: ${WATCHTOWER_TLS_PORT:-8443}
+      WATCHTOWER_TLS_REDIRECT: ${WATCHTOWER_TLS_REDIRECT:-true}
+      WATCHTOWER_PUBLIC_URL: ${WATCHTOWER_PUBLIC_URL:-}
+    volumes:
+      # The self-signed certificate, kept so that it stays the same between restarts.
+      - tls:/var/lib/watchtower-tls
+      # Your own certificate, if you have one: fullchain.pem and privkey.pem in this directory.
+      - ${WATCHTOWER_TLS_CERT_DIR:-./deploy/tls}:/etc/watchtower-tls:ro
     tmpfs:
       - /tmp
     networks: [public, edge]
@@ -291,3 +306,4 @@ volumes:
   pgdata: {}
   secrets: {}
   tooldata: {}
+  tls: {}

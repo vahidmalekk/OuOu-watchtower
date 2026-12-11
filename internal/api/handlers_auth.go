@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"net"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"strings"
 	"time"
 	"unicode"
@@ -271,16 +273,41 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, "record login", err)
 		return
 	}
-	http.SetCookie(w, s.sessionCookie(token, int(s.cfg.Auth.SessionAbsoluteTimeout/time.Second)))
+	http.SetCookie(w, s.sessionCookie(r, token, int(s.cfg.Auth.SessionAbsoluteTimeout/time.Second)))
 	p := &Principal{User: u, Via: "session", SessionID: sid, CSRF: csrf, Expires: idle}
 	s.audit(r, s.q, p, "auth.login", "session", sid.String(), "success", nil)
 	s.authEvent("login", "success")
 	writeJSON(w, http.StatusOK, sessionDTO{User: toUserDTO(u), Via: "session", CSRFToken: csrf, ExpiresAt: &idle})
 }
 
-func (s *Server) sessionCookie(value string, maxAge int) *http.Cookie {
+// sessionCookie is marked Secure when the public URL is https, or when this request reached the
+// frontend over HTTPS, so that a session started over HTTPS is never sent over plain HTTP.
+func (s *Server) sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: s.cfg.Auth.CookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
-		Secure: s.secureCookies, SameSite: http.SameSiteStrictMode}
+		Secure: s.secureCookies || s.viaHTTPS(r), SameSite: http.SameSiteStrictMode}
+}
+
+// viaHTTPS reports whether the browser's connection was HTTPS, as the frontend proxy says. The
+// header is believed only from a trusted proxy, like X-Real-IP.
+func (s *Server) viaHTTPS(r *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	remote, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	remote = remote.Unmap()
+	for _, p := range s.trusted {
+		if p.Contains(remote) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, p *Principal) {
@@ -292,7 +319,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, p *Princip
 		s.internalError(w, r, "revoke session", err)
 		return
 	}
-	http.SetCookie(w, s.sessionCookie("", -1))
+	http.SetCookie(w, s.sessionCookie(r, "", -1))
 	s.audit(r, s.q, p, "auth.logout", "session", p.SessionID.String(), "success", nil)
 	w.WriteHeader(http.StatusNoContent)
 }

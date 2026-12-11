@@ -593,6 +593,19 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   channel). It is announced in the scan in which it first resolves. It is still stored and shown on
   the Assets and Events pages. **Verified:** Go tests. **Not verified:** a real scan.
 
+- **2026-12-12, owner request — built-in HTTPS:** the frontend serves HTTPS itself (container port
+  8443, published on `WATCHTOWER_TLS_PORT`); plain HTTP redirects to it with 308, the health check
+  excepted. A certificate in `deploy/tls/` is used when present; otherwise a self-signed one (EC
+  P-256, 397 days, names from `WATCHTOWER_TLS_NAMES` and the public URL) is created at first start,
+  kept in the `tls` volume and renewed within 30 days of its end. `WATCHTOWER_TLS=off` restores plain
+  HTTP for use behind a proxy. The session cookie is `Secure` when the request reached the frontend
+  over HTTPS (header believed from trusted proxies only). No HSTS header: on an address shared with
+  other services it would force HTTPS on their ports too. **Verified:** Go test for the cookie; the
+  image in a throwaway container (certificate created and kept over a restart, redirect, TLS 1.3,
+  `off` mode); the deployed interface opened from outside in Chrome (HTTP redirects to HTTPS, page
+  and API answer, a wrong login gets 401, a browser that checks certificates refuses the self-signed
+  one). **Not verified:** a certificate supplied in `deploy/tls/`; the e2e suite with TLS off.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

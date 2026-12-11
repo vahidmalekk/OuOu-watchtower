@@ -10,8 +10,10 @@ docker compose up -d --build
 docker compose ps                     # api, frontend, postgres, worker should be running
 ```
 
-The interface listens on `127.0.0.1:8080` (change with `WATCHTOWER_BIND_ADDRESS` / `WATCHTOWER_PORT` in
-`.env`). From a laptop: `ssh -L 8080:127.0.0.1:8080 user@server`, then open `http://127.0.0.1:8080`.
+The interface listens on `127.0.0.1`: HTTPS on port 8443, and plain HTTP on 8080, which redirects to
+HTTPS (change with `WATCHTOWER_BIND_ADDRESS`, `WATCHTOWER_TLS_PORT` and `WATCHTOWER_PORT` in `.env`).
+From a laptop: `ssh -L 8443:127.0.0.1:8443 user@server`, then open `https://127.0.0.1:8443`. The first
+time, the browser warns about the self-signed certificate; see the README for using your own.
 
 On a brand-new instance, create the first administrator with the one-time code from
 `docker compose logs api | grep one_time_setup_code`.

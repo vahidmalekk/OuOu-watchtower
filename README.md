@@ -204,15 +204,23 @@ the code stops working once the first account exists.
 
 ### 3. Decide how you reach the interface
 
-By default the interface listens on `127.0.0.1:8080` only. Choose one of these:
+By default the interface listens on `127.0.0.1` only: HTTPS on port `8443`, and plain HTTP on `8080`,
+which redirects to HTTPS. Choose one of these:
 
 | Option | How | When |
 |---|---|---|
-| **SSH tunnel** (default) | `ssh -L 8080:127.0.0.1:8080 user@host`, then open `http://127.0.0.1:8080` | One or a few operators. Nothing is exposed. |
-| **TLS reverse proxy** (recommended for teams) | Put Caddy, nginx or Traefik with a certificate in front of `127.0.0.1:8080`, and set `WATCHTOWER_PUBLIC_URL=https://watchtower.example.com` in `.env` | The interface must be reachable from other machines. |
-| **Direct on a public address** | `WATCHTOWER_BIND_ADDRESS=0.0.0.0` in `.env` | Not recommended: the built-in server speaks plain HTTP, so passwords and sessions travel unencrypted. |
+| **SSH tunnel** (default) | `ssh -L 8443:127.0.0.1:8443 user@host`, then open `https://127.0.0.1:8443` | One or a few operators. Nothing is exposed. |
+| **Direct on a public address, built-in HTTPS** | `WATCHTOWER_BIND_ADDRESS=0.0.0.0`, `WATCHTOWER_TLS_PORT=443` and `WATCHTOWER_TLS_NAMES=<the address or name you type into the browser>` in `.env`, then open `https://<address>` | The interface must be reachable from other machines and you have no proxy. |
+| **TLS reverse proxy of your own** | Put Caddy, nginx or Traefik with a certificate in front of `127.0.0.1:8080`, and set `WATCHTOWER_TLS=off` and `WATCHTOWER_PUBLIC_URL=https://watchtower.example.com` in `.env` | You already run a proxy that holds your certificates. |
 
 After changing `.env`, apply it with `docker compose up -d`.
+
+**The certificate.** Without one of your own, the interface creates a self-signed certificate at its
+first start and keeps it. The connection is encrypted, but browsers cannot verify who the server is and
+show a warning the first time; compare the fingerprint in `docker compose logs frontend` with the one the
+browser shows, then accept it. To use a real certificate, put `fullchain.pem` and `privkey.pem` into
+[`deploy/tls/`](deploy/tls/README.md) and recreate the frontend. Watchtower does not request
+certificates (Let's Encrypt) by itself.
 
 ```mermaid
 flowchart LR
@@ -230,6 +238,7 @@ All settings live in [`.env.example`](.env.example) with comments. The ones peop
 | Setting | Default | Meaning |
 |---|---|---|
 | `WATCHTOWER_BIND_ADDRESS`, `WATCHTOWER_PORT` | `127.0.0.1`, `8080` | Where the interface listens. |
+| `WATCHTOWER_TLS`, `WATCHTOWER_TLS_PORT`, `WATCHTOWER_TLS_NAMES` | `selfsigned`, `8443`, empty | Built-in HTTPS: on or `off`, the port it is published on, and the names for the self-signed certificate. |
 | `WATCHTOWER_PUBLIC_URL` | empty | The public `https://` address when behind a proxy. Makes the session cookie `Secure`. |
 | `WATCHTOWER_WORKER_MEMORY`, `WATCHTOWER_WORKER_CPUS` | `1536M`, `1.0` | Worker limits. Raise both if you run large Nuclei scans. |
 | `WATCHTOWER_MAX_RUNNING_SCANS` | `2` | Scans running at the same time across all workers. |
@@ -321,7 +330,8 @@ Repository layout:
 
 ## Limits
 
-- No TLS in the built-in server; use a reverse proxy.
+- The built-in HTTPS uses a self-signed certificate unless you supply your own; certificates are not
+  requested or renewed automatically.
 - Single organisation: there are roles, but no tenants.
 - Nuclei runs HTTP templates only, without out-of-band (interactsh) checks, so blind vulnerabilities are
   not detected.
