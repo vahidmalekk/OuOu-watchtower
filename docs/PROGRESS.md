@@ -571,6 +571,14 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   from this session were not permitted); the diagnosis rests on the stored scan data, where one name
   on that address answered HTTP and another did not.
 
+- **2026-12-11, owner report — virtual host scan missed small pages:** two pages with the same status,
+  no title and nearly the same size (a 7-byte difference, inside the 32-byte size tolerance) were
+  treated as the same page, so a hidden site with a short plain page was not found. The content is
+  now compared too: when the page for made-up names is identical byte for byte (requested name
+  removed), any other content is a different page; when that page varies by itself, the comparison
+  stays on status, title, redirect and size. The step also reports its outcome per address.
+  **Verified:** Go tests reproducing the owner's two pages. **Not verified:** a real scan after the fix.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

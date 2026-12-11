@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -99,6 +100,9 @@ const (
 )
 
 type signature struct {
+	// sum is a digest of the body with the requested name removed: two answers with the same sum
+	// are the same page, whatever their size.
+	sum      [sha256.Size]byte
 	status   int
 	title    string // normalised, for comparison
 	shown    string // as the page has it, for display
@@ -109,6 +113,11 @@ type signature struct {
 type baseline struct {
 	// silent: made-up names get no answer at all; the connection is closed.
 	silent   bool
+	// sumOK: both reference answers were the same page byte for byte (name removed). Then any other
+	// content is a different page, even one of nearly the same size; when the page for made-up names
+	// varies by itself (a timestamp, a token), only status, title, redirect and size are compared.
+	sum      [sha256.Size]byte
+	sumOK    bool
 	status   int
 	title    string
 	titleOK  bool // both reference answers had the same title
@@ -137,7 +146,7 @@ func sign(status int, location string, body []byte, host string) signature {
 	if len(location) > 300 {
 		location = location[:300]
 	}
-	return signature{status: status, title: title, shown: shown, location: location, size: len(stripped)}
+	return signature{status: status, title: title, shown: shown, location: location, size: len(stripped), sum: sha256.Sum256(stripped)}
 }
 
 func abs(n int) int {
@@ -153,11 +162,12 @@ func newBaseline(a, b signature) (baseline, bool) {
 	}
 	size := (a.size + b.size) / 2
 	return baseline{status: a.status, title: a.title, titleOK: a.title == b.title, location: a.location, locOK: a.location == b.location,
-		size: size, tol: max(32, 3*abs(a.size-b.size), size/50)}, true
+		size: size, tol: max(32, 3*abs(a.size-b.size), size/50), sum: a.sum, sumOK: a.sum == b.sum}, true
 }
 
 func (b baseline) differs(s signature) bool {
-	return s.status != b.status || (b.titleOK && s.title != b.title) || (b.locOK && s.location != b.location) || abs(s.size-b.size) > b.tol
+	return s.status != b.status || (b.titleOK && s.title != b.title) || (b.locOK && s.location != b.location) || abs(s.size-b.size) > b.tol ||
+		(b.sumOK && s.sum != b.sum)
 }
 
 // same reports whether two answers for the same name are the same page.

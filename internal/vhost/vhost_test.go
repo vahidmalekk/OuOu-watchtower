@@ -313,3 +313,37 @@ func TestServerThatDropsUnknownNames(t *testing.T) {
 		t.Fatalf("a server that changes its mind: %+v %v", res, err)
 	}
 }
+
+// Two tiny pages without a title that differ by a few bytes are still two sites: the default page is
+// the same byte for byte for every made-up name, so other content is another page.
+func TestSmallPagesThatDifferOnlyInTheirText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hostOf(r) == "test4.corp.test" {
+			fmt.Fprint(w, "hidden admin panel\n")
+			return
+		}
+		fmt.Fprint(w, "public site\n")
+	}))
+	defer srv.Close()
+	list := append(cands("corp.test", false, "test2"), cands("corp.test", true, "www", "admin", "test4", "dev")...)
+	res, err := Scan(context.Background(), endpoint(t, srv, false), list, Options{Threads: 2})
+	if err != nil || names(res.Hits) != "test4.corp.test=200" || res.Stopped != "" {
+		t.Fatalf("hits %q, result %+v, err %v", names(res.Hits), res, err)
+	}
+
+	// A default page that changes by itself on every request (a counter, a token) is not compared by
+	// content: names that get that page are not sites, and a clearly different page still is.
+	var n atomic.Int64
+	moving := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hostOf(r) == "intranet.corp.test" {
+			fmt.Fprint(w, "<html><head><title>Staff Intranet</title></head><body>"+strings.Repeat("internal ", 80)+"</body></html>")
+			return
+		}
+		fmt.Fprintf(w, "<html><title>Welcome</title>request %06d</html>", n.Add(1)%1000000)
+	}))
+	defer moving.Close()
+	res, err = Scan(context.Background(), endpoint(t, moving, false), cands("corp.test", true, "www", "admin", "intranet", "dev", "mail"), Options{Threads: 1})
+	if err != nil || names(res.Hits) != "intranet.corp.test=200" {
+		t.Fatalf("moving default page: hits %q, result %+v, err %v", names(res.Hits), res, err)
+	}
+}
