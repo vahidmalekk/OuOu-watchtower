@@ -694,7 +694,7 @@ func (x *run) finish(ctx context.Context, p *plan, state string, res tools.Resul
 	}
 	err := x.Q.FinishToolExecution(context.WithoutCancel(ctx), db.FinishToolExecutionParams{State: state, ExitCode: exit,
 		Findings: int32(findings), Rejected: int32(rejected), Error: truncate(errText, 500), StderrTail: truncate(res.Stderr, 4000),
-		Detail: truncate(detail, 500), ID: p.id})
+		Detail: truncate(detail, 2000), ID: p.id})
 	if err != nil {
 		x.log.Error("could not record tool execution result", "error", err.Error())
 	}
@@ -709,7 +709,8 @@ func truncate(s string, n int) string {
 		return -1
 	}, s)
 	if len(s) > n {
-		return s[:n]
+		// Cut at a character boundary: half a character is not valid text and the database refuses it.
+		return strings.ToValidUTF8(s[:n], "")
 	}
 	return s
 }
@@ -1741,6 +1742,9 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 				}
 				for _, e := range changed[id] {
 					card.Updates = append(card.Updates, e.Summary)
+					if e.Type == "VHOST_FOUND" {
+						card.FoundByVHost = true
+					}
 				}
 				updated[id] = true
 				cards = append(cards, card)
@@ -2569,9 +2573,9 @@ func (x *run) recordVHost(ctx context.Context, p *plan, ep vhost.Endpoint, h vho
 		x.log.Error("could not store a virtual host", "error", err.Error())
 		return ""
 	}
-	summary := fmt.Sprintf("Hidden site: %s is served by %s (HTTP %d) but does not resolve in DNS", h.Host, addr, h.Status)
+	summary := fmt.Sprintf("Found by the virtual host scan — hidden site: %s is served by %s (HTTP %d) but does not resolve in DNS", h.Host, addr, h.Status)
 	if kind == "origin" {
-		summary = fmt.Sprintf("%s is also served directly by %s (HTTP %d), although DNS points it at %s", h.Host, addr, h.Status, strings.Join(elsewhere, ", "))
+		summary = fmt.Sprintf("Found by the virtual host scan — %s is also served directly by %s (HTTP %d), although DNS points it at %s", h.Host, addr, h.Status, strings.Join(elsewhere, ", "))
 	}
 	x.event(ctx, "VHOST_FOUND", "medium", &asset, summary, nil,
 		map[string]any{"host": h.Host, "address": addr, "scheme": ep.Scheme(), "kind": kind, "status": h.Status, "title": truncate(h.Title, 200)},

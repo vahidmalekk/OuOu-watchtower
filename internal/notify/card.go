@@ -64,6 +64,9 @@ type AssetCard struct {
 	// summaries, oldest first). Empty on the card of a newly found host.
 	Updates []string
 
+	// FoundByVHost: the card is about a name the virtual host scan found on a server (in Updates).
+	FoundByVHost bool
+
 	// IsAddress: the host is an IP address scanned as a target of its own, not a hostname.
 	IsAddress bool
 	// NucleiOff / NmapOff: the project allows vulnerability checks but does not run this checker.
@@ -215,6 +218,9 @@ func (c AssetCard) summaryLines() []string {
 	if len(c.Updates) > 0 {
 		title = "🔔 <b>Changes on a host</b>"
 	}
+	if c.FoundByVHost {
+		title = "🕵️ <b>Found by virtual host scan</b>"
+	}
 	l = append(l, title, "<code>"+esc(c.Host, 253)+"</code>", "📁 "+esc(c.Project, 80), "")
 	if len(c.Updates) > 0 {
 		l = append(l, "<b>What changed</b>")
@@ -229,6 +235,8 @@ func (c AssetCard) summaryLines() []string {
 	}
 	if c.IsAddress {
 		// the host is the address
+	} else if c.FoundByVHost && len(c.IPs) == 0 {
+		l = append(l, "🌐 <b>IP:</b> no DNS record; the name only answers on the server named above")
 	} else if len(c.IPs) > 0 {
 		l = append(l, "🌐 <b>IP:</b> <code>"+joinLimited(c.IPs, cardMaxIPs, 45)+"</code>")
 	} else {

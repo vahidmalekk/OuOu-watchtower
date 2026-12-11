@@ -579,6 +579,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   stays on status, title, redirect and size. The step also reports its outcome per address.
   **Verified:** Go tests reproducing the owner's two pages. **Not verified:** a real scan after the fix.
 
+- **2026-12-11, owner reports — virtual host alert wording; a step wrongly shown as skipped:** the
+  alert for a name found by the virtual host scan now says so (card heading "Found by virtual host
+  scan", event summary starts with "Found by the virtual host scan"), and no longer says the name
+  "does not resolve yet". Bug fixed: a step's summary was cut to its length limit in the middle of a
+  multi-byte character, PostgreSQL refused the invalid text, the step's result was not stored and the
+  scan showed the step as "Skipped — not run" although it had run and its findings were kept. Texts
+  are now cut at a character boundary and a step summary may be 2000 bytes. **Verified:** Go tests.
+  **Not verified:** a real scan after the fix.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

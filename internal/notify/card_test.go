@@ -124,6 +124,18 @@ func TestAssetCard(t *testing.T) {
 	if kb := fmt.Sprint(u.Keyboard(CardActionSummary)); !strings.Contains(kb, "d:"+u.ButtonID) || strings.Contains(kb, id) {
 		t.Errorf("the buttons carry the delivery's ID: %s", kb)
 	}
+	// A name the virtual host scan found says so in its heading, and does not claim it "does not resolve yet".
+	vh := AssetCard{AssetID: id, Host: "test4.corp.test", Project: "Corp", Active: true, FoundByVHost: true,
+		Updates: []string{"Found by the virtual host scan — hidden site: test4.corp.test is served by 203.0.113.9:80 (HTTP 200) but does not resolve in DNS"}}
+	vs := vh.View(CardActionSummary, now)
+	for _, want := range []string{"🕵️ <b>Found by virtual host scan</b>", "<code>test4.corp.test</code>", "• Found by the virtual host scan — hidden site: test4.corp.test is served by 203.0.113.9:80", "no DNS record; the name only answers on the server named above"} {
+		if !strings.Contains(vs, want) {
+			t.Errorf("virtual host card lacks %q:\n%s", want, vs)
+		}
+	}
+	if strings.Contains(vs, "does not resolve yet") || strings.Contains(vs, "Changes on a host") {
+		t.Errorf("virtual host card:\n%s", vs)
+	}
 	lots := u
 	for i := 0; i < 30; i++ {
 		lots.Updates = append(lots.Updates, fmt.Sprintf("change %d", i))
