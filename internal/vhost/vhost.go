@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -80,6 +81,9 @@ type Result struct {
 	Unstable []string // zones skipped: the server answers the same made-up name differently each time
 	// Flooded: so many guessed names looked like sites that none of them is credible; they were dropped.
 	Flooded bool
+	// Silent: the server drops requests for names it does not know (it closes the connection without
+	// an answer), so any name it does answer for is a site.
+	Silent bool
 	// Stopped is set when the scan ended early, with the reason. Hits found until then are valid.
 	Stopped string
 }
@@ -103,6 +107,8 @@ type signature struct {
 }
 
 type baseline struct {
+	// silent: made-up names get no answer at all; the connection is closed.
+	silent   bool
 	status   int
 	title    string
 	titleOK  bool // both reference answers had the same title
@@ -242,6 +248,20 @@ func (s *scanner) reference(ctx context.Context, zone string) (baseline, bool, e
 	return base, ok, nil
 }
 
+// dropped reports whether a request failed the way a server refuses a name it does not serve: the
+// connection was made and then closed without an answer. A refused connection or a timeout is an
+// address that is not answering, which is something else.
+func dropped(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	return true
+}
+
 // Scan tries every candidate on ep. It returns ErrUnreachable when the endpoint does not answer.
 func Scan(ctx context.Context, ep Endpoint, cands []Candidate, opt Options) (Result, error) {
 	s := newScanner(ep, opt)
@@ -264,6 +284,14 @@ func Scan(ctx context.Context, ep Endpoint, cands []Candidate, opt Options) (Res
 			if ctx.Err() != nil {
 				res.Stopped = "the time limit was reached"
 				return finish(), nil
+			}
+			if dropped(err) {
+				// The server closes the connection on a name it does not know: that is the reference
+				// answer for this zone, and a name that gets an answer is a site. Whether the address
+				// answers anything at all shows when the candidates are tried.
+				bases[c.Zone] = baseline{silent: true}
+				res.Silent = true
+				continue
 			}
 			if len(bases) == 0 && len(unstable) == 0 {
 				return finish(), fmt.Errorf("%w: %s", ErrUnreachable, cleanErr(err))
@@ -307,6 +335,10 @@ func Scan(ctx context.Context, ep Endpoint, cands []Candidate, opt Options) (Res
 				base := bases[c.Zone]
 				sig, err := s.fetch(ictx, c.Host)
 				mu.Lock()
+				if err != nil && base.silent && dropped(err) {
+					mu.Unlock()
+					continue // refused like a made-up name: not a site here
+				}
 				if err != nil {
 					if ictx.Err() == nil {
 						res.Errors++
@@ -324,7 +356,7 @@ func Scan(ctx context.Context, ep Endpoint, cands []Candidate, opt Options) (Res
 				}
 				mu.Unlock()
 				// 421 (wrong server for this name) and 429 (slow down) say nothing about a site.
-				if sig.status == http.StatusMisdirectedRequest || sig.status == http.StatusTooManyRequests || !base.differs(sig) {
+				if sig.status == http.StatusMisdirectedRequest || sig.status == http.StatusTooManyRequests || (!base.silent && !base.differs(sig)) {
 					continue
 				}
 				// Ask again, and ask for a fresh made-up name: the difference only counts if the name
@@ -334,11 +366,12 @@ func Scan(ctx context.Context, ep Endpoint, cands []Candidate, opt Options) (Res
 					continue
 				}
 				fresh, err := s.fetch(ictx, randomHost(c.Zone))
-				if err != nil {
+				if err != nil && !(base.silent && dropped(err)) {
 					continue
 				}
 				mu.Lock()
-				if base.differs(fresh) {
+				// The reference must still hold: a made-up name is still dropped, or still gets the same page.
+				if (base.silent && err == nil) || (!base.silent && base.differs(fresh)) {
 					if shifts++; shifts >= maxShifts {
 						halt("the server changed how it answers during the check (probably a rate limit)")
 					}
@@ -365,6 +398,18 @@ feed:
 	wg.Wait()
 	if res.Stopped == "" && ctx.Err() != nil {
 		res.Stopped = "the time limit was reached"
+	}
+	// Nothing answered under any name, and made-up names were dropped too: the address is not serving.
+	if res.Silent && res.Tested == 0 && res.Stopped == "" {
+		silentOnly := true
+		for _, b := range bases {
+			if !b.silent {
+				silentOnly = false
+			}
+		}
+		if silentOnly {
+			return finish(), fmt.Errorf("%w: it closes every connection without an answer", ErrUnreachable)
+		}
 	}
 	// A server on which a large share of guessed names "exist" is answering by some rule, not hosting
 	// that many sites: none of the guesses is evidence then. Names a source reported are kept.

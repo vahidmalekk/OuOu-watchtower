@@ -252,3 +252,64 @@ func TestNonStandardPortIsPartOfTheHostHeader(t *testing.T) {
 		t.Fatalf("Host %v, want %s", seen.Load(), want)
 	}
 }
+
+// A server that closes the connection on every name it does not know (nginx "return 444", a strict
+// default server): made-up names get no answer, so a name that does get one is a site.
+func TestServerThatDropsUnknownNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hostOf(r) {
+		case "test2.corp.test":
+			fmt.Fprint(w, "<html><head><title>Public</title></head><body>public site</body></html>")
+		case "test4.corp.test":
+			fmt.Fprint(w, "<html><head><title>Hidden</title></head><body>hidden admin panel</body></html>")
+		default:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close() // no answer at all
+			}
+		}
+	}))
+	defer srv.Close()
+	list := append(cands("corp.test", false, "test2"), cands("corp.test", true, "www", "admin", "test4", "dev", "mail")...)
+	res, err := Scan(context.Background(), endpoint(t, srv, false), list, Options{Threads: 2, Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(res.Hits); got != "test2.corp.test=200 test4.corp.test=200" || !res.Silent || res.Stopped != "" || res.Flooded {
+		t.Fatalf("hits %q, result %+v", got, res)
+	}
+	for _, h := range res.Hits {
+		if h.Host == "test4.corp.test" && (h.Title != "Hidden" || !h.Guess) {
+			t.Errorf("hit: %+v", h)
+		}
+	}
+
+	// A server that drops every name is not serving anything: the address did not answer.
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	defer dead.Close()
+	if _, err := Scan(context.Background(), endpoint(t, dead, false), list, Options{Threads: 2, Timeout: 3 * time.Second}); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("a server that drops everything: %v", err)
+	}
+
+	// A server that drops unknown names and then starts answering made-up ones (a rule changed, a
+	// rate limiter stepped in) gives no evidence: nothing is reported.
+	var n atomic.Int64
+	odd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) <= 2 {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+			return
+		}
+		fmt.Fprint(w, "<html><title>Everything</title>ok</html>")
+	}))
+	defer odd.Close()
+	res, err = Scan(context.Background(), endpoint(t, odd, false), list, Options{Threads: 1, Timeout: 3 * time.Second})
+	if err != nil || len(res.Hits) != 0 || res.Stopped == "" {
+		t.Fatalf("a server that changes its mind: %+v %v", res, err)
+	}
+}

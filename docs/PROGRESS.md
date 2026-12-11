@@ -561,6 +561,16 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   (card text, a range scan in which one host changes, the worker's handling of both kinds of button
   against a stand-in Telegram API). **Not verified:** a real Telegram chat.
 
+- **2026-12-11, owner report — virtual host scan skipped servers that drop unknown names:** a server
+  that closes the connection for every name it does not serve (nginx `return 444`, a strict default
+  server) gave no reference answer, so the address was counted as "did not answer" and no name was
+  tried there. Now a dropped connection is the reference for that zone: a name that gets an answer,
+  gets the same answer again, while a fresh made-up name is still dropped, is a site. An address
+  that drops every name is still "did not answer"; timeouts and refused connections are unchanged.
+  **Verified:** Go tests with stand-in servers. **Not verified:** the owner's server (requests to it
+  from this session were not permitted); the diagnosis rests on the stored scan data, where one name
+  on that address answered HTTP and another did not.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

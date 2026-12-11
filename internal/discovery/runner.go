@@ -2411,7 +2411,7 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 		}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	var checked, unreachable, cut, stopped, flooded, requests, hidden, origin int
+	var checked, unreachable, cut, stopped, flooded, silent, requests, hidden, origin int
 	var stopReason string
 	var addresses []string
 	sem := make(chan struct{}, 4)
@@ -2447,6 +2447,9 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 			if res.Flooded {
 				flooded++
 			}
+			if res.Silent {
+				silent++
+			}
 			switch {
 			case res.Stopped == "":
 				checked++
@@ -2472,6 +2475,9 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 	detail := fmt.Sprintf("%d address(es) checked with %d requests: %d hidden site(s), %d name(s) served directly although DNS points elsewhere", checked, requests, hidden, origin)
 	if unreachable > 0 {
 		detail += fmt.Sprintf("; %d did not answer", unreachable)
+	}
+	if silent > 0 {
+		detail += fmt.Sprintf("; %d drop(s) requests for names they do not know, so every name that was answered there counts", silent)
 	}
 	if stopped > 0 {
 		detail += fmt.Sprintf("; %d given up (%s)", stopped, stopReason)
