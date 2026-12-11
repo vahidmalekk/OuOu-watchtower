@@ -1656,15 +1656,39 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 			}
 		}
 	}
+	// A name that was found but does not resolve has nothing to show yet: it is not announced, on any
+	// channel. It is announced in the scan in which it first resolves.
+	resolves := map[uuid.UUID]bool{}
+	unresolvedName := func(id uuid.UUID) (bool, error) {
+		if known, ok := resolves[id]; ok {
+			return !known, nil
+		}
+		card, ok, err := notify.LoadAssetCard(ctx, q, id)
+		if err != nil {
+			return false, err
+		}
+		resolves[id] = !ok || card.IsAddress || len(card.IPs) > 0 // only hostnames can be "unresolved"
+		return !resolves[id], nil
+	}
 	for _, ch := range channels {
 		var matched []db.ListEventsRow
 		for _, e := range events {
 			if e.Baseline && !project.NotifyBaseline {
 				continue
 			}
-			if notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {
-				matched = append(matched, e)
+			if !notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {
+				continue
 			}
+			if e.Type == "ASSET_DISCOVERED" && e.AssetID != nil {
+				unresolved, err := unresolvedName(*e.AssetID)
+				if err != nil {
+					return false, err
+				}
+				if unresolved {
+					continue
+				}
+			}
+			matched = append(matched, e)
 		}
 		if len(matched) == 0 {
 			continue

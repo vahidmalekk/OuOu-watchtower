@@ -588,6 +588,11 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   are now cut at a character boundary and a step summary may be 2000 bytes. **Verified:** Go tests.
   **Not verified:** a real scan after the fix.
 
+- **2026-12-11, owner request — names that do not resolve are not announced:** a newly found hostname
+  without an address is left out of every notification (no card, no line in the scan digest, on any
+  channel). It is announced in the scan in which it first resolves. It is still stored and shown on
+  the Assets and Events pages. **Verified:** Go tests. **Not verified:** a real scan.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

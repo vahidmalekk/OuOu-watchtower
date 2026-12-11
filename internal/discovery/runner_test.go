@@ -1010,10 +1010,14 @@ func TestVulnerabilityChecks(t *testing.T) {
 		t.Fatalf("scan 3 delivery: %v\n%s", err, h.logs)
 	}
 	for _, want := range []string{"New subdomain shop.corp.test", "  Nuclei: 2 finding(s)", "    [high] Default administrator login — https://shop.corp.test",
-		"    [info] Odd severity — https://shop.corp.test", "New subdomain quiet.corp.test", "  Nuclei: not checked"} {
+		"    [info] Odd severity — https://shop.corp.test"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("scan 3 digest lacks %q:\n%s", want, body)
 		}
+	}
+	// A new name that does not resolve is not announced at all.
+	if strings.Contains(body, "quiet.corp.test") {
+		t.Errorf("a name that does not resolve was announced:\n%s", body)
 	}
 	if strings.Contains(body, "Vulnerabilities found") {
 		t.Errorf("findings of a new subdomain belong to its alert, not to a second list:\n%s", body)
@@ -1392,7 +1396,7 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 	}
 	// The digest of that channel keeps everything else and does not repeat the new hosts.
 	dg := bodies(tgCards, "scan")
-	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || !strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "3 host(s) follow as separate messages") || strings.Contains(dg[0], "www.cards.test now resolves") {
+	if len(dg) != 1 || strings.Contains(dg[0], "api.cards.test") || !strings.Contains(dg[0], "www.cards.test") || strings.Contains(dg[0], "later.cards.test") || !strings.Contains(dg[0], "3 host(s) follow as separate messages") || strings.Contains(dg[0], "www.cards.test now resolves") {
 		t.Errorf("digest of the card channel: %v", dg)
 	}
 	// Channels without cards are unchanged: one digest that lists the new hosts.
