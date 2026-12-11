@@ -216,6 +216,11 @@ tell you which CVEs a version has; it identifies the version.
 
 ### Virtual hosts
 
+> **Word list:** the scan has no list of its own. It uses the dnsx brute force list: the built-in list
+> plus "Your own word list", both set under *dnsx brute force* on the Tools page.
+> **CDN:** only direct addresses are scanned, never an address behind a CDN or WAF. A name whose DNS
+> points at a CDN is still tried on your direct addresses; that is how an origin server is found.
+
 A web server can serve many sites on one address and picks the site by the name in the request. The
 **Virtual host scan** (Tools page; runs in projects that permit probing) looks for sites that are served
 under a name DNS does not point at that server:
