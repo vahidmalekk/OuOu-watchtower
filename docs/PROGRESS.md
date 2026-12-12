@@ -614,6 +614,14 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   the user guide. **Not verified:** a fresh build with the new default (the existing servers were
   built with the option set explicitly).
 
+- **2026-12-12, owner report — a long Telegram message switched every recipient off:** a plain-text
+  message over Telegram's limit (4096 UTF-16 units) was refused with HTTP 400, and every 400 was
+  treated like "chat not found": the recipient was marked as having stopped the bot, so the channel
+  ended up with nobody to send to. Now a plain-text message that is too long is sent as several
+  messages, cut between lines, and a recipient is only taken off the list when Telegram says the
+  chat itself is gone or blocked (403, or 400 with "chat not found" and the like). **Verified:** Go
+  tests against a stand-in Telegram API. **Not verified:** a real over-long digest in a real chat.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

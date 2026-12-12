@@ -479,9 +479,10 @@ func (w *Worker) sendTelegram(ctx context.Context, log *slog.Logger, d db.Notifi
 			waiting++
 		default:
 			failed++
-			// 403: the person blocked the bot or deleted the chat. They stop being a recipient until they
-			// press Start again; 400 (chat not found) is recorded the same way.
-			if r.id != 0 && (res.StatusCode == 403 || res.StatusCode == 400) {
+			// The person blocked the bot or the chat is gone: they stop being a recipient until they press
+			// Start again. A message Telegram refuses for its own sake (too long, malformed) is this
+			// delivery's failure and says nothing about the recipient.
+			if r.id != 0 && notify.TelegramRecipientGone(res.StatusCode, err.Error()) {
 				if _, err := w.q.StopTelegramSubscriber(bg, db.StopTelegramSubscriberParams{Reason: "Telegram refused the message: " + err.Error(),
 					ChannelID: ch.ID, ChatID: r.id}); err != nil {
 					log.Error("could not stop a subscriber", "error", err.Error())

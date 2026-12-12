@@ -322,9 +322,113 @@ type Result struct {
 	Retry bool
 }
 
+// telegramSplitAt is where a plain-text Telegram message is split: a margin below Telegram's limit of
+// 4096, which it counts in UTF-16 units (an emoji counts as two).
+const telegramSplitAt = 3900
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// SplitTelegramText cuts a plain-text message into parts Telegram accepts. It cuts between lines; a
+// single line that is too long by itself is cut between characters. A message that fits is returned
+// as it is.
+func SplitTelegramText(body string) []string {
+	if utf16Len(body) <= telegramSplitAt {
+		return []string{body}
+	}
+	var parts []string
+	var cur strings.Builder
+	curLen := 0
+	flush := func() {
+		if s := strings.Trim(cur.String(), "\n"); s != "" {
+			parts = append(parts, s)
+		}
+		cur.Reset()
+		curLen = 0
+	}
+	for _, line := range strings.Split(body, "\n") {
+		n := utf16Len(line) + 1
+		if n > telegramSplitAt { // one very long line: cut it between characters
+			flush()
+			for _, r := range line {
+				w := 1
+				if r > 0xFFFF {
+					w = 2
+				}
+				if curLen+w > telegramSplitAt {
+					flush()
+				}
+				cur.WriteRune(r)
+				curLen += w
+			}
+			flush()
+			continue
+		}
+		if curLen+n > telegramSplitAt {
+			flush()
+		}
+		cur.WriteString(line)
+		cur.WriteByte('\n')
+		curLen += n
+	}
+	flush()
+	return parts
+}
+
+// TelegramRecipientGone reports whether a refused message means the recipient can no longer be
+// reached (they blocked the bot, the chat is gone), as opposed to something being wrong with the
+// message itself. Only the former may take a recipient off a channel's list.
+func TelegramRecipientGone(statusCode int, errText string) bool {
+	if statusCode == 403 {
+		return true
+	}
+	if statusCode != 400 {
+		return false
+	}
+	t := strings.ToLower(errText)
+	for _, sign := range []string{"chat not found", "user is deactivated", "bot was kicked", "bot was blocked", "peer_id_invalid", "group chat was upgraded", "chat was deleted", "have no rights to send"} {
+		if strings.Contains(t, sign) {
+			return true
+		}
+	}
+	return false
+}
+
 // Send delivers body to a channel. secret is the decrypted webhook URL or bot token. The returned
 // error text never contains the secret.
 func Send(ctx context.Context, s Settings, kind, secret string, config map[string]any, body string) (Result, error) {
+	// Telegram refuses a message over its length limit outright. A plain-text message that is too
+	// long (a digest of a scan with many changes) goes out as several messages instead.
+	if kind == "telegram" {
+		if mode, _ := config["parse_mode"].(string); mode == "" {
+			if parts := SplitTelegramText(body); len(parts) > 1 {
+				var res Result
+				var err error
+				for i, part := range parts {
+					if i > 0 {
+						select {
+						case <-ctx.Done():
+							return res, ctx.Err()
+						case <-time.After(300 * time.Millisecond): // keep them in order
+						}
+					}
+					if res, err = Send(ctx, s, kind, secret, config, part); err != nil {
+						return res, err
+					}
+				}
+				return res, nil
+			}
+		}
+	}
 	var endpoint string
 	var payload any
 	switch kind {
