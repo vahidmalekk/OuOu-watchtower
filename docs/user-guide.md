@@ -210,11 +210,13 @@ and never exploits anything; but it does use the service the way an attacker wou
 mail server to relay a test message, logs in to FTP as "anonymous"). It therefore counts as a
 vulnerability check: tick it per project next to Nuclei. It needs the port scan.
 
-**Nmap is not included by default.** It has its own licence (the Nmap Public Source License), which is
-not a standard open-source licence. To use it, set `WATCHTOWER_WITH_NMAP=true` in `.env` and rebuild the
-worker (`docker compose build worker && docker compose up -d worker`): the image then installs Alpine's
-nmap packages. Without it the tool is listed as "not installed" and the step is skipped. It does not
-tell you which CVEs a version has; it identifies the version.
+**Nmap is installed when you build the worker image**, from Alpine's packages; it is not part of this
+repository. It has its own licence (the Nmap Public Source License), which is not a standard open-source
+licence: if you pass a built image on to others, you are redistributing Nmap and must follow it. To build
+without Nmap, set `WATCHTOWER_WITH_NMAP=false` in `.env` and rebuild the worker
+(`docker compose build worker && docker compose up -d worker`); the tool is then listed as "not
+installed" and the step is skipped. It does not tell you which CVEs a version has; it identifies the
+version.
 
 ### Virtual hosts
 

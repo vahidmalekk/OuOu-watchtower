@@ -606,6 +606,14 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   and API answer, a wrong login gets 401, a browser that checks certificates refuses the self-signed
   one). **Not verified:** a certificate supplied in `deploy/tls/`; the e2e suite with TLS off.
 
+- **2026-12-12, owner decision — Nmap is built in by default:** `WITH_NMAP` now defaults to true, so a
+  plain `docker compose up -d --build` produces a worker with the Nmap service scan installed;
+  `WATCHTOWER_WITH_NMAP=false` builds without it. The repository still contains no Nmap code or
+  binary: the packages are downloaded from Alpine by whoever builds the image, and the licence note
+  (redistribution of a built image falls under the NPSL) stays in the Dockerfile, `.env.example` and
+  the user guide. **Not verified:** a fresh build with the new default (the existing servers were
+  built with the option set explicitly).
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

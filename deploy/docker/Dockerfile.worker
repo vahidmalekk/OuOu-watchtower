@@ -54,14 +54,14 @@ RUN set -eu; \
     echo "$sum  /tmp/nuclei.zip" | sha256sum -c -; \
     mkdir -p /out/tooldata; unzip -q /tmp/nuclei.zip nuclei -d /out; chmod 755 /out/nuclei; rm /tmp/nuclei.zip
 
-# Nmap is optional and is NOT part of Watchtower: it has its own licence (the Nmap Public Source
-# License), which is not a standard open-source licence. With WITH_NMAP=true this stage installs the
-# nmap packages of Alpine Linux, at build time, on the machine that builds the image, and the files
-# are copied into the worker image; without it the stage is empty and the "Nmap service scan" tool
-# shows as not installed. Whoever builds an image with Nmap inside and passes that image on to others
-# is redistributing Nmap and has to follow its licence: https://nmap.org/npsl/
+# Nmap is NOT part of Watchtower and is not in this repository: it has its own licence (the Nmap
+# Public Source License), which is not a standard open-source licence. This stage installs the nmap
+# packages of Alpine Linux, at build time, on the machine that builds the image, and the files are
+# copied into the worker image. With WITH_NMAP=false the stage is empty and the "Nmap service scan"
+# tool shows as not installed. Whoever builds an image with Nmap inside and passes that image on to
+# others is redistributing Nmap and has to follow its licence: https://nmap.org/npsl/
 FROM alpine:3.24 AS nmap
-ARG WITH_NMAP=false
+ARG WITH_NMAP=true
 ARG ALPINE_MIRROR=https://dl-cdn.alpinelinux.org/alpine
 RUN set -eu; mkdir -p /out; \
     if [ "$WITH_NMAP" = "true" ]; then \
@@ -102,7 +102,7 @@ COPY --from=naabu /out/naabu /usr/local/bin/
 COPY --from=nuclei /out/nuclei /usr/local/bin/
 # Mount point for the persistent tool data volume (Nuclei templates), writable by the worker user.
 COPY --from=nuclei --chown=65532:65532 /out/tooldata /var/lib/watchtower/tools
-# Empty unless the image was built with WITH_NMAP=true (see the nmap stage above).
+# Empty when the image was built with WITH_NMAP=false (see the nmap stage above).
 COPY --from=nmap /out/ /
 COPY --from=build /out/watchtower /usr/local/bin/watchtower
 USER 65532:65532
