@@ -98,7 +98,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, alterxDescriptor, aiSubdomainsDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.
@@ -308,6 +308,9 @@ func Detect(ctx context.Context, d Descriptor, binDir string) Installation {
 	args, re := []string{"-version", "-duc"}, versionRe
 	if d.ID == amassDescriptor.ID {
 		args, re = []string{"-version"}, bareVersionRe // prints just "v4.2.0"
+	}
+	if d.ID == alterxDescriptor.ID {
+		re = alterxVersionRe // "Current version: v0.1.0"
 	}
 	if d.ID == nmapDescriptor.ID {
 		args, re = []string{"--version"}, nmapVersionRe // "Nmap version 7.99 ( https://nmap.org )"

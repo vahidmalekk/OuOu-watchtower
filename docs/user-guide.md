@@ -24,6 +24,20 @@ Each tool shows whether it is installed on the workers and which version was det
 ship inside the worker image; nothing is installed by hand.
 
 - **Enable / Disable** switches a tool off for every project. The dialog says what you lose.
+- **alterx** and **AI subdomain guesses** run after the other subdomain sources, on the names those
+  found. Neither invents assets: a proposed name is checked in DNS and kept only if it exists, and
+  never when it merely matches a domain's wildcard answer. Names outside the domain are dropped
+  before any query is sent. Both need dnsx (DNS resolution) to be on.
+  - **alterx** builds variations of known names (`api` becomes `api-v2`, `dev-api`, `api.staging`).
+    By default it takes up to 500 known names per domain and tries 5,000 variations, three DNS
+    queries each, at the rate set for dnsx. Raise or lower "Variations to try per domain" to taste.
+  - **AI subdomain guesses** asks the connected AI model for names that fit the naming habits it
+    sees. It is **optional**: it runs only when an AI provider is enabled on the AI Providers page.
+    Without one the step is simply not part of the scan, and nothing is reported as failed. If the
+    provider does not answer, the step is marked "skipped" and the scan goes on as usual. What is
+    sent: up to 200 known host names of that domain, nothing else. Untick it in a project (or
+    disable it here) if host names must not go to the AI provider during scans. Hosts it finds are
+    listed as "found by ai-subdomains" with the provider's name.
 - **Settings** are limited to the listed fields and validated; there is no free-form argument box.
 - dnsx **Resolvers**: leave empty to use dnsx's public resolver list, or enter your own (one IP per line).
 - dnsx **Ask each domain's own name servers first** (on by default): at the start of a scan Watchtower

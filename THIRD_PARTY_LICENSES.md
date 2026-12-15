@@ -91,6 +91,7 @@ The worker image contains five tools compiled from pinned source (deploy/docker/
 | Amass | v4.2.0 | Apache-2.0 | https://github.com/owasp-amass/amass |
 | dnsx | v1.3.1 | MIT | https://github.com/projectdiscovery/dnsx |
 | httpx | v1.13.1 | MIT | https://github.com/projectdiscovery/httpx |
+| alterx | v0.1.0 | MIT | https://github.com/projectdiscovery/alterx |
 | naabu | v2.8.0 | MIT | https://github.com/projectdiscovery/naabu (statically linked with libpcap, BSD-3-Clause) |
 | Nuclei | v3.11.1 | MIT | https://github.com/projectdiscovery/nuclei (official release binary, pinned by SHA-256) |
 

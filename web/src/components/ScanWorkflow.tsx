@@ -2,7 +2,7 @@
 // them, with the subdomain sources side by side because they run in parallel. It is the same data as
 // the "Tool runs" table, shown so that the shape of a scan and where it currently is can be read at
 // a glance. Every node is a button that opens the step's row in the table.
-import { BellRing, Camera, CheckCircle2, CircleDashed, CircleSlash, Flag, Globe, Layers, LoaderCircle, Network, Play, Plug, Radar, RefreshCw, Server, ShieldAlert, TriangleAlert, XCircle, type LucideIcon } from 'lucide-react'
+import { BellRing, Camera, CheckCircle2, CircleDashed, CircleSlash, Flag, Globe, Layers, LoaderCircle, Network, Play, Plug, Radar, RefreshCw, Server, ShieldAlert, Shuffle, Sparkles, TriangleAlert, XCircle, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Scan, ToolExecution } from '../lib/api'
 import { elapsed } from '../lib/format'
@@ -32,6 +32,8 @@ const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   wayback: { title: 'Wayback Machine', icon: Globe },
   amass: { title: 'Amass', icon: Globe },
   'dnsx-bruteforce': { title: 'DNS brute force', icon: Globe },
+  alterx: { title: 'Name variations (alterx)', icon: Shuffle },
+  'ai-subdomains': { title: 'AI name guesses', icon: Sparkles },
   "dnsx|find the domains' own name servers": { title: 'Name servers', icon: Server },
   'dnsx|wildcard check': { title: 'Wildcard check', icon: Network },
   'dnsx|resolve hostnames': { title: 'Resolve hostnames', icon: Network },

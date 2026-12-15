@@ -136,6 +136,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, box *secretbox.Box, log *slog.Lo
 		Cfg: discovery.Config{BinDir: cfg.Worker.BinDir, ToolTimeout: cfg.Worker.ToolTimeout,
 			MaxToolsPerScan: cfg.Worker.MaxToolsPerScan, MaxHostsPerScan: cfg.Worker.MaxHostsPerScan,
 			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL, WaybackURL: cfg.Worker.WaybackURL, ScreenshotURL: cfg.Worker.ScreenshotURL}}
+	w.runner.AIClient = func(d ai.Descriptor, timeout time.Duration) *http.Client { return w.aiClient(d, timeout) }
 	w.runner.Limits = func() (int, int, time.Duration) {
 		l := w.limits.Load()
 		return l.MaxToolsPerScan, l.MaxHostsPerScan, l.ToolTimeout

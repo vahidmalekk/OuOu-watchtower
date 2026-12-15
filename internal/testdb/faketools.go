@@ -68,11 +68,28 @@ case " $* " in
 esac
 w=wildcard.jsonl; [ -n "$auth" ] && [ -f "$dir/wildcard.auth.jsonl" ] && w=wildcard.auth.jsonl
 while read -r h; do
+  echo "$h" >> "$dir/dnsx.queried"
   case "$h" in
     wt-*) [ -f "$dir/$w" ] && sed "s/HOST/$h/" "$dir/$w" ;;
     *) grep -F "\"host\":\"$h\"" "$dir/$f" 2>/dev/null ;;
   esac
 done
+exit 0
+`
+
+// fakeAlterx replays alterx.txt (names in the form alterx v0.1.0 prints them) and keeps the list of
+// known names it was given.
+const fakeAlterx = `#!/bin/sh
+dir=$(dirname "$0")
+case " $* " in
+  *" -version "*) echo "[INF] Current version: v0.1.0" >&2; exit 0 ;;
+esac
+echo "$*" >> "$dir/alterx.argv"
+prev=""; list=""
+for a in "$@"; do [ "$prev" = "-l" ] && list="$a"; prev="$a"; done
+cp "$list" "$dir/alterx.input"
+[ -f "$dir/alterx.fail" ] && exit 1
+cat "$dir/alterx.txt" 2>/dev/null
 exit 0
 `
 
@@ -152,7 +169,7 @@ exit 0
 func FakeTools(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, body := range map[string]string{"subfinder": fakeSubfinder, "amass": fakeAmass, "dnsx": fakeDnsx, "naabu": fakeNaabu, "httpx": fakeHttpx, "nuclei": fakeNuclei, "nmap": fakeNmap} {
+	for name, body := range map[string]string{"subfinder": fakeSubfinder, "amass": fakeAmass, "dnsx": fakeDnsx, "alterx": fakeAlterx, "naabu": fakeNaabu, "httpx": fakeHttpx, "nuclei": fakeNuclei, "nmap": fakeNmap} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}

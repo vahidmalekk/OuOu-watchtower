@@ -32,7 +32,7 @@ worker and a headless browser in a container of its own, normalises their output
 | Area | What you get |
 |---|---|
 | **Projects and scope** | Authorised domains, hostnames, IP addresses and CIDR ranges, exclusions (also by pattern), a scan interval, and a per-project choice of which tools may run. |
-| **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), the Wayback Machine, OWASP Amass and DNS brute force with a built-in or your own word list, with wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
+| **Subdomain discovery** | Subfinder, crt.sh (certificate transparency), the Wayback Machine, OWASP Amass and DNS brute force with a built-in or your own word list; then variations of the names found (alterx) and, optionally, names an AI model proposes, each kept only if it exists in DNS. With wildcard-DNS detection so a zone that answers for every name does not flood the inventory. |
 | **DNS monitoring** | A, AAAA, CNAME, MX, NS and TXT records, CDN/WAF recognition, and a careful "is it really gone?" check before anything is marked inactive. Each domain's queries go to that domain's own name servers first (found the way `dig NS example.com` finds them and checked before use); the resolvers you configure answer whatever those cannot. |
 | **Host profiles** | Open TCP ports (naabu, the 1000 most common by default), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`, and every hostname has a button that opens it in a new tab. |
 | **Virtual hosts** | On every web server address that is not behind a CDN or WAF, the same request is repeated with each known hostname of the project and a word list as the `Host` header. Names that get a page of their own are reported: hidden sites that do not resolve in DNS, and origin servers that answer directly for a name whose DNS points at a CDN. |
@@ -98,7 +98,7 @@ passive-only project never sends a packet towards its targets.
 | Level | Meaning | Tools |
 |---|---|---|
 | 0 | Passive: third-party data only | Subfinder, crt.sh, Wayback Machine |
-| 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass |
+| 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass, alterx, AI subdomain guesses |
 | 2 | Connects to the hosts | naabu (ports), httpx (HTTP), virtual host scan, screenshots |
 | 3 | Vulnerability checks | Nuclei |
 
@@ -119,7 +119,8 @@ flowchart TD
     end
 
     enum --> ingest["Canonicalise each name,<br/>check it against the scope,<br/>store asset + source"]
-    ingest --> resolve[dnsx: resolve names,<br/>collect DNS records, detect CDN]
+    ingest --> vary["From the names found:<br/>alterx variations, and names an AI model<br/>proposes (only with a provider connected).<br/>Kept only if they exist in DNS"]
+    vary --> resolve[dnsx: resolve names,<br/>collect DNS records, detect CDN]
     resolve --> gone[Confirm names that<br/>stopped resolving]
     gone --> l2{Probing<br/>permitted?}
     l2 -- no --> diff

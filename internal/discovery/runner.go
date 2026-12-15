@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	mrand "math/rand/v2"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -36,6 +37,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/time/rate"
 
+	"github.com/watchtower-easm/watchtower/internal/ai"
 	"github.com/watchtower-easm/watchtower/internal/notify"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/shots"
@@ -90,6 +92,8 @@ type Runner struct {
 	// Limits, when set, supplies the limits for a scan that is about to start (they can be changed
 	// while the worker runs). Values that are not positive leave the configured one in place.
 	Limits func() (maxTools, maxHosts int, toolTimeout time.Duration)
+	// AIClient, when set, replaces the HTTP client used to reach an AI provider (tests).
+	AIClient func(ai.Descriptor, time.Duration) *http.Client
 }
 
 // Outcome is the result of a scan run.
@@ -342,6 +346,12 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 		add("amass", amass, s)
 		add("brute", brute, s)
 	}
+	// After the sources above: variations of the names found (alterx), and names an AI model
+	// proposes when a provider is connected. See variations.go. Both need dnsx, which checks the
+	// proposed names and later resolves the ones that exist.
+	if ok, _ := x.usable(dnsx, global, projectTools); ok {
+		x.planVariations(ctx, seeds, add)
+	}
 	// DNS steps need names; a project of addresses alone goes straight to probing.
 	if len(hosts) > 0 {
 		add("records", dnsx, "resolve hostnames")
@@ -485,6 +495,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 		}
 		wg.Wait()
 	}
+	x.runVariations(ctx, byKind("permute"), byKind("ai-guess"))
 	var negativeEvidenceAllowed bool
 	var unresolved []db.ListResolvableHostsRow
 	for _, p := range byKind("records") {

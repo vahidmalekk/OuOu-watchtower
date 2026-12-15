@@ -719,6 +719,32 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   time, not automatically for new findings; in the findings table the opinion is shown in the
   finding's column, which is narrow.
 
+- **2026-12-15, owner request — alterx and AI subdomain guesses:** two new tools (15 in the registry)
+  that run after the subdomain sources and before resolution, on the names those found. **alterx**
+  (ProjectDiscovery, MIT, v0.1.0, compiled into the worker image) builds variations of up to 500
+  known names per domain and tries 5,000 of them by default. **AI subdomain guesses** (built in)
+  shows the connected AI model up to 200 known names of a domain and asks for up to 300 likely
+  further ones. A proposed name is canonicalised, must lie under the domain the step was asked
+  about, at most four labels deeper, and not be known; then dnsx asks whether it exists, and a name
+  that only matches the domain's wildcard answer is discarded. What exists is stored through the
+  same path as every other source. Both are planned only when dnsx is usable for the project.
+  **Owner rule: AI must never cause an error.** With no provider connected the AI step is not
+  planned at all; a provider that fails, a missing key or an unusable answer ends the step as
+  "skipped" with the reason, never as failed, so the scan state and notifications are as without
+  it. The code is in its own file (`internal/discovery/variations.go`); the runner got three
+  hooks (plan, run, an optional HTTP client for tests) and nothing else changed there.
+  **Verified:** the real alterx v0.1.0 built and run by hand (options, output form, behaviour
+  without a writable home directory); the deployed worker detects it; Go tests of the command
+  lines, of the pipeline with replayed tool output (kept only when resolving, out-of-scope and
+  malformed names never queried, wildcard zone, second scan announces nothing again, alterx
+  failing, tool off, passive project) and of the AI step against a stand-in provider (not planned
+  without a provider, model sees alterx's finds, key sent and not logged, failing provider
+  skipped with a completed scan and no TOOL_FAILED, useless answer, switched off); the full
+  suite. A scheduled scan on the deployment was running its first real alterx steps when this
+  was written. **Not verified:** the AI step with a real model; the finished real scan.
+  **Limits:** alterx's variations are a random-order cut of what it can build, so a scan does not
+  try the same 5,000 each time; each domain's step can take a few minutes at dnsx's rate limit.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
