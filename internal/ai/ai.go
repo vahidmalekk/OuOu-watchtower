@@ -1,5 +1,5 @@
 // Package ai describes the AI providers an administrator can connect and checks that a configured
-// provider answers. Nothing in Watchtower sends work to them yet.
+// provider answers, and sends a conversation to one (see chat.go; used by the assistant).
 //
 // A check only lists the provider's models (and, where the provider has one, reads the key's own
 // status): it never sends a prompt, so it costs nothing.

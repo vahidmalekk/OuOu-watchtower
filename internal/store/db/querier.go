@@ -20,8 +20,21 @@ type Querier interface {
 	AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error)
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
+	// Recent changes. What a project's first scan found is its starting point, not a change.
+	ChatEvents(ctx context.Context, arg ChatEventsParams) ([]ChatEventsRow, error)
+	// ---------- what the assistant is told about a project ----------
+	ChatHostCounts(ctx context.Context, projectID uuid.UUID) ([]ChatHostCountsRow, error)
+	// In-scope hosts with what the scans know about them. Active hosts first, then those with the most
+	// open ports, so that a cut-off list keeps the most informative ones.
+	ChatHosts(ctx context.Context, arg ChatHostsParams) ([]ChatHostsRow, error)
+	ChatScans(ctx context.Context, arg ChatScansParams) ([]ChatScansRow, error)
+	ChatVulnCounts(ctx context.Context, projectID uuid.UUID) ([]ChatVulnCountsRow, error)
+	// Open findings, most severe first.
+	ChatVulns(ctx context.Context, arg ChatVulnsParams) ([]ChatVulnsRow, error)
 	// A worker takes one queued check. A check whose worker stopped is taken again after its lease.
 	ClaimAICheck(ctx context.Context) (AiProvider, error)
+	// A worker takes one answer to write. An answer whose worker stopped is taken again after its lease.
+	ClaimAIMessage(ctx context.Context) (AiMessage, error)
 	ClaimDelivery(ctx context.Context) (NotificationDelivery, error)
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
@@ -29,6 +42,12 @@ type Querier interface {
 	ClearAIDefault(ctx context.Context, provider string) error
 	CloseAlert(ctx context.Context, arg CloseAlertParams) (int64, error)
 	CloseOpenToolExecutions(ctx context.Context, arg CloseOpenToolExecutionsParams) error
+	CountAIConversations(ctx context.Context, userID uuid.UUID) (int32, error)
+	CountAIMessages(ctx context.Context, conversationID uuid.UUID) (int32, error)
+	// How many questions a user asked since a point in time, over all their conversations.
+	CountAIQuestionsSince(ctx context.Context, arg CountAIQuestionsSinceParams) (int32, error)
+	// Answers of this conversation that are still being written.
+	CountAIWaiting(ctx context.Context, conversationID uuid.UUID) (int32, error)
 	CountAPITokensByUser(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
 	// Open alerts per type; closed counts the closed ones of the same type.
@@ -46,6 +65,8 @@ type Querier interface {
 	CountScans(ctx context.Context, arg CountScansParams) (int64, error)
 	CountScreenshots(ctx context.Context, arg CountScreenshotsParams) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)
+	// ---------- conversations ----------
+	CreateAIConversation(ctx context.Context, arg CreateAIConversationParams) (AiConversation, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
 	CreateChannel(ctx context.Context, arg CreateChannelParams) (NotificationChannel, error)
 	CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error)
@@ -54,6 +75,7 @@ type Querier interface {
 	CreateSession(ctx context.Context, arg CreateSessionParams) error
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	DeactivateAsset(ctx context.Context, id uuid.UUID) error
+	DeleteAIConversation(ctx context.Context, arg DeleteAIConversationParams) (int64, error)
 	DeleteChannel(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteCredential(ctx context.Context, provider string) (int64, error)
 	DeleteExclusions(ctx context.Context, projectID uuid.UUID) error
@@ -73,9 +95,13 @@ type Querier interface {
 	FailExpiredScans(ctx context.Context) ([]FailExpiredScansRow, error)
 	// Stored only if nobody changed the configuration or asked again while the check ran.
 	FinishAICheck(ctx context.Context, arg FinishAICheckParams) error
+	FinishAIMessage(ctx context.Context, arg FinishAIMessageParams) error
 	FinishScan(ctx context.Context, arg FinishScanParams) (int64, error)
 	FinishTelegramPoll(ctx context.Context, arg FinishTelegramPollParams) error
 	FinishToolExecution(ctx context.Context, arg FinishToolExecutionParams) error
+	// Only the owner can read a conversation.
+	GetAIConversation(ctx context.Context, arg GetAIConversationParams) (GetAIConversationRow, error)
+	GetAIConversationForWorker(ctx context.Context, id uuid.UUID) (AiConversation, error)
 	GetAIProvider(ctx context.Context, provider string) (AiProvider, error)
 	GetActiveAPITokenByHash(ctx context.Context, tokenHash []byte) (ApiToken, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (Session, error)
@@ -105,6 +131,8 @@ type Querier interface {
 	GetWorkerSettings(ctx context.Context) (WorkerSetting, error)
 	HeartbeatWorker(ctx context.Context, arg HeartbeatWorkerParams) error
 	IncrementAssetMiss(ctx context.Context, id uuid.UUID) (int32, error)
+	// ---------- messages ----------
+	InsertAIMessage(ctx context.Context, arg InsertAIMessageParams) (AiMessage, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset, error)
 	// One Telegram card for one newly found asset. send_at spaces the cards of a scan out, after its digest.
 	InsertAssetDelivery(ctx context.Context, arg InsertAssetDeliveryParams) (int64, error)
@@ -123,6 +151,9 @@ type Querier interface {
 	LastToolErrors(ctx context.Context) ([]LastToolErrorsRow, error)
 	// The most recent scan of a project that ran the vulnerability check.
 	LastVulnScan(ctx context.Context, projectID uuid.UUID) (LastVulnScanRow, error)
+	// A user's own conversations, newest first.
+	ListAIConversations(ctx context.Context, userID uuid.UUID) ([]ListAIConversationsRow, error)
+	ListAIMessages(ctx context.Context, conversationID uuid.UUID) ([]AiMessage, error)
 	ListAIProviders(ctx context.Context) ([]AiProvider, error)
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
@@ -195,6 +226,8 @@ type Querier interface {
 	ReactivateAsset(ctx context.Context, id uuid.UUID) error
 	RecordLoginFailure(ctx context.Context, id uuid.UUID) (int32, error)
 	RecordLoginSuccess(ctx context.Context, id uuid.UUID) error
+	// A worker that is shutting down hands an unfinished answer back, so another one writes it at once.
+	ReleaseAIMessage(ctx context.Context, id uuid.UUID) error
 	// Graceful shutdown: hand the scan back without consuming an attempt.
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
@@ -246,6 +279,8 @@ type Querier interface {
 	TelegramBotInUse(ctx context.Context, arg TelegramBotInUseParams) (int64, error)
 	TelegramSubscriberCounts(ctx context.Context) ([]TelegramSubscriberCountsRow, error)
 	ToolStats(ctx context.Context) ([]ToolStatsRow, error)
+	// The first question becomes the title.
+	TouchAIConversation(ctx context.Context, arg TouchAIConversationParams) error
 	TouchAPIToken(ctx context.Context, id uuid.UUID) error
 	TouchAsset(ctx context.Context, arg TouchAssetParams) error
 	TouchSession(ctx context.Context, arg TouchSessionParams) error

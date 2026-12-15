@@ -489,6 +489,8 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"GET /api/v1/tools": "viewer", "PATCH /api/v1/tools/{id}": "admin",
 		"GET /api/v1/credentials": "admin", "PUT /api/v1/credentials/{provider}": "admin", "DELETE /api/v1/credentials/{provider}": "admin",
 		"GET /api/v1/ai/providers": "admin", "PUT /api/v1/ai/providers/{provider}": "admin", "DELETE /api/v1/ai/providers/{provider}": "admin", "POST /api/v1/ai/providers/{provider}/test": "admin",
+		"GET /api/v1/ai/chat": "operator", "GET /api/v1/ai/conversations": "operator", "POST /api/v1/ai/conversations": "operator",
+		"GET /api/v1/ai/conversations/{id}": "operator", "DELETE /api/v1/ai/conversations/{id}": "operator", "POST /api/v1/ai/conversations/{id}/messages": "operator",
 		"GET /api/v1/notification-channels": "operator", "POST /api/v1/notification-channels": "operator",
 		"PUT /api/v1/notification-channels/{id}": "operator", "DELETE /api/v1/notification-channels/{id}": "operator",
 		"POST /api/v1/notification-channels/{id}/test": "operator", "GET /api/v1/notification-deliveries": "operator",

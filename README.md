@@ -262,7 +262,9 @@ If the host cannot reach Docker Hub, load the base images another way (for examp
    with a key.
 3. **Notifications** (optional): add a Mattermost, Telegram or webhook channel and send a test message.
    **AI Providers** (optional, administrators) stores the connection to Claude, OpenRouter, Venice AI
-   or your own Ollama server. No feature uses AI yet; the page only keeps and tests the settings.
+   or your own Ollama server. The **Assistant** page (operators) then answers questions about a
+   project in a chat, from a summary of its scan results. With a hosted provider that summary leaves
+   your server; see the user guide before you enable it.
 4. **Projects → New project**: enter the domains you are authorised to assess, tick the tools that may
    run, set the scan interval, and start the first scan.
 5. Read the results under **Assets**, **Events**, **Vulnerabilities**, and the report on the project page.

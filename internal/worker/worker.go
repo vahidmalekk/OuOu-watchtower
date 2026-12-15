@@ -264,6 +264,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		defer close(aiChecks)
 		w.aiCheckLoop(ctx)
 	}()
+	// Writes the assistant's answers.
+	aiChat := make(chan struct{})
+	go func() {
+		defer close(aiChat)
+		w.aiChatLoop(ctx)
+	}()
 
 loop:
 	for {
@@ -313,6 +319,7 @@ loop:
 	<-deliveries
 	<-telegram
 	<-aiChecks
+	<-aiChat
 	w.log.Info("worker stopped")
 	return nil
 }

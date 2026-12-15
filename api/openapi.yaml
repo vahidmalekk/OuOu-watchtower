@@ -545,6 +545,47 @@ paths:
       responses:
         "202": { description: Check queued }
         "422": { $ref: "#/components/responses/Problem" }
+  /ai/chat:
+    get:
+      summary: Whether the assistant can be used and which provider and model would answer (operator)
+      responses:
+        "200": { description: Assistant status }
+  /ai/conversations:
+    get:
+      summary: The caller's own assistant conversations, newest first (operator)
+      responses:
+        "200": { description: Conversations }
+    post:
+      summary: Start a conversation about one project (operator)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [project_id], properties: { project_id: { type: string, format: uuid } } } } } }
+      responses:
+        "201": { description: Conversation created }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /ai/conversations/{id}:
+    get:
+      summary: A conversation of the caller with its messages; poll while an answer is PENDING or RUNNING (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Conversation and messages }
+        "404": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Delete a conversation of the caller (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Problem" }
+  /ai/conversations/{id}/messages:
+    post:
+      summary: Ask a question; the answer is written by a worker from a summary of the project's scan results (operator)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [content], properties: { content: { type: string, maxLength: 4000 } } } } } }
+      responses:
+        "202": { description: Question stored and answer queued }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
   /notification-channels:
     get:
       summary: Notification channels (operator). Secrets are never returned

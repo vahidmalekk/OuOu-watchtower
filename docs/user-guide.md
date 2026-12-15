@@ -45,9 +45,9 @@ sources return nothing without one.
 
 ### AI providers (AI Providers page, administrators)
 
-Here you store how Watchtower can reach an AI service. **No Watchtower feature uses AI yet**: this
-page only keeps the settings and checks that the connection works, so they are ready when a feature
-needs them. Nothing about your scans is sent to any provider.
+Here you store how Watchtower can reach an AI service. The settings are used by the **Assistant**
+(next section), which sends a summary of a project's scan results to the enabled provider with each
+question. This page itself, including its connection test, sends no scan data.
 
 | Provider | What you enter | Where requests go |
 |---|---|---|
@@ -82,6 +82,45 @@ Ollama notes:
   as Watchtower. Do not open Ollama's port to the internet: it has no login of its own.
 - Hosted providers are always reached over HTTPS at the fixed addresses above; they cannot be
   pointed anywhere else.
+
+### Assistant (Assistant page, operators and administrators)
+
+A chat about one project. Choose a project, click **New conversation** and ask in plain language,
+for example "What should I fix first?", "Which hosts have SSH open?" or "What changed recently?".
+The first AI provider feature: it needs one enabled provider on the AI Providers page (with several
+enabled, the one marked as default answers).
+
+How it works, and what that means for you:
+
+- **What the AI sees.** With every question Watchtower sends a text summary of that project only:
+  its targets, in-scope hosts with addresses, CDN, web answer, open ports, identified services and
+  technologies, the open findings, the latest changes and the latest scans, plus the conversation so
+  far. No API keys, no other project, no screenshots. With a hosted provider (Claude, OpenRouter,
+  Venice AI) this leaves your server; with Ollama it goes to your own Ollama server only. The page
+  says which provider answers.
+- **It only reads.** The assistant cannot start scans, change settings or look anything up. It sees
+  the results as they were when you asked.
+- **Large projects are cut.** A hosted provider gets up to about 400 hosts and 150 findings, a local
+  model about 150 hosts and 60 findings (most ports first, most severe first). The assistant is told
+  when a list is cut and is instructed to say so.
+- **Answers can be wrong.** A model can misread data or state general knowledge as if it were about
+  your project. Check anything important on the Assets and Vulnerabilities pages.
+- **Text from scanned sites is treated as data.** Page titles and banners are written by whoever
+  runs the scanned host. They are passed on one line each inside a marked block, and answers are
+  shown as text only (no links, no images), so such text cannot make your browser load anything.
+  It could still mislead the model's answer; this is a limit of all AI models.
+- **Private.** A conversation is visible only to the user who started it, not to administrators.
+  Deleting a project deletes its conversations. Questions and answers are not written to the logs;
+  the audit log records who asked, about which project and through which provider.
+- **Limits.** 40 questions per user and hour, 4,000 characters per question, one answer at a time
+  per conversation. Each question costs what your provider charges for roughly the size of the
+  summary plus the answer.
+- Answers are written by a worker (only workers have internet access) and appear when complete,
+  usually within some seconds to a minute; they are not shown word by word.
+
+With Ollama, Watchtower asks for a context window of 16,384 tokens so that the project summary fits.
+The model must support that size and the server needs the memory for it; small models also follow
+the rules above less reliably than large hosted ones.
 
 ## 4. Add a notification channel (Notifications page)
 

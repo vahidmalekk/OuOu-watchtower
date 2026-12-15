@@ -648,6 +648,38 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   **Limit:** an administrator can point the Ollama address at any private address the worker can
   reach; only "connected or not" and the HTTP status come back.
 
+- **2026-12-15, owner request — Assistant (chat about a project):** a new Assistant page where an
+  operator or administrator picks a project and asks questions; the enabled AI provider (the
+  default one when several are enabled) answers. With each question the worker sends instructions,
+  a text summary of that project only (targets, in-scope hosts with addresses, CDN, web answer,
+  ports, identified services, technologies; open findings; recent changes; latest scans) and up to
+  12 earlier messages. Hosted providers get up to 60,000 characters of data (400 hosts, 150
+  findings), Ollama 22,000 (150 hosts, 60 findings) with `num_ctx` 16384; a cut list is announced
+  to the model. The assistant only reads: it has no tools and cannot start or change anything.
+  Third-party text (titles, banners) is put on one line each inside a marked block whose markers
+  it cannot imitate, and answers are rendered as text with bold, code and lists only, never links,
+  images or markup. The API stores a question with an empty answer and a worker fills it in
+  (3 at a time, lease 240 s, handed back at shutdown); the page polls. Conversations are private
+  to their owner (also from administrators) and are deleted with their project. Limits: 40
+  questions per user and hour, 4,000 characters per question, 200 messages per conversation, 2,000
+  answer tokens. Questions and answers are not logged; the audit log records who asked, the
+  project and the provider. Claude via the Messages API, OpenRouter and Venice AI via
+  chat-completions, Ollama via `/api/chat`, all over plain HTTP like the connection test. Schema
+  v16. **Verified:** Go tests of each provider's request and answer format against stand-in
+  servers; of the summary, including a hostile page title and a project of 900 hosts; of the worker
+  end to end after a real test scan (data of another project never sent, follow-up carries the
+  conversation, provider error shown, hand-back at shutdown); of the API (privacy between users,
+  limits, one answer at a time, cascade, nothing in logs); the page on the deployed front end in
+  Chrome with a stand-in API (dark, light, 390 px; an answer containing an image, a link and a
+  script tag loaded nothing); on the deployed stack a queued question was picked up by the worker;
+  from this server `api.anthropic.com/v1/messages` refused an invalid key with HTTP 401.
+  **Not verified:** a real answer from any real model (no key and no Ollama server were available),
+  so answer quality and the usefulness of the summary are untested; signing in to the deployed
+  page. **Limits:** answers appear when complete, not word by word; one project per conversation;
+  the summary is rebuilt and sent in full with every question (cost grows with project size);
+  hostile text in scan data can still mislead the model's answer, though it cannot make the page
+  load anything or make the assistant act.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

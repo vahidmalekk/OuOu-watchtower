@@ -13,6 +13,7 @@ import { sessionQuery, setupStatusQuery } from './lib/session'
 import { applyTheme } from './lib/theme'
 import { CredentialsPage, NotificationsPage, ToolsPage, WorkersPage } from './routes/Admin'
 import { AIProvidersPage } from './routes/AI'
+import { AssistantPage } from './routes/Assistant'
 import { AuditLogsPage } from './routes/AuditLogs'
 import { AlertsPage, AssetsPage, EventsPage, ScanDetailPage, ScansPage, VulnerabilitiesPage } from './routes/Discovery'
 import { NucleiPage } from './routes/Vulns'
@@ -141,6 +142,8 @@ const alertsRoute = createRoute({ getParentRoute: () => appRoute, path: '/alerts
 const toolsRoute = createRoute({ getParentRoute: () => appRoute, path: '/tools', component: ToolsPage })
 const nucleiRoute = createRoute({ getParentRoute: () => appRoute, path: '/tools/nuclei', component: NucleiPage })
 const credentialsRoute = createRoute({ getParentRoute: () => appRoute, path: '/credentials', component: guard('admin', CredentialsPage) })
+const assistantRoute = createRoute({ getParentRoute: () => appRoute, path: '/assistant', component: guard('operator', AssistantPage) })
+const assistantConversationRoute = createRoute({ getParentRoute: () => appRoute, path: '/assistant/$id', component: guard('operator', AssistantPage) })
 const aiRoute = createRoute({ getParentRoute: () => appRoute, path: '/ai-providers', component: guard('admin', AIProvidersPage) })
 const notificationsRoute = createRoute({ getParentRoute: () => appRoute, path: '/notifications', component: guard('operator', NotificationsPage) })
 const workersRoute = createRoute({ getParentRoute: () => appRoute, path: '/workers', component: WorkersPage })
@@ -155,7 +158,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   setupRoute,
   welcomeRoute,
-  appRoute.addChildren([overviewRoute, projectsRoute, projectNewRoute, projectRoute, projectEditRoute, assetsRoute, vulnsRoute, screenshotsRoute, scansRoute, scanRoute, alertsRoute, eventsRoute, toolsRoute, nucleiRoute, credentialsRoute, aiRoute, notificationsRoute, workersRoute, auditRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, tokensRoute, usersRoute])]),
+  appRoute.addChildren([overviewRoute, projectsRoute, projectNewRoute, projectRoute, projectEditRoute, assetsRoute, vulnsRoute, screenshotsRoute, scansRoute, scanRoute, alertsRoute, eventsRoute, toolsRoute, nucleiRoute, credentialsRoute, aiRoute, assistantRoute, assistantConversationRoute, notificationsRoute, workersRoute, auditRoute, settingsRoute.addChildren([settingsIndexRoute, accountRoute, tokensRoute, usersRoute])]),
 ])
 
 const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 300, defaultPreload: false })

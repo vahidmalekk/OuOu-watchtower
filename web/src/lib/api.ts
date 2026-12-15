@@ -506,6 +506,35 @@ export interface AIProvider {
   updated_at: string | null
 }
 
+export interface AIChatStatus {
+  available: boolean
+  reason: string
+  max_question: number
+  questions_per_hour: number
+  provider: { id: string; label: string; model: string; local: boolean } | null
+}
+
+export interface AIConversation {
+  id: string
+  project_id: string
+  project_name: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AIMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  state: 'DONE' | 'PENDING' | 'RUNNING' | 'FAILED'
+  error: string
+  provider: string
+  model: string
+  created_at: string
+  finished_at: string | null
+}
+
 export interface CredentialProvider {
   provider: string
   tools: string[]

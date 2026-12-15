@@ -185,6 +185,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/ai/providers/{provider}", s.authed(auth.RoleAdmin, s.handlePutAIProvider))
 	mux.HandleFunc("DELETE /api/v1/ai/providers/{provider}", s.authed(auth.RoleAdmin, s.handleDeleteAIProvider))
 	mux.HandleFunc("POST /api/v1/ai/providers/{provider}/test", s.authed(auth.RoleAdmin, s.handleTestAIProvider))
+	mux.HandleFunc("GET /api/v1/ai/chat", s.authed(auth.RoleOperator, s.handleAIChatStatus))
+	mux.HandleFunc("GET /api/v1/ai/conversations", s.authed(auth.RoleOperator, s.handleListAIConversations))
+	mux.HandleFunc("POST /api/v1/ai/conversations", s.authed(auth.RoleOperator, s.handleCreateAIConversation))
+	mux.HandleFunc("GET /api/v1/ai/conversations/{id}", s.authed(auth.RoleOperator, s.handleGetAIConversation))
+	mux.HandleFunc("DELETE /api/v1/ai/conversations/{id}", s.authed(auth.RoleOperator, s.handleDeleteAIConversation))
+	mux.HandleFunc("POST /api/v1/ai/conversations/{id}/messages", s.authed(auth.RoleOperator, s.handleAskAI))
 
 	mux.HandleFunc("GET /api/v1/notification-channels", s.authed(auth.RoleOperator, s.handleListChannels))
 	mux.HandleFunc("POST /api/v1/notification-channels", s.authed(auth.RoleOperator, s.handleCreateChannel))
@@ -228,6 +234,8 @@ func Routes() []string {
 		"GET /api/v1/tools", "PATCH /api/v1/tools/{id}",
 		"GET /api/v1/credentials", "PUT /api/v1/credentials/{provider}", "DELETE /api/v1/credentials/{provider}",
 		"GET /api/v1/ai/providers", "PUT /api/v1/ai/providers/{provider}", "DELETE /api/v1/ai/providers/{provider}", "POST /api/v1/ai/providers/{provider}/test",
+		"GET /api/v1/ai/chat", "GET /api/v1/ai/conversations", "POST /api/v1/ai/conversations", "GET /api/v1/ai/conversations/{id}",
+		"DELETE /api/v1/ai/conversations/{id}", "POST /api/v1/ai/conversations/{id}/messages",
 		"GET /api/v1/notification-channels", "POST /api/v1/notification-channels", "PUT /api/v1/notification-channels/{id}",
 		"DELETE /api/v1/notification-channels/{id}", "POST /api/v1/notification-channels/{id}/test",
 		"GET /api/v1/notification-channels/{id}/subscribers", "PATCH /api/v1/notification-channels/{id}/subscribers/{chat_id}",

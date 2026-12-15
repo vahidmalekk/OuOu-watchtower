@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
-import { Activity, Bell, BellRing, Boxes, Camera, Cpu, FolderKanban, History, KeyRound, LogOut, Menu, Moon, Radar, ScrollText, Settings, Sparkles, Sun, Wrench, X, type LucideIcon, ShieldAlert } from 'lucide-react'
+import { Activity, Bell, BellRing, Boxes, Camera, Cpu, FolderKanban, History, KeyRound, LogOut, Menu, MessagesSquare, Moon, Radar, ScrollText, Settings, Sparkles, Sun, Wrench, X, type LucideIcon, ShieldAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Brand } from '../components/Brand'
 import { Button, Tag, cx } from '../components/ui'
@@ -24,6 +24,7 @@ const groups: { title: string; items: NavItem[] }[] = [
       { to: '/scans', label: 'Scans', icon: Radar, match: '/scans' },
       { to: '/alerts', label: 'Alerts', icon: BellRing, match: '/alerts' },
       { to: '/events', label: 'Events', icon: History, match: '/events' },
+      { to: '/assistant', label: 'Assistant', icon: MessagesSquare, match: '/assistant', min: 'operator' },
     ],
   },
   {

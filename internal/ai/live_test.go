@@ -33,6 +33,21 @@ func TestLiveProviders(t *testing.T) {
 			t.Logf("%s answered: %v", d.DefaultBaseURL, err)
 			wantErr(t, err, "HTTP 401")
 		})
+		t.Run(id+"/a question with an invalid key is refused", func(t *testing.T) {
+			_, err := Chat(ctx, Client(d, 30*time.Second), d, d.DefaultBaseURL, invalid, "any-model", "Answer briefly.", []Message{{Role: "user", Content: "Say OK."}}, 16)
+			t.Logf("%s answered: %v", d.DefaultBaseURL, err)
+			wantErr(t, err, "HTTP 401")
+		})
+		// WATCHTOWER_AI_LIVE_<PROVIDER>_MODEL together with the key asks one real, tiny question.
+		if key, model := os.Getenv("WATCHTOWER_AI_LIVE_"+strings.ToUpper(id)+"_KEY"), os.Getenv("WATCHTOWER_AI_LIVE_"+strings.ToUpper(id)+"_MODEL"); key != "" && model != "" {
+			t.Run(id+"/a real question", func(t *testing.T) {
+				res, err := Chat(ctx, Client(d, 60*time.Second), d, d.DefaultBaseURL, key, model, "Answer in one word.", []Message{{Role: "user", Content: "Reply with the word OK."}}, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("answer %q, tokens in/out %v/%v", res.Text, res.InputTokens, res.OutputTokens)
+			})
+		}
 		if key := os.Getenv("WATCHTOWER_AI_LIVE_" + strings.ToUpper(id) + "_KEY"); key != "" {
 			t.Run(id+"/real key", func(t *testing.T) {
 				res, err := Check(ctx, Client(d, 30*time.Second), d, d.DefaultBaseURL, key)

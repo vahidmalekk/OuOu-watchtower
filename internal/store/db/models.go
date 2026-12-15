@@ -10,6 +10,31 @@ import (
 	"github.com/google/uuid"
 )
 
+type AiConversation struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	ProjectID uuid.UUID
+	Title     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type AiMessage struct {
+	ID             uuid.UUID
+	ConversationID uuid.UUID
+	Role           string
+	Content        string
+	State          string
+	Error          string
+	Provider       string
+	Model          string
+	InputTokens    *int32
+	OutputTokens   *int32
+	LeaseUntil     *time.Time
+	CreatedAt      time.Time
+	FinishedAt     *time.Time
+}
+
 type AiProvider struct {
 	Provider         string
 	Enabled          bool
