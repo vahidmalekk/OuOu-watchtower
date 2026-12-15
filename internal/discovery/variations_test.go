@@ -164,6 +164,37 @@ func TestAlterxInAWildcardZoneAndSwitchedOff(t *testing.T) {
 	}
 }
 
+func TestAlterxWildcardRotatingAddressIsCaughtByTheBatch(t *testing.T) {
+	h := newHarness(t)
+	// A wildcard zone that rotates between address sets. The start-of-scan sample only saw 198.51.100.1;
+	// a second wildcard address (203.0.113.50) was never sampled, so on its own each guessed name that
+	// lands on it looks real. A flood of guesses all landing on it exposes it as a wildcard answer.
+	p := h.project("Rot", 1, 3, []string{"shop.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", twoKnown)
+	testdb.Put(t, h.bin, "wildcard.jsonl", `{"host":"HOST","a":["198.51.100.1"],"status_code":"NOERROR"}`+"\n")
+	testdb.Put(t, h.bin, "alterx.txt", "w1.shop.test\nw2.shop.test\nw3.shop.test\nw4.shop.test\nw5.shop.test\nreal.shop.test\n")
+	flood := rec("w1.shop.test", "a", "203.0.113.50") + rec("w2.shop.test", "a", "203.0.113.50") + rec("w3.shop.test", "a", "203.0.113.50") +
+		rec("w4.shop.test", "a", "203.0.113.50") + rec("w5.shop.test", "a", "203.0.113.50")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "203.0.113.1")+rec("www.shop.test", "a", "203.0.113.2")+rec("api.shop.test", "a", "203.0.113.3")+
+		flood+rec("real.shop.test", "a", "203.0.113.99"))
+
+	s := h.scan(p.ID)
+	hosts := h.assets(p.ID, "subdomain")
+	// The five names sharing the un-sampled wildcard address are discarded, not stored as new hosts.
+	for _, name := range []string{"w1.shop.test", "w2.shop.test", "w3.shop.test", "w4.shop.test", "w5.shop.test"} {
+		if _, ok := hosts[name]; ok {
+			t.Errorf("%s: a rotating wildcard answer was stored as a new subdomain", name)
+		}
+	}
+	// The one name with its own distinct address is still kept.
+	if _, ok := hosts["real.shop.test"]; !ok {
+		t.Error("real.shop.test: a name with its own address in a wildcard zone was dropped")
+	}
+	if e := h.execs(s.ID)["alterx:shop.test"]; e.Findings != 1 || !strings.Contains(e.Detail, "5 more resolved but only match the domain's wildcard answer") {
+		t.Errorf("alterx step: findings=%d %q", e.Findings, e.Detail)
+	}
+}
+
 // fakeAI stands in for an AI provider that speaks Ollama's chat API.
 type fakeAI struct {
 	mu     sync.Mutex

@@ -35,6 +35,13 @@ const (
 	aiGuessMaxTokens = 4000
 	// maxExtraLabels is how much deeper than the domain a proposed name may be.
 	maxExtraLabels = 4
+	// wildcardShareMin is how many of the guessed names must resolve to the same address, in a zone
+	// already known to answer for any name, before that address is taken to be a wildcard answer too.
+	// The wildcard check samples only a few random labels at the start of a scan, so a zone that
+	// rotates between several address sets can leave some of them unseen; a batch of guesses that all
+	// land on one of those addresses exposes it. A real name keeps its own distinct address and is
+	// not affected.
+	wildcardShareMin = 3
 )
 
 // aiConnected reports whether an AI provider is ready to be asked.
@@ -140,7 +147,12 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 		return 0, 0
 	}
 	own := x.authFor(p.input)
-	state, res, n, _, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+	type hit struct {
+		h string
+		f tools.Finding
+	}
+	var hits []hit
+	state, res, _, _, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
 		return tools.DnsxExistInvocation(x.Cfg.BinDir, dir, names, tools.WithResolvers(x.cfg["dnsx"], own))
 	}, func(line []byte) bool {
 		f, ok := tools.ParseDnsxLine(line)
@@ -151,22 +163,58 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 		if err != nil {
 			return false
 		}
-		x.mu.Lock()
-		wild := x.matchesWildcard(h, f)
-		x.mu.Unlock()
-		if wild {
-			wildcards++
-			return false
-		}
-		return x.ingestHost(ctx, p, h, providers)
+		hits = append(hits, hit{h, f})
+		return false
 	})
 	m.add(state, res, 0)
+
+	// Decide which of the resolved names are wildcard answers. In a zone already known to answer for
+	// any name, widen the wildcard address set with any address that several of the guessed names
+	// share (see wildcardShareMin): those are rotating wildcard answers the start-of-scan sample
+	// missed. matchesWildcard stays the single arbiter, now against the widened set.
+	wild := make([]bool, len(hits))
+	x.mu.Lock()
+	seed := p.input
+	if len(x.wildcard[seed]) > 0 {
+		share := map[string]int{}
+		for _, c := range hits {
+			seen := map[string]bool{}
+			for _, t := range []string{"A", "AAAA"} {
+				for _, v := range c.f.Records[t] {
+					a := strings.ToLower(v)
+					if !seen[a] {
+						seen[a] = true
+						share[a]++
+					}
+				}
+			}
+		}
+		for a, n := range share {
+			if n >= wildcardShareMin {
+				x.wildcard[seed][a] = true
+			}
+		}
+	}
+	for i, c := range hits {
+		wild[i] = x.matchesWildcard(c.h, c.f)
+	}
+	x.mu.Unlock()
+
+	for i, c := range hits {
+		if wild[i] {
+			wildcards++
+			continue
+		}
+		if x.ingestHost(ctx, p, c.h, providers) {
+			found++
+		}
+	}
 	if wildcards > 0 {
 		x.mu.Lock()
 		x.count("wildcard_filtered", wildcards)
 		x.mu.Unlock()
 	}
-	return n, wildcards
+	return found, wildcards
 }
 
 func wildcardNote(n int) string {
