@@ -38,6 +38,32 @@ ship inside the worker image; nothing is installed by hand.
     sent: up to 200 known host names of that domain, nothing else. Untick it in a project (or
     disable it here) if host names must not go to the AI provider during scans. Hosts it finds are
     listed as "found by ai-subdomains" with the provider's name.
+- **TLD brute force** looks for a project's root domains under other endings: for `example.com` it
+  asks DNS whether `example.net`, `example.org`, `example.co.uk` and so on are registered (they have
+  name servers, while a made-up name under the same ending has none). It is **off unless you tick it
+  in a project**, because of what it does with a hit: **a found domain that shares a name server
+  with a root domain of the project is added to that project as a root domain automatically** and is
+  scanned with every tool the project ticked, starting in the scan that finds it. The project form
+  says so when you tick it.
+  - Found domains on other name servers are named in the step's result and not added: in a real run
+    for one name, 20 other domains were registered and only 2 of them were on the owner's name
+    servers; the rest were parked or belonged to other companies. "Add only domains on the project's
+    own name servers" (Tools → TLD brute force) can be switched off; every registered domain with
+    the name is then added and scanned, whoever owns it.
+  - A domain with the same name under another ending can belong to someone else. Put a domain that
+    is not yours into the project's **exclusions**: an excluded name is never asked about and never
+    added. If it was added already, remove it from the targets as well.
+  - By default about 2,080 endings are tried (every top-level domain and second-level endings such
+    as `co.uk`), one DNS query each plus one control query per ending, at the rate set for dnsx.
+    Measured with the default settings: about five minutes per name at the start of a scan.
+    "Try every ending" off leaves about a hundred common ones; "Your own endings" adds more.
+  - "Domains added per scan, at most" (default 25) stops a short or common name from pulling
+    hundreds of other people's domains into a project; what is over the limit is named in the
+    step's result and not scanned. A project holds at most 500 targets.
+  - A new domain is announced like a new subdomain ("New domain … found by TLD brute force and
+    added to the project as a root domain"); what the first scan of a project finds is part of its
+    starting point and is not announced. Every automatic addition is in the audit log
+    (`project.targets.auto_add`).
 - **Settings** are limited to the listed fields and validated; there is no free-form argument box.
 - dnsx **Resolvers**: leave empty to use dnsx's public resolver list, or enter your own (one IP per line).
 - dnsx **Ask each domain's own name servers first** (on by default): at the start of a scan Watchtower

@@ -33,6 +33,7 @@ const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   amass: { title: 'Amass', icon: Globe },
   'dnsx-bruteforce': { title: 'DNS brute force', icon: Globe },
   alterx: { title: 'Name variations (alterx)', icon: Shuffle },
+  'tld-bruteforce': { title: 'Other endings (TLD brute force)', icon: Globe },
   'ai-subdomains': { title: 'AI name guesses', icon: Sparkles },
   "dnsx|find the domains' own name servers": { title: 'Name servers', icon: Server },
   'dnsx|wildcard check': { title: 'Wildcard check', icon: Network },

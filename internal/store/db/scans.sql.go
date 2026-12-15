@@ -12,6 +12,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const backdateToolExecution = `-- name: BackdateToolExecution :exec
+UPDATE tool_executions SET started_at = now() - make_interval(secs => $1::float8) WHERE id = $2
+`
+
+type BackdateToolExecutionParams struct {
+	Seconds float64
+	ID      uuid.UUID
+}
+
+// For a step that ran before its row existed: moves the start back by how long the step took.
+func (q *Queries) BackdateToolExecution(ctx context.Context, arg BackdateToolExecutionParams) error {
+	_, err := q.db.Exec(ctx, backdateToolExecution, arg.Seconds, arg.ID)
+	return err
+}
+
 const cancelQueuedScan = `-- name: CancelQueuedScan :execrows
 UPDATE scans SET state = 'CANCELLED', finished_at = now(), error = 'Cancelled before it started.'
 WHERE id = $1 AND state = 'QUEUED'

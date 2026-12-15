@@ -19,6 +19,8 @@ type Querier interface {
 	// One row per day and project, so the chart can say whose they are.
 	AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error)
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
+	// For a step that ran before its row existed: moves the start back by how long the step took.
+	BackdateToolExecution(ctx context.Context, arg BackdateToolExecutionParams) error
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
 	// Recent changes. What a project's first scan found is its starting point, not a change.
 	ChatEvents(ctx context.Context, arg ChatEventsParams) ([]ChatEventsRow, error)

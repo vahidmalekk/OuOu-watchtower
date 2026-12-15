@@ -745,6 +745,44 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   **Limits:** alterx's variations are a random-order cut of what it can build, so a scan does not
   try the same 5,000 each time; each domain's step can take a few minutes at dnsx's rate limit.
 
+- **2026-12-16, owner request — TLD brute force** (tool `tld-bruteforce`, 16 in the registry, level 1,
+  **off unless a project ticks it**): the name of every root-domain target is looked for under other
+  endings (about 2,080: every top-level domain and second-level endings such as `co.uk`, from
+  `internal/tools/tlds.txt`, plus the operator's own). A candidate counts when dnsx finds NS records
+  for it and none for a made-up name under the same ending. **Owner decision: a found domain is
+  added to the project as a root-domain target automatically and scanned in the same scan with
+  every ticked tool** (the project form warns about it; CLAUDE.md records the exception to the
+  scope rule). **Added after the real run below, not asked for by the owner:** by default only a
+  found domain that shares a name server with a root domain of the project is added; the others
+  are named in the step's result (setting `same_owner_only`, on by default; off gives the literal
+  "add everything found"). To make the same scan cover it, the step runs while the scan is prepared, before
+  anything is planned; its tool run is recorded when execution starts, with the start time moved
+  back by how long it took (`BackdateToolExecution`). Safeguards: names in the exclusions are never
+  asked about or added; at most 25 domains per scan (setting) and 500 targets per project; an
+  incomplete sweep adds nothing; every addition is an `ASSET_DISCOVERED` event and an audit entry
+  (`project.targets.auto_add`, actor "system"). The code is in its own file
+  (`internal/discovery/tldsweep.go`); the runner got one field and three hooks (prepare, plan list,
+  execute) and nothing else changed there. No migration.
+  **Verified:** Go tests of the settings and the endings list, and of the pipeline with replayed
+  dnsx output (two domains found, added and scanned in the same scan with their subdomains; nothing
+  announced twice; a domain registered later found by a later scan; not ticked; passive-only
+  project; excluded domain never queried; the per-scan limit; no root domain; endings that answer
+  for any name; failing dnsx; a domain on other name servers not added; the check switched off;
+  own name servers unreadable); the full Go suite; the front end type-checks. With the real dnsx
+  1.3.1 in the deployed worker, the lookup alone (not a scan) for the name the owner gave as an
+  example: 4,168 queries in 291 s, 69 unanswered, no ending answered for a made-up name, 20 other
+  registered domains, 2 of them on the name servers of the owner's domain.
+  **Not verified:** a whole scan with the tool ticked on the deployment; the project form and the
+  scan diagram in a browser; the browser e2e suite was not re-run.
+  **Limits:** shared name servers are evidence of one owner, not proof: two customers of a
+  provider that gives everyone the same name servers would match, and an owner's domain kept at
+  another DNS provider is only listed; the sweep adds about five minutes per name to every scan;
+  queries that get no answer are misses until the next scan; the first 25 in
+  alphabetical order are taken when more are found; a domain removed from the targets comes back
+  at the next scan unless it is also excluded; subdomain-only projects are skipped; the endings
+  list is from the public suffix list of 2023-10 (endings created since are missing unless added
+  under "Your own endings").
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

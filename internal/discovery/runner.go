@@ -141,6 +141,8 @@ type run struct {
 	// auth holds, per authorized hostname, the addresses of the name servers that answer
 	// authoritatively for its zone. Empty for a domain: the configured resolvers are used.
 	auth map[string][]string
+	// tld is the outcome of the TLD brute force, which runs while the scan is prepared (tldsweep.go).
+	tld *tldOutcome
 	counters  map[string]int
 	events    map[string]int
 	warnings  []string
@@ -255,6 +257,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 		x.bruteCfg = tools.ParseStored(bd, global[bd.ID].Config)
 	}
 	x.loadCredentials(ctx)
+	// The TLD brute force may add root domains to the project, so it runs before anything is planned
+	// and before the stored names are compared with the scope. See tldsweep.go.
+	tldPlan := x.sweepTLDs(ctx, st, se, global, projectTools, installed)
 
 	// Scope may have changed since the assets were stored (a new exclusion, a removed target):
 	// bring every stored hostname in line before anything is resolved.
@@ -313,6 +318,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	}
 
 	var plans []*plan
+	if tldPlan != nil {
+		plans = append(plans, tldPlan)
+	}
 	add := func(kind string, d tools.Descriptor, input string) {
 		ok, _ := x.usable(d, global, projectTools)
 		if !ok {
@@ -449,6 +457,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 			x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, p.skip)
 		}
 	}
+	x.recordTLD(ctx, byKind("tld"))
 	for _, p := range byKind("nameservers") {
 		if ctx.Err() == nil && p.state == "PENDING" {
 			x.step(ctx, "Finding the domains' own name servers")

@@ -54,6 +54,8 @@ on a host outside `/opt/watchtower` and Watchtower's own containers, volumes and
 
 - **Scope is a hard boundary.** Only explicitly authorized targets may be actively touched. A discovered
   asset never becomes an active-scan input by itself. Every active tool input passes `scope.Authorize`.
+  One exception, decided by the owner on 2026-12-16: the TLD brute force (`internal/discovery/tldsweep.go`),
+  off unless a project ticks it, adds the domains it finds to that project as root-domain targets.
 - **No shell.** External tools run through `os/exec` with an argument array built by the adapter from
   schema-validated configuration. No user string is ever interpolated into a command line.
 - **Tool output is untrusted.** Parse it with strict, size-bounded parsers; store it as data; render it as

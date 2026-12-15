@@ -101,3 +101,8 @@ image: each worker downloads them at run time into its tool data volume.
 **Not yet done:** the Go dependencies compiled into those five binaries have not been inventoried.
 The worker image is built locally and is not published; that inventory is required before any
 image containing them is distributed.
+
+## Data files
+
+- `internal/tools/tlds.txt` (the endings tried by the TLD brute force) is derived from the ICANN section of the
+  [Public Suffix List](https://publicsuffix.org/), Mozilla Public License 2.0.

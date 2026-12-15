@@ -109,7 +109,7 @@ passive-only project never sends a packet towards its targets.
 | Level | Meaning | Tools |
 |---|---|---|
 | 0 | Passive: third-party data only | Subfinder, crt.sh, Wayback Machine |
-| 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass, alterx, AI subdomain guesses |
+| 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass, alterx, AI subdomain guesses, TLD brute force (off unless ticked: it adds the domains it finds to the project) |
 | 2 | Connects to the hosts | naabu (ports), httpx (HTTP), virtual host scan, screenshots |
 | 3 | Vulnerability checks | Nmap service scan (identifies and tests services on open ports), Nuclei |
 

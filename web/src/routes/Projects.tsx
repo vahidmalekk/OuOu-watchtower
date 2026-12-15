@@ -574,6 +574,14 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
                   </div>
                 </fieldset>
               ))}
+              {f.tools['tld-bruteforce'] && shownTools.some((t) => t.id === 'tld-bruteforce') && (
+                <Alert tone="warning" title="Domains found by the TLD brute force are added to this project automatically">
+                  If a domain of this project is also registered under another ending (for example.com: example.net, example.co.uk, …) and uses the same name servers, that domain
+                  becomes a root domain of this project and is scanned with every tool ticked here, starting in the scan that finds it. Found domains on other name servers are
+                  only listed in the scan's result. If a domain that is not yours is added all the same, remove it from the targets and add it to the exclusions on the previous
+                  step: an excluded name is never looked up or added.
+                </Alert>
+              )}
               {errors.tools && <Alert tone="error" title={errors.tools} live />}
               {f.tools.nuclei && (
                 <fieldset className="rounded-md border border-border p-4">

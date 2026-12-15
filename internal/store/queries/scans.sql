@@ -102,6 +102,10 @@ DELETE FROM tool_executions WHERE scan_id = $1;
 -- name: StartToolExecution :exec
 UPDATE tool_executions SET state = 'RUNNING', started_at = now(), tool_version = sqlc.arg(tool_version) WHERE id = sqlc.arg(id);
 
+-- name: BackdateToolExecution :exec
+-- For a step that ran before its row existed: moves the start back by how long the step took.
+UPDATE tool_executions SET started_at = now() - make_interval(secs => sqlc.arg(seconds)::float8) WHERE id = sqlc.arg(id);
+
 -- name: FinishToolExecution :exec
 UPDATE tool_executions
 SET state = sqlc.arg(state), finished_at = now(), exit_code = sqlc.narg(exit_code), findings = sqlc.arg(findings),
