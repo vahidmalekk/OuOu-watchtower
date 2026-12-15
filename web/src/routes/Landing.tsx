@@ -7,7 +7,7 @@ import '../styles/landing.css'
 
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BellRing, Container, Globe, Moon, MousePointer2, Network, Radar, Scale, ShieldAlert, Sun, Wrench, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BellRing, Container, Globe, Moon, MousePointer2, Network, Radar, ShieldAlert, Sun, type LucideIcon } from 'lucide-react'
 import { LazyMotion, animate, domAnimation, m, useInView, useMotionValue, useReducedMotion, useSpring, useTransform, type MotionValue } from 'motion/react'
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SVGProps } from 'react'
 import { Brand } from '../components/Brand'
@@ -49,9 +49,9 @@ const COPY = {
 }
 
 const FACTS: { value: string; label: string; icon: LucideIcon }[] = [
-  { value: '16 tools', label: 'in one scan', icon: Wrench },
-  { value: 'Self-hosted', label: 'with Docker Compose', icon: Container },
-  { value: 'Apache-2.0', label: 'free and open', icon: Scale },
+  { value: 'Private', label: 'on your own server', icon: Container },
+  { value: 'Automatic', label: 'scans on a schedule', icon: Radar },
+  { value: 'Alerts', label: 'when things change', icon: BellRing },
 ]
 
 /**

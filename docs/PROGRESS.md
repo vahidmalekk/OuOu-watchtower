@@ -813,7 +813,9 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
 - **2026-12-16, owner request — landing page wording:** the texts of `/welcome` were rewritten to
   read less like an advertisement: headline "Know what you have on the internet before someone
   else does.", a body that says what to do and what happens, step titles as actions ("Find the
-  subdomains", "Watch the DNS", …), and the stale "11 tools" corrected to 16 (the registry).
+  subdomains", "Watch the DNS", …), and the three facts under the buttons now say what the owner
+  of an installation gets (private on your own server, automatic scans on a schedule, alerts when
+  things change) in place of tool count, hosting and licence (owner's choice).
   Texts only; layout, colours and motion are unchanged. **Verified:** type-check, and the texts in
   the page served by the deployed front end. **Not verified:** how the longer lines wrap at every
   width in a browser.
