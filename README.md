@@ -34,6 +34,7 @@ an opinion on each finding. The two pictures show example data.
 - [Development and tests](#development-and-tests)
 - [Documentation](#documentation)
 - [Limits](#limits)
+- [Where and how AI is used](#where-and-how-ai-is-used)
 
 ## What it does
 
@@ -376,6 +377,84 @@ Repository layout:
 - alterx tries a random selection of the variations it can build, so two scans do not try the same
   names; AI subdomain guesses and AI opinions have not been measured against real models here.
 - A host that changes from one CDN provider to another is not announced.
+
+## Where and how AI is used
+
+AI is optional. Watchtower finds, scans and reports without it, and with no provider connected the
+interface shows no AI button, label or warning. Everything below applies only after an
+administrator enables a provider on the **AI Providers** page.
+
+### The four places
+
+| Where | Who starts it | What the model is sent | What comes back | What it can change |
+|---|---|---|---|---|
+| **Assistant** (its own page) | An operator or administrator asks a question | A text summary of one project (targets, in-scope hosts with addresses, CDN, web answer, open ports, identified services, technologies; open findings; recent changes; latest scans) and the last 12 messages of the conversation | An answer in the chat | Nothing. It has no tools and cannot start a scan or change a setting. |
+| **Check with AI** on a finding | An operator or administrator presses the button | That finding (template, matcher, where it matched, extracted values, how many hosts share it) and that host's profile. For an Nmap finding, the script's output. | A verdict (likely real, likely a false positive, check by hand), why, what it means, how to confirm, how to fix | Nothing. The verdict is a note beside the finding; the decision stays with a person. |
+| **Check with AI** on a host's service scan | An operator or administrator presses the button | What Nmap reported for that host's ports | A plain reading per port, concerns, what to do | Nothing |
+| **AI subdomain guesses** (a scan step) | Every scan of a project that has the tool on | Up to 200 known host names of one domain | Up to 300 proposed names | A proposed name becomes an asset only if DNS confirms it exists under that domain |
+
+The first three run only when someone asks. The fourth runs by itself during scans; switch the tool
+off on the Tools page or in a project if host names must not be sent then.
+
+### Providers
+
+| Provider | Where requests go | What you enter |
+|---|---|---|
+| Claude (Anthropic) | `https://api.anthropic.com` | API key, model |
+| OpenRouter | `https://openrouter.ai/api/v1` | API key, model |
+| Venice AI | `https://api.venice.ai/api/v1` | API key, model |
+| Ollama | your own server, at the address you enter | address, model |
+
+With a hosted provider the data in the table above leaves your server. With Ollama it goes to your
+own Ollama server only. When several providers are enabled, the one marked as default answers.
+
+### How it works
+
+- **Requests are made by the worker.** The API container has no internet access. It stores the
+  question, and a worker asks the provider and stores the answer; the page shows it when it is
+  complete (not word by word).
+- **Keys are encrypted** in the database, never returned by the API and never written to a log.
+  The interface shows the last four characters only.
+- **The connection test costs nothing.** It lists the provider's models and sends no prompt.
+- **Requests pass the outbound network policy.** Hosted providers are reached over HTTPS at their
+  fixed addresses only. An Ollama address may be on a private network, never on loopback or a
+  link-local address. Redirects are not followed.
+- **Limits per user:** 40 Assistant questions and 60 checks per hour.
+- **Conversations are private** to the user who started them, administrators included. Opinions on
+  findings are visible to everyone who can see the finding.
+- **Questions and answers are not logged.** The audit log records who asked, about which project
+  and through which provider.
+
+### Safeguards against text planted on scanned hosts
+
+Page titles, server banners and script output are written by whoever runs the scanned host, and
+could contain text meant to steer a model. Three things limit what such text can do:
+
+- It is passed as data inside a marked block, one value per line, with the block's markers made
+  impossible to imitate, and the instructions tell the model to treat it as data only.
+- The model cannot act. No AI feature can start a scan, change a setting, or close or hide a
+  finding. Names it proposes are checked against the project's scope before any DNS query, so it
+  cannot widen a scan.
+- Answers are displayed as text with bold, code and lists only. Nothing in an answer becomes a
+  link, an image or markup, so it cannot make your browser load anything.
+
+Such text can still mislead what the model writes. Treat every answer as an opinion to check.
+
+### If the provider is missing or fails
+
+A scan never gets worse because of AI. Without a provider the AI scan step is not planned. If the
+provider does not answer, rejects the key or returns nothing usable, that step is marked "skipped"
+with the reason; the scan still completes and no failure alert is sent. A failed Assistant answer
+or check shows the provider's reason in place and affects nothing else.
+
+### What has and has not been verified
+
+The request and answer formats of all four providers, the safeguards above and the behaviour
+without a provider are covered by tests against stand-in servers. Against the real services, only
+"an invalid key is refused" was checked, and only for Claude. No answer from a real model has been
+evaluated here, so the quality of answers, verdicts and name guesses is unmeasured. Claude is called
+over plain HTTP rather than through Anthropic's Go SDK, because compiling the SDK needs about
+2.5 GB of memory.
 
 ## Licence
 
