@@ -254,7 +254,7 @@ All settings live in [`.env.example`](.env.example) with comments. The ones peop
 | `WATCHTOWER_PUBLIC_URL` | empty | The public `https://` address when behind a proxy. Makes the session cookie `Secure`. |
 | `WATCHTOWER_WORKER_MEMORY`, `WATCHTOWER_WORKER_CPUS` | `1536M`, `1.0` | Worker limits. Raise both if you run large Nuclei scans. |
 | `WATCHTOWER_MAX_RUNNING_SCANS` | `2` | Scans running at the same time across all workers. |
-| `WATCHTOWER_SCAN_TIMEOUT`, `WATCHTOWER_TOOL_TIMEOUT` | `30m`, `15m` | Time limits. Vulnerability checks get extra time automatically. |
+| `WATCHTOWER_SCAN_TIMEOUT`, `WATCHTOWER_TOOL_TIMEOUT` | `2h30m`, `15m` | Time limits. Vulnerability checks get extra time automatically. |
 | `WATCHTOWER_ALLOW_INTERNAL_PROBE` | `false` | Allow probing of hosts on private addresses. Leave off unless you scan an internal lab. |
 | `WATCHTOWER_NOTIFY_ALLOW_CIDRS` | empty | Internal networks that notifications may be sent to (self-hosted Mattermost). |
 | `WATCHTOWER_GOPROXY`, `WATCHTOWER_ALPINE_MIRROR` | public defaults | Build-time mirrors for hosts that cannot reach the Go module proxy or Alpine's package server. Modules and packages stay signature-verified. |

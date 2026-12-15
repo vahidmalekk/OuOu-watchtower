@@ -185,7 +185,7 @@ var defaults = map[string]any{
 	"worker.cluster_max_running_scans": 4,
 	"worker.max_tools_per_scan":        2,
 	"worker.max_hosts_per_scan":        20000,
-	"worker.scan_timeout":              "30m",
+	"worker.scan_timeout":              "2h30m",
 	"worker.tool_timeout":              "15m",
 	"worker.scan_max_attempts":         2,
 	"worker.lease_duration":            "60s",
