@@ -5,7 +5,7 @@ organisation exposes to the Internet, re-checks it on a schedule, and tells you 
 subdomain, a DNS record that moved, a port that opened, a web server that started answering, a known
 vulnerability that appeared or was fixed.
 
-It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, naabu, httpx, Nuclei) in an isolated
+It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, alterx, naabu, httpx, Nmap, Nuclei) in an isolated
 worker and a headless browser in a container of its own, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
 
 > **Status: early development.** The discovery, monitoring and vulnerability-assessment workflow works
@@ -16,6 +16,13 @@ worker and a headless browser in a container of its own, normalises their output
 
 ![Project vulnerability assessment report](docs/screenshots/70-project-vulnerability-report.png)
 
+Optional AI features, shown only when you connect a provider: a chat about a project's results, and
+an opinion on each finding. The two pictures show example data.
+
+| Assistant | AI check of a finding |
+|---|---|
+| ![Assistant answering a question about a project](docs/screenshots/80-assistant.png) | ![AI opinion on a finding](docs/screenshots/81-ai-check-finding.png) |
+
 ## Contents
 
 - [What it does](#what-it-does)
@@ -23,6 +30,7 @@ worker and a headless browser in a container of its own, normalises their output
 - [Set it up](#set-it-up)
 - [First steps in the interface](#first-steps-in-the-interface)
 - [Operating it](#operating-it)
+- [Check your installation](#check-your-installation)
 - [Development and tests](#development-and-tests)
 - [Documentation](#documentation)
 - [Limits](#limits)
@@ -37,10 +45,12 @@ worker and a headless browser in a container of its own, normalises their output
 | **Host profiles** | Open TCP ports (naabu, the 1000 most common by default), HTTP status, title, web server and technologies (httpx). The assets list filters by status code, including regular expressions such as `30[12]` or `5xx`, and every hostname has a button that opens it in a new tab. |
 | **Virtual hosts** | On every web server address that is not behind a CDN or WAF, the same request is repeated with each known hostname of the project and a word list as the `Host` header. Names that get a page of their own are reported: hidden sites that do not resolve in DNS, and origin servers that answer directly for a name whose DNS points at a CDN. |
 | **Screenshots** | A picture of every web page that answers, taken by a headless browser in its own container. Shown in a gallery, in each host's details and in Telegram messages. |
+| **Service identification** | Nmap on the open ports that are not web servers: what runs there and in which version, plus checks for common misconfigurations (a database, cache or FTP server that answers without a password, an open mail relay). Each is reported as a finding. Nmap is installed at build time under its own licence and can be left out. |
 | **Vulnerability assessment** | Nuclei with a template policy (severities, tags, excluded templates), a browsable template catalogue, findings with history, "accept risk" and "false positive" decisions, automatic resolution and reopening, and a per-project report that also says which hosts were *not* checked and why. |
 | **Change events** | New and rediscovered assets, DNS and address changes, ports and services, new and resolved vulnerabilities. A failed or partial scan is never treated as evidence that something disappeared. |
 | **Alerts** | A page of its own for the changes worth a look right away — a new open port on a known host, a new IP address, a new vulnerability, a changed HTTP status, a new subdomain — with counts per kind. The same alerts lead the message each channel gets after a scan. |
 | **Notifications** | Mattermost, Telegram or a generic webhook: one message per scan, with a separate severity threshold for vulnerabilities. On Telegram every new subdomain also arrives as its own message with its IP addresses, CDN, technologies, screenshot and number of findings, and a **Details** button that shows the Nuclei report in place. |
+| **AI (optional)** | Connect Claude, OpenRouter, Venice AI or your own Ollama server and you get three things. An **Assistant**: a chat that answers questions about one project from a summary of its scan results. **Check with AI**: an opinion on a finding (likely real, likely a false positive, check by hand) with how to confirm and fix it, and a plain reading of a host's Nmap output. **AI subdomain guesses** during scans. An opinion never changes a finding. Without a provider none of this appears, and nothing is reported as missing or failed. |
 | **Administration** | Roles (viewer, operator, administrator), API tokens, an audit log, encrypted provider API keys, tool settings validated field by field (there is no free-text "extra arguments" box). |
 
 More screenshots are in [`docs/screenshots/`](docs/screenshots).
@@ -100,7 +110,7 @@ passive-only project never sends a packet towards its targets.
 | 0 | Passive: third-party data only | Subfinder, crt.sh, Wayback Machine |
 | 1 | Ordinary DNS queries | dnsx, DNS brute force, Amass, alterx, AI subdomain guesses |
 | 2 | Connects to the hosts | naabu (ports), httpx (HTTP), virtual host scan, screenshots |
-| 3 | Vulnerability checks | Nuclei |
+| 3 | Vulnerability checks | Nmap service scan (identifies and tests services on open ports), Nuclei |
 
 ```mermaid
 flowchart TD
@@ -262,15 +272,18 @@ If the host cannot reach Docker Hub, load the base images another way (for examp
 2. **API Credentials** (optional): add keys for Subfinder's data sources. Many sources return far more
    with a key.
 3. **Notifications** (optional): add a Mattermost, Telegram or webhook channel and send a test message.
-   **AI Providers** (optional, administrators) stores the connection to Claude, OpenRouter, Venice AI
-   or your own Ollama server. The **Assistant** page (operators) then answers questions about a
-   project in a chat, from a summary of its scan results. With a hosted provider that summary leaves
-   your server; see the user guide before you enable it. Findings and Nmap service scans also get
-   a **Check with AI** button: an opinion (likely real, likely a false positive, check by hand) that
-   never changes the finding. AI is optional: without a provider none of this is shown.
 4. **Projects → New project**: enter the domains you are authorised to assess, tick the tools that may
    run, set the scan interval, and start the first scan.
 5. Read the results under **Assets**, **Events**, **Vulnerabilities**, and the report on the project page.
+6. **AI Providers** (optional, administrators): connect Claude, OpenRouter, Venice AI or your own
+   Ollama server, test the connection, choose a model and enable it. After that:
+   - the **Assistant** page answers questions about a project in a chat;
+   - findings and Nmap service scans get a **Check with AI** button;
+   - scans ask the model for likely further subdomains (switch the tool "AI subdomain guesses" off
+     if host names must not be sent during scans).
+
+   With a hosted provider, the data needed for an answer leaves your server; with Ollama it stays
+   on your own. Read the AI sections of the user guide before you enable a provider.
 
 The full walkthrough is in [`docs/user-guide.md`](docs/user-guide.md).
 
@@ -290,6 +303,15 @@ the API and the worker start.
 
 **Nuclei templates** are kept in the `tooldata` volume, updated before each vulnerability check and on a
 timer, and can be updated by hand on the *Tools → Nuclei templates* page.
+
+## Check your installation
+
+[`docs/benchmark.md`](docs/benchmark.md) is a test plan a person can follow with one domain and one
+small VPS. You build a target whose right answers you know in advance (named subdomains, a fixed set
+of open ports, two web pages, a hidden virtual host, two files that should not be public, and three
+services without a password), scan it, and compare. It covers discovery, port scan, service
+identification, vulnerability checks, change detection, notifications, the AI features and recovery,
+and has a table for scan times.
 
 ## Development and tests
 
@@ -326,6 +348,7 @@ Repository layout:
 | Document | Contents |
 |---|---|
 | [`docs/user-guide.md`](docs/user-guide.md) | Using the product, troubleshooting. |
+| [`docs/benchmark.md`](docs/benchmark.md) | Test plan for checking an installation with one domain and one VPS. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Components, data flow, design choices. |
 | [`docs/database.md`](docs/database.md) | Schema and migrations. |
 | [`docs/threat-model.md`](docs/threat-model.md) | Threats considered and how each is handled. |
@@ -344,6 +367,15 @@ Repository layout:
   not detected.
 - Amass and crt.sh run without API keys.
 - One worker is the tested setup.
+- Do not restart or update Watchtower while a scan runs: a scan that is restarted in the middle
+  compares against its own half-finished results and can report changes that did not happen.
+- A port or site that is unreachable for one scan is reported as a change on that scan and again
+  when it returns.
+- The raw request and response of a Nuclei check are not stored, so an AI opinion on a finding is
+  formed from the finding's details and the host's profile, not from the page the scanner saw.
+- alterx tries a random selection of the variations it can build, so two scans do not try the same
+  names; AI subdomain guesses and AI opinions have not been measured against real models here.
+- A host that changes from one CDN provider to another is not announced.
 
 ## Licence
 
