@@ -42,16 +42,16 @@ const Stop = ({ at, color, alpha }: { at: number | string; color: string; alpha?
 
 
 const COPY = {
-  eyebrow: 'Open-source attack surface monitoring',
-  headline: ['Find every subdomain,', 'open port and', 'vulnerability'],
-  accentWord: 'first.',
-  body: 'Watchtower discovers the hostnames of your organisation, watches their DNS, ports and web servers, checks them for known vulnerabilities, and alerts you on Telegram or Mattermost when something changes.',
+  eyebrow: 'Attack surface monitoring you run yourself',
+  headline: ['Know what you have', 'on the internet before', 'someone else'],
+  accentWord: 'does.',
+  body: 'Point Watchtower at your domains. It finds the subdomains, keeps an eye on DNS, open ports and web servers, runs vulnerability checks, and sends you a message on Telegram or Mattermost when something changes.',
 }
 
 const FACTS: { value: string; label: string; icon: LucideIcon }[] = [
-  { value: '11 tools', label: 'built in', icon: Wrench },
-  { value: 'Self-hosted', label: 'Docker Compose', icon: Container },
-  { value: 'Apache-2.0', label: 'open source', icon: Scale },
+  { value: '16 tools', label: 'in one scan', icon: Wrench },
+  { value: 'Self-hosted', label: 'with Docker Compose', icon: Container },
+  { value: 'Apache-2.0', label: 'free and open', icon: Scale },
 ]
 
 /**
@@ -59,11 +59,11 @@ const FACTS: { value: string; label: string; icon: LucideIcon }[] = [
  * alerts at the top. `main` marks the plate that glows.
  */
 const STAGES: { title: string; items: string[]; icon: LucideIcon; side: 'left' | 'right'; main?: boolean }[] = [
-  { title: 'Subdomain discovery', items: ['Subfinder', 'crt.sh', 'Wayback Machine', 'Amass', 'brute force'], icon: Globe, side: 'right' },
-  { title: 'DNS monitoring', items: ['dnsx', 'own name servers', 'wildcard detection'], icon: Network, side: 'left' },
-  { title: 'Ports and web servers', items: ['naabu', 'httpx', 'virtual hosts', 'screenshots'], icon: Radar, side: 'right', main: true },
-  { title: 'Vulnerability checks', items: ['Nuclei', 'template policy', 'triage'], icon: ShieldAlert, side: 'left' },
-  { title: 'Alerts', items: ['Telegram', 'Mattermost', 'webhook'], icon: BellRing, side: 'right' },
+  { title: 'Find the subdomains', items: ['Subfinder', 'crt.sh', 'Wayback Machine', 'Amass', 'brute force'], icon: Globe, side: 'right' },
+  { title: 'Watch the DNS', items: ['dnsx', 'own name servers', 'wildcard detection'], icon: Network, side: 'left' },
+  { title: 'Check ports and web servers', items: ['naabu', 'httpx', 'virtual hosts', 'screenshots'], icon: Radar, side: 'right', main: true },
+  { title: 'Look for vulnerabilities', items: ['Nuclei', 'template policy', 'triage'], icon: ShieldAlert, side: 'left' },
+  { title: 'Tell you what changed', items: ['Telegram', 'Mattermost', 'webhook'], icon: BellRing, side: 'right' },
 ]
 
 /* ---------- the dials ---------- */
@@ -832,7 +832,7 @@ const StageConnector = ({ index, lit, active, progress }: { index: number; lit: 
 /** The stages as a plain list: under the visual on a phone, and for screen readers at every size. */
 const StageList = () => (
   <section aria-labelledby="n3-stages" className="md:sr-only">
-    <h2 id="n3-stages" className="sr-only">What a scan does, step by step</h2>
+    <h2 id="n3-stages" className="sr-only">How a scan works, step by step</h2>
     <ol className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 text-[13px] sm:grid-cols-2">
       {STAGES.map((stage, i) => (
         <li key={stage.title} className="n3-stage-card px-[1.05em] py-[0.95em]">
@@ -982,8 +982,8 @@ const CoreVisual = () => {
             below instead). Touch screens have no hover, so they are told to tap. */}
         <m.p aria-hidden style={{ opacity: hintOpacity }} className="pointer-events-none absolute top-[84%] left-1/2 m-0 hidden -translate-x-1/2 items-center gap-1.5 text-[0.8125rem] whitespace-nowrap text-muted md:flex">
           <MousePointer2 className="size-3.5 text-accent" strokeWidth={1.8} />
-          <span className="[@media(hover:none)]:hidden">Hover to see what a scan does</span>
-          <span className="hidden [@media(hover:none)]:inline">Tap to see what a scan does</span>
+          <span className="[@media(hover:none)]:hidden">Hover to see how a scan works</span>
+          <span className="hidden [@media(hover:none)]:inline">Tap to see how a scan works</span>
         </m.p>
 
         <button
@@ -1025,7 +1025,7 @@ const HeroCopy = ({ signedIn }: { signedIn: boolean }) => (
         <ArrowRight className="size-4" strokeWidth={1.8} aria-hidden />
       </Link>
       <a href={REPOSITORY} target="_blank" rel="noreferrer noopener" className="inline-flex h-13 items-center rounded-full border border-border-strong bg-surface px-6 text-base text-text transition-colors duration-200 hover:bg-raised sm:h-14">
-        Source code and documentation
+        Code and docs on GitHub
         <span className="sr-only"> (opens in a new tab)</span>
       </a>
     </div>

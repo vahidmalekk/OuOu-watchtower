@@ -810,6 +810,14 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   projects only a few hosts of each are listed); roles are global, so every operator's
   conversation covers every project; the summary is rebuilt and sent in full with every question.
 
+- **2026-12-16, owner request — landing page wording:** the texts of `/welcome` were rewritten to
+  read less like an advertisement: headline "Know what you have on the internet before someone
+  else does.", a body that says what to do and what happens, step titles as actions ("Find the
+  subdomains", "Watch the DNS", …), and the stale "11 tools" corrected to 16 (the registry).
+  Texts only; layout, colours and motion are unchanged. **Verified:** type-check, and the texts in
+  the page served by the deployed front end. **Not verified:** how the longer lines wrap at every
+  width in a browser.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
