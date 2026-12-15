@@ -374,6 +374,12 @@ One message per scan and channel, listing the changes that match the channel's f
 assets that came back or disappeared, DNS records added or removed, IP address changes, scan and tool
 failures. The first scan of a project does not notify unless you opted in. An unchanged scan sends nothing.
 
+**Addresses behind a CDN are not a change.** A host behind a CDN or WAF (Cloudflare, Akamai,
+ArvanCloud, ...) is given other addresses from the provider's pool all the time. When a host was
+behind a CDN at the previous scan and still is, different A or AAAA records raise no event, no alert
+and no message; the Assets page still shows the current addresses. A host that moves onto a CDN, or
+off one (its own server becomes reachable directly), is reported as before.
+
 In projects that permit vulnerability checks:
 
 - A **new subdomain** is announced together with its Nuclei report — every finding on it, whatever its

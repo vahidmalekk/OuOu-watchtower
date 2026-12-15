@@ -1291,6 +1291,10 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 	if cdnName == "" {
 		cdnName = tools.MatchCDN(append(append([]string{}, f.Records["A"]...), f.Records["AAAA"]...), x.cfg["dnsx"].List("extra_cdn_ranges"))
 	}
+	// A host that was behind a CDN or WAF and still is gets different addresses all the time: the
+	// provider hands them out from its pool. That is not a change of the host, so it raises no
+	// event. Moving onto a CDN, or off one (the origin becomes reachable directly), still does.
+	cdnRotation := cdnName != "" && row.CdnName != ""
 	if x.matchesWildcard(host, f) {
 		x.mergeAttributes(ctx, asset, map[string]any{"wildcard_match": true})
 		// In a wildcard zone resolution proves nothing, so a guessed name is never an asset. A name an
@@ -1374,15 +1378,20 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 				continue
 			}
 			src := map[string]any{"module": p.module, "tool": p.tool}
+			quiet := cdnRotation && (typ == "A" || typ == "AAAA") // see cdnRotation: the record is stored, not announced
 			switch {
 			case isNew && !hostFresh:
-				x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "New DNS record: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+				if !quiet {
+					x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "New DNS record: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+				}
 			case !isNew && rec.Status == "inactive":
 				if err := x.Q.ReactivateAsset(ctx, rec.ID); err == nil {
 					rec.Generation++
 					rec.Status = "active"
 					x.assets[assetKey("dns_record", value)] = rec
-					x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "DNS record is back: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+					if !quiet {
+						x.event(ctx, "DNS_RECORD_ADDED", "low", &rec, "DNS record is back: "+value, nil, map[string]any{"host": host, "type": typ, "data": v}, src, "")
+					}
 				}
 			}
 			_ = x.Q.MarkAssetVerified(ctx, rec.ID)
@@ -1433,8 +1442,10 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			if n >= x.threshold {
 				if err := x.Q.DeactivateAsset(ctx, s.ID); err == nil {
 					delete(x.assets, assetKey("dns_record", value))
-					x.event(ctx, "DNS_RECORD_REMOVED", "low", &s, "DNS record removed: "+value,
-						map[string]any{"record": value}, nil, map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
+					if !(cdnRotation && (strings.Contains(value, " A ") || strings.Contains(value, " AAAA "))) {
+						x.event(ctx, "DNS_RECORD_REMOVED", "low", &s, "DNS record removed: "+value,
+							map[string]any{"record": value}, nil, map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
+					}
 				}
 			} else if strings.Contains(value, " A ") || strings.Contains(value, " AAAA ") {
 				curIPs[value[strings.LastIndexByte(value, ' ')+1:]] = true // still counted until removal is confirmed
@@ -1445,7 +1456,9 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			curIPs[ip] = true
 		}
 	}
-	if !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
+	if cdnRotation && !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
+		x.count("cdn_address_rotations", 1)
+	} else if !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
 		prev, cur := keys(prevIPs), keys(curIPs)
 		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset,
 			fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", ")),

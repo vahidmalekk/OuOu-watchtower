@@ -187,6 +187,7 @@ type Querier interface {
 	ListProjectHostAssessments(ctx context.Context, projectID uuid.UUID) ([]ListProjectHostAssessmentsRow, error)
 	ListProjectTools(ctx context.Context, projectID uuid.UUID) ([]ProjectTool, error)
 	ListProjects(ctx context.Context) ([]Project, error)
+	// cdn_name is the CDN or WAF the host was behind at the previous resolution ('' = none or unknown).
 	ListResolvableHosts(ctx context.Context, projectID uuid.UUID) ([]ListResolvableHostsRow, error)
 	// What a scan reported, for the notification digest.
 	ListScanVulnerabilities(ctx context.Context, scanID uuid.UUID) ([]ListScanVulnerabilitiesRow, error)

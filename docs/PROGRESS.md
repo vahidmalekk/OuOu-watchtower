@@ -680,6 +680,19 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   hostile text in scan data can still mislead the model's answer, though it cannot make the page
   load anything or make the assistant act.
 
+- **2026-12-15, owner report — address rotation behind a CDN was announced as a change:** every scan
+  sent "now resolves to ..." messages (and "New DNS record" lines) for hosts behind Akamai or
+  ArvanCloud, because the provider answers with other addresses from its pool. Now, when a host
+  was behind a CDN or WAF at the previous resolution and still is, added, returned and removed A
+  and AAAA records and the changed address set raise no event; the records and the profile's
+  addresses are still stored, and the scan statistics count `cdn_address_rotations`. Moving onto a
+  CDN, off one, or between direct addresses is reported as before. Three guarded spots in
+  `applyResolution` and one column added to `ListResolvableHosts`; nothing else in the runner
+  changed. **Verified:** Go test with four hosts over four scans (rotation in both directions
+  silent, the three real moves reported); the full suite. **Not verified:** on a live CDN host
+  (it shows at the next scheduled scans). **Limit:** a host that changes from one CDN provider to
+  another is treated as rotation too and is not announced.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

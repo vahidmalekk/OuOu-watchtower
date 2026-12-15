@@ -1071,10 +1071,11 @@ func (q *Queries) ListHostScopes(ctx context.Context, projectID uuid.UUID) ([]Li
 }
 
 const listResolvableHosts = `-- name: ListResolvableHosts :many
-SELECT id, type, value, root_domain, status, verification, missed_checks, generation, attributes
-FROM assets
-WHERE project_id = $1 AND type IN ('root_domain', 'subdomain') AND scope_status = 'in_scope'
-ORDER BY value
+SELECT a.id, a.type, a.value, a.root_domain, a.status, a.verification, a.missed_checks, a.generation, a.attributes,
+       COALESCE(hp.cdn_name, '')::text AS cdn_name
+FROM assets a LEFT JOIN host_profiles hp ON hp.asset_id = a.id
+WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain') AND a.scope_status = 'in_scope'
+ORDER BY a.value
 `
 
 type ListResolvableHostsRow struct {
@@ -1087,8 +1088,10 @@ type ListResolvableHostsRow struct {
 	MissedChecks int32
 	Generation   int32
 	Attributes   []byte
+	CdnName      string
 }
 
+// cdn_name is the CDN or WAF the host was behind at the previous resolution (” = none or unknown).
 func (q *Queries) ListResolvableHosts(ctx context.Context, projectID uuid.UUID) ([]ListResolvableHostsRow, error) {
 	rows, err := q.db.Query(ctx, listResolvableHosts, projectID)
 	if err != nil {
@@ -1108,6 +1111,7 @@ func (q *Queries) ListResolvableHosts(ctx context.Context, projectID uuid.UUID) 
 			&i.MissedChecks,
 			&i.Generation,
 			&i.Attributes,
+			&i.CdnName,
 		); err != nil {
 			return nil, err
 		}
