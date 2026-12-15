@@ -58,6 +58,11 @@ var providers = []Descriptor{
 		KeyHelp:     "Create a key in Venice AI under Settings, API.",
 		ModelHint:   "The model's Venice ID, as listed after a connection test.",
 		DocsURL:     "https://docs.venice.ai"},
+	{ID: "deepseek", Label: "DeepSeek", NeedsKey: true, DefaultBaseURL: "https://api.deepseek.com",
+		Description: "DeepSeek's hosted models, through its OpenAI-compatible API.",
+		KeyHelp:     "Create a key at platform.deepseek.com under API keys. It starts with sk-.",
+		ModelHint:   "The model's DeepSeek ID, for example deepseek-chat or deepseek-reasoner.",
+		DocsURL:     "https://api-docs.deepseek.com"},
 }
 
 // Providers lists the supported providers in display order.
@@ -182,6 +187,9 @@ func Check(ctx context.Context, client *http.Client, d Descriptor, baseURL, key 
 			}
 			models, err = listIDs(ctx, client, baseURL+"/models?type=text", bearer(key), "data", "id")
 		}
+		detail = "The key was accepted."
+	case "deepseek":
+		models, err = listIDs(ctx, client, baseURL+"/models", bearer(key), "data", "id")
 		detail = "The key was accepted."
 	case "ollama":
 		models, err = listIDs(ctx, client, baseURL+"/api/tags", bearer(key), "models", "name")

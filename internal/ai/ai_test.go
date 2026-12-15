@@ -43,12 +43,12 @@ func wantErr(t *testing.T, err error, contains string) {
 	}
 }
 
-func TestProvidersAreTheFourSupported(t *testing.T) {
+func TestProvidersAreTheSupportedSet(t *testing.T) {
 	var ids []string
 	for _, p := range Providers() {
 		ids = append(ids, p.ID)
 	}
-	if strings.Join(ids, ",") != "claude,openrouter,ollama,venice" {
+	if strings.Join(ids, ",") != "claude,openrouter,ollama,venice,deepseek" {
 		t.Fatalf("providers: %v", ids)
 	}
 	for _, p := range Providers() {

@@ -53,7 +53,7 @@ func Chat(ctx context.Context, client *http.Client, d Descriptor, baseURL, key, 
 	switch d.ID {
 	case "claude":
 		reply, err = claudeChat(ctx, client, baseURL, key, model, system, msgs, maxTokens)
-	case "openrouter", "venice":
+	case "openrouter", "venice", "deepseek":
 		reply, err = openAIChat(ctx, client, baseURL, key, model, system, msgs, maxTokens)
 	case "ollama":
 		reply, err = ollamaChat(ctx, client, baseURL, key, model, system, msgs, maxTokens)
@@ -106,7 +106,7 @@ func claudeChat(ctx context.Context, client *http.Client, baseURL, key, model, s
 	return Reply{Text: text.String(), Truncated: res.StopReason == "max_tokens", InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens}, nil
 }
 
-// openAIChat uses the chat-completions format that OpenRouter and Venice AI serve.
+// openAIChat uses the chat-completions format that OpenRouter, Venice AI and DeepSeek serve.
 func openAIChat(ctx context.Context, client *http.Client, baseURL, key, model, system string, msgs []Message, maxTokens int) (Reply, error) {
 	all := make([]Message, 0, len(msgs)+1)
 	if system != "" {
