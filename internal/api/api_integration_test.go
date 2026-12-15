@@ -1324,7 +1324,7 @@ func TestWorkerSettings(t *testing.T) {
 			t.Errorf("%s before any change: %+v", k, i)
 		}
 	}
-	if d := got["cluster_max_running_scans"].Default; d != 4 || got["scan_timeout_minutes"].Default != 30 || got["tool_timeout_minutes"].Default != 15 {
+	if d := got["cluster_max_running_scans"].Default; d != 4 || got["scan_timeout_minutes"].Default != 150 || got["tool_timeout_minutes"].Default != 15 {
 		t.Errorf("defaults: %+v", got)
 	}
 	pid := admin.want(201, "POST", "/api/v1/projects", map[string]any{"name": "Limits", "targets": []map[string]any{{"value": "limits.example"}}}).json(t)["id"].(string)
@@ -1369,11 +1369,11 @@ func TestWorkerSettings(t *testing.T) {
 	}
 
 	got = read(admin.want(200, "PUT", "/api/v1/workers/settings", full(map[string]any{"max_concurrent_scans": 3, "cluster_max_running_scans": 7,
-		"max_tools_per_scan": 1, "scan_timeout_minutes": 90})).body)
+		"max_tools_per_scan": 1, "scan_timeout_minutes": 210})).body)
 	if v := got["max_concurrent_scans"]; v.Value == nil || *v.Value != 3 || v.Effective != 3 {
 		t.Errorf("scans per worker: %+v", v)
 	}
-	if v := got["scan_timeout_minutes"]; v.Value == nil || *v.Value != 90 || v.Effective != 90 || v.Default != 30 {
+	if v := got["scan_timeout_minutes"]; v.Value == nil || *v.Value != 210 || v.Effective != 210 || v.Default != 150 {
 		t.Errorf("scan time limit: %+v", v)
 	}
 	if v := got["tool_timeout_minutes"]; v.Value != nil || v.Effective != 15 {
@@ -1394,7 +1394,7 @@ func TestWorkerSettings(t *testing.T) {
 	if v := got["max_concurrent_scans"]; v.Value == nil || *v.Value != 0 {
 		t.Errorf("automatic: %+v", v)
 	}
-	if v := got["scan_timeout_minutes"]; v.Value != nil || v.Effective != 30 {
+	if v := got["scan_timeout_minutes"]; v.Value != nil || v.Effective != 150 {
 		t.Errorf("back to the default: %+v", v)
 	}
 	if again := timeoutOf(); again != before {

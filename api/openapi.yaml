@@ -509,13 +509,13 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
   /ai/providers:
     get:
-      summary: The supported AI providers (Claude, OpenRouter, Ollama, Venice AI) with their stored settings and last connection check (admin). Never returns keys
+      summary: The supported AI providers (Claude, OpenRouter, Ollama, Venice AI, DeepSeek) with their stored settings and last connection check (admin). Never returns keys
       responses:
         "200": { description: Providers }
   /ai/providers/{provider}:
     put:
       summary: Store a provider's settings (admin). api_key is write-only; empty or omitted keeps the stored key. base_url applies to Ollama only
-      parameters: [{ name: provider, in: path, required: true, schema: { type: string, enum: [claude, openrouter, ollama, venice] } }]
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string, enum: [claude, openrouter, ollama, venice, deepseek] } }]
       requestBody:
         required: true
         content:

@@ -51,7 +51,7 @@ an opinion on each finding. The two pictures show example data.
 | **Change events** | New and rediscovered assets, DNS and address changes, ports and services, new and resolved vulnerabilities. A failed or partial scan is never treated as evidence that something disappeared. |
 | **Alerts** | A page of its own for the changes worth a look right away — a new open port on a known host, a new IP address, a new vulnerability, a changed HTTP status, a new subdomain — with counts per kind. The same alerts lead the message each channel gets after a scan. |
 | **Notifications** | Mattermost, Telegram or a generic webhook: one message per scan, with a separate severity threshold for vulnerabilities. On Telegram every new subdomain also arrives as its own message with its IP addresses, CDN, technologies, screenshot and number of findings, and a **Details** button that shows the Nuclei report in place. |
-| **AI (optional)** | Connect Claude, OpenRouter, Venice AI or your own Ollama server and you get three things. An **Assistant**: a chat that answers questions about one project from a summary of its scan results. **Check with AI**: an opinion on a finding (likely real, likely a false positive, check by hand) with how to confirm and fix it, and a plain reading of a host's Nmap output. **AI subdomain guesses** during scans. An opinion never changes a finding. Without a provider none of this appears, and nothing is reported as missing or failed. |
+| **AI (optional)** | Connect Claude, OpenRouter, Venice AI, DeepSeek or your own Ollama server and you get three things. An **Assistant**: a chat that answers questions about one project from a summary of its scan results. **Check with AI**: an opinion on a finding (likely real, likely a false positive, check by hand) with how to confirm and fix it, and a plain reading of a host's Nmap output. **AI subdomain guesses** during scans. An opinion never changes a finding. Without a provider none of this appears, and nothing is reported as missing or failed. |
 | **Administration** | Roles (viewer, operator, administrator), API tokens, an audit log, encrypted provider API keys, tool settings validated field by field (there is no free-text "extra arguments" box). |
 
 More screenshots are in [`docs/screenshots/`](docs/screenshots).
@@ -276,7 +276,7 @@ If the host cannot reach Docker Hub, load the base images another way (for examp
 4. **Projects → New project**: enter the domains you are authorised to assess, tick the tools that may
    run, set the scan interval, and start the first scan.
 5. Read the results under **Assets**, **Events**, **Vulnerabilities**, and the report on the project page.
-6. **AI Providers** (optional, administrators): connect Claude, OpenRouter, Venice AI or your own
+6. **AI Providers** (optional, administrators): connect Claude, OpenRouter, Venice AI, DeepSeek or your own
    Ollama server, test the connection, choose a model and enable it. After that:
    - the **Assistant** page answers questions about a project in a chat;
    - findings and Nmap service scans get a **Check with AI** button;
@@ -403,6 +403,7 @@ off on the Tools page or in a project if host names must not be sent then.
 | Claude (Anthropic) | `https://api.anthropic.com` | API key, model |
 | OpenRouter | `https://openrouter.ai/api/v1` | API key, model |
 | Venice AI | `https://api.venice.ai/api/v1` | API key, model |
+| DeepSeek | `https://api.deepseek.com` | API key, model |
 | Ollama | your own server, at the address you enter | address, model |
 
 With a hosted provider the data in the table above leaves your server. With Ollama it goes to your

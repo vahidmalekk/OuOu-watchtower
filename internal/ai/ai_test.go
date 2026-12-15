@@ -311,3 +311,32 @@ func TestValidModel(t *testing.T) {
 		}
 	}
 }
+
+func TestDeepSeekCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if !bearerOK(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"Authentication Fails"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"deepseek-reasoner","object":"model"},{"id":"deepseek-chat","object":"model"}]}`))
+	}))
+	defer srv.Close()
+
+	res, err := check(t, "deepseek", srv.URL, goodKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Models, ",") != "deepseek-chat,deepseek-reasoner" {
+		t.Fatalf("models %v", res.Models)
+	}
+	_, err = check(t, "deepseek", srv.URL, "sk-wrong-key-000")
+	wantErr(t, err, "HTTP 401")
+	if d, _ := Lookup("deepseek"); d.DefaultBaseURL != "https://api.deepseek.com" || !d.NeedsKey {
+		t.Fatalf("descriptor: %+v", d)
+	}
+}

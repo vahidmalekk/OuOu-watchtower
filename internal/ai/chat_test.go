@@ -85,7 +85,7 @@ func TestClaudeChat(t *testing.T) {
 }
 
 func TestOpenAIStyleChat(t *testing.T) {
-	for _, id := range []string{"openrouter", "venice"} {
+	for _, id := range []string{"openrouter", "venice", "deepseek"} {
 		answer := `{"id":"gen-1","choices":[{"index":0,"message":{"role":"assistant","content":"Host a has SSH open."},"finish_reason":"stop"}],"usage":{"prompt_tokens":900,"completion_tokens":7,"total_tokens":907}}`
 		status := 200
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

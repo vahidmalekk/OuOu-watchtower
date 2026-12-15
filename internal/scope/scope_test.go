@@ -131,7 +131,7 @@ func TestParseExclusion(t *testing.T) {
 func TestExclusionPatterns(t *testing.T) {
 	for in, want := range map[string]Exclusion{
 		"review-*":                {Kind: "pattern", Value: "review-*"},
-		"Review-*.STG.khadg.com.": {Kind: "pattern", Value: "review-*.stg.khadg.com"},
+		"Review-*.STG.example.com.": {Kind: "pattern", Value: "review-*.stg.example.com"},
 		"*-preview.example.com":   {Kind: "pattern", Value: "*-preview.example.com"},
 		"pr-**-app":               {Kind: "pattern", Value: "pr-*-app"},
 		"*.legacy.example.com":    {Kind: "domain", Value: "legacy.example.com"}, // unchanged meaning
@@ -149,28 +149,28 @@ func TestExclusionPatterns(t *testing.T) {
 		pattern, host string
 		want          bool
 	}{
-		{"review-*", "review-fix-fetch-markets-in-search.stg.khadg.com", true},
-		{"review-*", "review-1.khadg.com", true},
-		{"review-*", "api.review-22.stg.khadg.com", true}, // any label
-		{"review-*", "review.khadg.com", false},           // the hyphen is part of the pattern
-		{"review-*", "prereview-1.khadg.com", false},      // a label must start with it
-		{"review-*", "www.khadg.com", false},
-		{"review-*.stg.khadg.com", "review-fix-x.stg.khadg.com", true},
-		{"review-*.stg.khadg.com", "review-fix-x.prod.khadg.com", false},
-		{"review-*.stg.khadg.com", "a.review-fix-x.stg.khadg.com", false}, // whole-name patterns are anchored
+		{"review-*", "review-fix-fetch-markets-in-search.stg.example.com", true},
+		{"review-*", "review-1.example.com", true},
+		{"review-*", "api.review-22.stg.example.com", true}, // any label
+		{"review-*", "review.example.com", false},           // the hyphen is part of the pattern
+		{"review-*", "prereview-1.example.com", false},      // a label must start with it
+		{"review-*", "www.example.com", false},
+		{"review-*.stg.example.com", "review-fix-x.stg.example.com", true},
+		{"review-*.stg.example.com", "review-fix-x.prod.example.com", false},
+		{"review-*.stg.example.com", "a.review-fix-x.stg.example.com", false}, // whole-name patterns are anchored
 		{"*-preview.example.com", "feature-12-preview.example.com", true},
 		{"*-preview.example.com", "preview.example.com", false},
 		{"pr-*-app", "pr-123-app.example.com", true},
 		{"pr-*-app", "pr-app.example.com", false},
-		{"*.stg.khadg.co*", "x.y.stg.khadg.com", true},
+		{"*.stg.example.co*", "x.y.stg.example.com", true},
 	}
 	for _, m := range match {
 		if got := MatchPattern(m.pattern, m.host); got != m.want {
 			t.Errorf("MatchPattern(%q, %q) = %v; want %v", m.pattern, m.host, got, m.want)
 		}
 	}
-	s := New([]Target{{Type: TypeRootDomain, Value: "khadg.com", IncludeSubdomains: true}}, []Exclusion{{Kind: "pattern", Value: "review-*"}})
-	if s.ClassifyHost("review-fix-fetch-markets-in-search.stg.khadg.com") != Excluded || s.ClassifyHost("api.stg.khadg.com") != InScope || s.ClassifyHost("khadg.com") != InScope {
+	s := New([]Target{{Type: TypeRootDomain, Value: "example.com", IncludeSubdomains: true}}, []Exclusion{{Kind: "pattern", Value: "review-*"}})
+	if s.ClassifyHost("review-fix-fetch-markets-in-search.stg.example.com") != Excluded || s.ClassifyHost("api.stg.example.com") != InScope || s.ClassifyHost("example.com") != InScope {
 		t.Error("pattern exclusion not applied by the scope")
 	}
 }

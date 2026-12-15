@@ -64,7 +64,7 @@ func TestAIProviders(t *testing.T) {
 			order = append(order, it.ID)
 			m[it.ID] = it
 		}
-		if strings.Join(order, ",") != "claude,openrouter,ollama,venice" {
+		if strings.Join(order, ",") != "claude,openrouter,ollama,venice,deepseek" {
 			t.Fatalf("providers: %v", order)
 		}
 		for _, secret := range []string{"SECRETVALUE", "OTHERSECRET", "proxy-token"} {
@@ -101,14 +101,14 @@ func TestAIProviders(t *testing.T) {
 		return f
 	}
 
-	// --- a fresh installation: four providers, nothing stored ---
+	// --- a fresh installation: five providers, nothing stored ---
 	all := list()
 	for id, it := range all {
 		if it.Enabled || it.IsDefault || it.KeySet || it.Model != "" || it.Check.State != "NONE" || it.Check.Models == nil || len(it.Check.Models) != 0 {
 			t.Errorf("%s is not blank: %+v", id, it)
 		}
 	}
-	if all["claude"].BaseURL != "https://api.anthropic.com" || all["openrouter"].BaseURL != "https://openrouter.ai/api/v1" || all["venice"].BaseURL != "https://api.venice.ai/api/v1" || all["ollama"].BaseURL != "" {
+	if all["claude"].BaseURL != "https://api.anthropic.com" || all["openrouter"].BaseURL != "https://openrouter.ai/api/v1" || all["venice"].BaseURL != "https://api.venice.ai/api/v1" || all["deepseek"].BaseURL != "https://api.deepseek.com" || all["ollama"].BaseURL != "" {
 		t.Errorf("addresses: %q %q %q %q", all["claude"].BaseURL, all["openrouter"].BaseURL, all["venice"].BaseURL, all["ollama"].BaseURL)
 	}
 	if !all["claude"].NeedsKey || all["ollama"].NeedsKey || !all["ollama"].BaseURLEditable || all["claude"].BaseURLEditable {

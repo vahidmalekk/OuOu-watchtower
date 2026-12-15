@@ -17,7 +17,7 @@ const verdicts: Record<string, { label: string; cls: string }> = {
   attention: { label: 'AI: deserves attention', cls: 'text-warning' },
   nothing_notable: { label: 'AI: nothing notable', cls: 'text-success' },
 }
-const providers: Record<string, string> = { claude: 'Claude', openrouter: 'OpenRouter', ollama: 'Ollama', venice: 'Venice AI' }
+const providers: Record<string, string> = { claude: 'Claude', openrouter: 'OpenRouter', ollama: 'Ollama', venice: 'Venice AI', deepseek: 'DeepSeek' }
 
 /**
  * Which findings and hosts have an AI opinion, and whether a new one can be asked for. AI is

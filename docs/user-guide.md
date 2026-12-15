@@ -68,6 +68,7 @@ question. This page itself, including its connection test, sends no scan data.
 | Claude (Anthropic) | API key (starts with `sk-ant-`), model | `https://api.anthropic.com` |
 | OpenRouter | API key (starts with `sk-or-`), model | `https://openrouter.ai/api/v1` |
 | Venice AI | API key, model | `https://api.venice.ai/api/v1` |
+| DeepSeek | API key (starts with `sk-`), model | `https://api.deepseek.com` |
 | Ollama (your own server) | Address, model; a bearer token only if a proxy in front of it asks for one | the address you enter |
 
 1. Click **Configure** on a provider, paste the key (for Ollama: the address) and **Save**. The key
@@ -144,7 +145,7 @@ How it works, and what that means for you:
   its targets, in-scope hosts with addresses, CDN, web answer, open ports, identified services and
   technologies, the open findings, the latest changes and the latest scans, plus the conversation so
   far. No API keys, no other project, no screenshots. With a hosted provider (Claude, OpenRouter,
-  Venice AI) this leaves your server; with Ollama it goes to your own Ollama server only. The page
+  Venice AI, DeepSeek) this leaves your server; with Ollama it goes to your own Ollama server only. The page
   says which provider answers.
 - **It only reads.** The assistant cannot start scans, change settings or look anything up. It sees
   the results as they were when you asked.

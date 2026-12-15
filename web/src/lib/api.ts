@@ -486,7 +486,7 @@ export interface Tool {
 }
 
 export interface AIProvider {
-  id: 'claude' | 'openrouter' | 'ollama' | 'venice'
+  id: 'claude' | 'openrouter' | 'ollama' | 'venice' | 'deepseek'
   label: string
   description: string
   needs_key: boolean
