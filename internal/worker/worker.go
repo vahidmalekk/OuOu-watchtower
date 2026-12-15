@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/watchtower-easm/watchtower/internal/ai"
 	"github.com/watchtower-easm/watchtower/internal/auth"
 	"github.com/watchtower-easm/watchtower/internal/config"
 	"github.com/watchtower-easm/watchtower/internal/discovery"
@@ -50,6 +52,8 @@ type Worker struct {
 	memory   int64
 	runner   *discovery.Runner
 	notifyCf notify.Settings
+	// aiClient builds the HTTP client for an AI provider; ai.Client outside tests.
+	aiClient func(ai.Descriptor, time.Duration) *http.Client
 
 	mu        sync.Mutex
 	installed map[string]tools.Installation
@@ -126,6 +130,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, box *secretbox.Box, log *slog.Lo
 		notifyCf: notify.Settings{Policy: &notify.Policy{Allow: allow, AllowHTTP: cfg.Notify.AllowHTTP},
 			TelegramAPIBase: cfg.Notify.TelegramAPIBase, Timeout: cfg.Notify.Timeout}}
 	w.log = log.With("worker_id", w.ID)
+	w.aiClient = ai.Client
 	w.applyLimits(limits.FromConfig(cfg.Worker))
 	w.runner = &discovery.Runner{Pool: pool, Q: w.q, Box: box, Log: w.log, Installed: w.installedSnapshot, WorkerID: w.ID,
 		Cfg: discovery.Config{BinDir: cfg.Worker.BinDir, ToolTimeout: cfg.Worker.ToolTimeout,
@@ -253,6 +258,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		defer close(telegram)
 		w.telegramLoop(ctx)
 	}()
+	// Runs the AI provider connection checks an administrator asked for.
+	aiChecks := make(chan struct{})
+	go func() {
+		defer close(aiChecks)
+		w.aiCheckLoop(ctx)
+	}()
 
 loop:
 	for {
@@ -301,6 +312,7 @@ loop:
 	}
 	<-deliveries
 	<-telegram
+	<-aiChecks
 	w.log.Info("worker stopped")
 	return nil
 }

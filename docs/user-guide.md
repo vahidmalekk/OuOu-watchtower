@@ -43,6 +43,46 @@ The provider list is read from the installed Subfinder, so it matches what the t
 encrypted, never displayed again, and used from the next scan. Subfinder works without keys, but many
 sources return nothing without one.
 
+### AI providers (AI Providers page, administrators)
+
+Here you store how Watchtower can reach an AI service. **No Watchtower feature uses AI yet**: this
+page only keeps the settings and checks that the connection works, so they are ready when a feature
+needs them. Nothing about your scans is sent to any provider.
+
+| Provider | What you enter | Where requests go |
+|---|---|---|
+| Claude (Anthropic) | API key (starts with `sk-ant-`), model | `https://api.anthropic.com` |
+| OpenRouter | API key (starts with `sk-or-`), model | `https://openrouter.ai/api/v1` |
+| Venice AI | API key, model | `https://api.venice.ai/api/v1` |
+| Ollama (your own server) | Address, model; a bearer token only if a proxy in front of it asks for one | the address you enter |
+
+1. Click **Configure** on a provider, paste the key (for Ollama: the address) and **Save**. The key
+   is encrypted, and it is never displayed again; the page shows its last four characters only.
+2. Watchtower tests the connection straight away; **Test connection** repeats it. The test asks the
+   provider for its list of models (and, for OpenRouter and Venice AI, the status of the key). It
+   sends no prompt, so it costs nothing. The test is run by a worker, because only workers have
+   internet access: if it stays on "Testing…", check on the Workers page that a worker is running.
+3. Open **Configure** again, choose one of the models the test found (type to search), tick
+   **Enable this provider** and save. With more than one provider enabled, tick **Use as the default
+   provider** on the one Watchtower should use.
+
+**Remove** deletes the key, the model and the test result of a provider and switches it off.
+
+If a test says the provider **refused access (HTTP 403)** with a key you know is good, the provider
+is most likely not accepting requests from your server's address or country. Watchtower cannot
+change that; a provider that serves your location, or Ollama on your own server, will work.
+
+Ollama notes:
+
+- The address is the one the *worker container* reaches Ollama on, for example
+  `http://192.168.1.20:11434`. It may be on your private network (10.x, 172.16–31.x, 192.168.x).
+- `127.0.0.1` and `localhost` are refused: inside a container they mean Watchtower itself, not your
+  server. Use the server's network address, and make Ollama listen on it (`OLLAMA_HOST=0.0.0.0`; by
+  default Ollama listens on 127.0.0.1 only). This also applies when Ollama runs on the same server
+  as Watchtower. Do not open Ollama's port to the internet: it has no login of its own.
+- Hosted providers are always reached over HTTPS at the fixed addresses above; they cannot be
+  pointed anywhere else.
+
 ## 4. Add a notification channel (Notifications page)
 
 - **Mattermost**: create an *incoming webhook* in Mattermost and paste its URL.

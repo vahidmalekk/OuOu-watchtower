@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/watchtower-easm/watchtower/internal/config"
+	"github.com/watchtower-easm/watchtower/internal/ai"
 	"github.com/watchtower-easm/watchtower/internal/scheduler"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
@@ -32,6 +33,8 @@ type env struct {
 	box  *secretbox.Box
 	cfg  config.Config
 	logs *syncBuf
+	// aiClient, when set, replaces the workers' HTTP client for AI providers.
+	aiClient func(ai.Descriptor, time.Duration) *http.Client
 }
 
 type syncBuf struct {
@@ -74,6 +77,9 @@ func (e *env) start() (w *Worker, stop func()) {
 	w, err := New(e.cfg, e.pool, e.box, slog.New(slog.NewJSONHandler(e.logs, nil)), "test")
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if e.aiClient != nil {
+		w.aiClient = e.aiClient
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

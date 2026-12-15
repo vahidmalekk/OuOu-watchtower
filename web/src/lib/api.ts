@@ -485,6 +485,27 @@ export interface Tool {
   last_error: { state: string; error: string; stderr_tail: string; at: string | null } | null
 }
 
+export interface AIProvider {
+  id: 'claude' | 'openrouter' | 'ollama' | 'venice'
+  label: string
+  description: string
+  needs_key: boolean
+  base_url_editable: boolean
+  default_base_url: string
+  key_help: string
+  model_hint: string
+  docs_url: string
+  local: boolean
+  enabled: boolean
+  is_default: boolean
+  base_url: string
+  model: string
+  key_set: boolean
+  key_hint: string
+  check: { state: 'NONE' | 'PENDING' | 'RUNNING' | 'OK' | 'FAILED'; detail: string; requested_at: string | null; checked_at: string | null; models: string[] }
+  updated_at: string | null
+}
+
 export interface CredentialProvider {
   provider: string
   tools: string[]

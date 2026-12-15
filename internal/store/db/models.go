@@ -10,6 +10,24 @@ import (
 	"github.com/google/uuid"
 )
 
+type AiProvider struct {
+	Provider         string
+	Enabled          bool
+	IsDefault        bool
+	BaseUrl          string
+	Model            string
+	Secret           []byte
+	Hint             string
+	CheckState       string
+	CheckRequestedAt *time.Time
+	CheckLeaseUntil  *time.Time
+	CheckedAt        *time.Time
+	CheckDetail      string
+	Models           []byte
+	UpdatedBy        *uuid.UUID
+	UpdatedAt        time.Time
+}
+
 type AlertClosure struct {
 	EventID  uuid.UUID
 	ClosedBy *uuid.UUID

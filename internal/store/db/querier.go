@@ -20,10 +20,13 @@ type Querier interface {
 	AssetGrowth(ctx context.Context, projectID *uuid.UUID) ([]AssetGrowthRow, error)
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
+	// A worker takes one queued check. A check whose worker stopped is taken again after its lease.
+	ClaimAICheck(ctx context.Context) (AiProvider, error)
 	ClaimDelivery(ctx context.Context) (NotificationDelivery, error)
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
 	ClaimTelegramPoll(ctx context.Context) (NotificationChannel, error)
+	ClearAIDefault(ctx context.Context, provider string) error
 	CloseAlert(ctx context.Context, arg CloseAlertParams) (int64, error)
 	CloseOpenToolExecutions(ctx context.Context, arg CloseOpenToolExecutionsParams) error
 	CountAPITokensByUser(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -68,9 +71,12 @@ type Querier interface {
 	DeliveryStateCounts(ctx context.Context) (DeliveryStateCountsRow, error)
 	EnsureTool(ctx context.Context, arg EnsureToolParams) error
 	FailExpiredScans(ctx context.Context) ([]FailExpiredScansRow, error)
+	// Stored only if nobody changed the configuration or asked again while the check ran.
+	FinishAICheck(ctx context.Context, arg FinishAICheckParams) error
 	FinishScan(ctx context.Context, arg FinishScanParams) (int64, error)
 	FinishTelegramPoll(ctx context.Context, arg FinishTelegramPollParams) error
 	FinishToolExecution(ctx context.Context, arg FinishToolExecutionParams) error
+	GetAIProvider(ctx context.Context, provider string) (AiProvider, error)
 	GetActiveAPITokenByHash(ctx context.Context, tokenHash []byte) (ApiToken, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (Session, error)
 	// One alert by its event, or no row when the event is not an alert.
@@ -117,6 +123,7 @@ type Querier interface {
 	LastToolErrors(ctx context.Context) ([]LastToolErrorsRow, error)
 	// The most recent scan of a project that ran the vulnerability check.
 	LastVulnScan(ctx context.Context, projectID uuid.UUID) (LastVulnScanRow, error)
+	ListAIProviders(ctx context.Context) ([]AiProvider, error)
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
 	// Alerts are the events of the given types that happened after a project's first scan. An address
@@ -192,9 +199,12 @@ type Querier interface {
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
 	ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error)
+	RequestAICheck(ctx context.Context, provider string) (*time.Time, error)
 	RequestNucleiUpdate(ctx context.Context, userID *uuid.UUID) error
 	RequestScanCancel(ctx context.Context, id uuid.UUID) (int64, error)
 	RequeueExpiredScans(ctx context.Context) ([]uuid.UUID, error)
+	// Forget everything stored for a provider: key, address, model and check result.
+	ResetAIProvider(ctx context.Context, arg ResetAIProviderParams) (int64, error)
 	// A different bot token means a different bot: its updates start from the beginning.
 	ResetTelegramPoll(ctx context.Context, id uuid.UUID) error
 	ResolveVulnerability(ctx context.Context, id uuid.UUID) error
@@ -203,6 +213,8 @@ type Querier interface {
 	RevokeSession(ctx context.Context, id uuid.UUID) error
 	RevokeUserAPITokens(ctx context.Context, userID uuid.UUID) error
 	ScanStateCounts(ctx context.Context) (ScanStateCountsRow, error)
+	SetAIDefault(ctx context.Context, arg SetAIDefaultParams) error
+	SetAIProviderSecret(ctx context.Context, arg SetAIProviderSecretParams) error
 	SetAssetAttributes(ctx context.Context, arg SetAssetAttributesParams) error
 	SetAssetScope(ctx context.Context, arg SetAssetScopeParams) error
 	SetHostHTTP(ctx context.Context, arg SetHostHTTPParams) error
@@ -238,6 +250,10 @@ type Querier interface {
 	TouchAsset(ctx context.Context, arg TouchAssetParams) error
 	TouchSession(ctx context.Context, arg TouchSessionParams) error
 	TouchTelegramSubscriber(ctx context.Context, arg TouchTelegramSubscriberParams) error
+	// reset_check: the address or the key changed, so the last check no longer describes this
+	// configuration. Clearing check_requested_at also makes a check that is still running drop its result.
+	// A provider that is switched off stops being the default in the same statement.
+	UpdateAIProvider(ctx context.Context, arg UpdateAIProviderParams) error
 	UpdateChannel(ctx context.Context, arg UpdateChannelParams) (NotificationChannel, error)
 	UpdateChannelSecret(ctx context.Context, arg UpdateChannelSecretParams) error
 	UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error)

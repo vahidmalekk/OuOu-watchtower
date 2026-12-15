@@ -622,6 +622,32 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   chat itself is gone or blocked (403, or 400 with "chat not found" and the like). **Verified:** Go
   tests against a stand-in Telegram API. **Not verified:** a real over-long digest in a real chat.
 
+- **2026-12-15, owner request — AI Providers page (settings only):** administrators can store how to
+  reach Claude (Anthropic), OpenRouter, Venice AI and a self-hosted Ollama: API key (encrypted,
+  write-only, bound to its provider), model, for Ollama the address, enabled, and one default.
+  **Nothing uses these settings yet**; the owner decides the use next. "Test connection" lists the
+  provider's models (plus the key's status at OpenRouter and Venice AI) and sends no prompt. The
+  API container has no internet access, so the test is queued in the `ai_providers` row and a
+  worker runs it (lease of 90 s, taken over if the worker stops; a result is dropped if the settings
+  changed meanwhile). Requests go through the outbound network policy: hosted providers over HTTPS
+  to their fixed public addresses only; Ollama also over HTTP and on private ranges (10/8,
+  172.16/12, 192.168/16, fc00::/7), never loopback or link-local; redirects are not followed and a
+  response body is never shown, only model names that pass a character check. Schema v15.
+  Claude is called directly over HTTP rather than through Anthropic's Go SDK: compiling the SDK
+  took 2.4 GB of memory and two minutes here, more than the 1.8 GB build limit and more than a
+  small server has. **Verified:** Go tests of each provider's check against stand-in servers
+  answering in the documented formats, of the API (validation, encryption, one default, audit, no
+  key in responses or logs) and of the worker (real run, refusal of loopback, undecryptable key,
+  stale result, lease takeover); the page on the deployed front end in Chrome with a stand-in API
+  (dark, light, 390 px); on the deployed stack a queued test was picked up and answered by the
+  worker; from this server, `api.anthropic.com` refused an invalid key with HTTP 401 as expected.
+  **Not verified:** a successful test with a real key at any hosted provider (no keys were
+  available); a real Ollama server. **Found:** from this server OpenRouter and Venice AI answer
+  HTTP 403 even for their public model lists, which load from elsewhere, so they most likely do
+  not accept this server's location; the opt-in live test (`WATCHTOWER_AI_LIVE=1`) shows it.
+  **Limit:** an administrator can point the Ollama address at any private address the worker can
+  reach; only "connected or not" and the HTTP status come back.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

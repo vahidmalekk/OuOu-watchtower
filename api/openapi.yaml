@@ -507,6 +507,44 @@ paths:
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Problem" }
+  /ai/providers:
+    get:
+      summary: The supported AI providers (Claude, OpenRouter, Ollama, Venice AI) with their stored settings and last connection check (admin). Never returns keys
+      responses:
+        "200": { description: Providers }
+  /ai/providers/{provider}:
+    put:
+      summary: Store a provider's settings (admin). api_key is write-only; empty or omitted keeps the stored key. base_url applies to Ollama only
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string, enum: [claude, openrouter, ollama, venice] } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                is_default: { type: boolean, description: At most one provider is the default; setting it here clears it on the others }
+                base_url: { type: string, description: "Ollama only: http(s) address the worker reaches it on" }
+                model: { type: string }
+                api_key: { type: string, writeOnly: true }
+      responses:
+        "200": { description: Updated provider }
+        "404": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      summary: Forget everything stored for a provider and switch it off (admin)
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/Problem" }
+  /ai/providers/{provider}/test:
+    post:
+      summary: Queue a connection check of the stored settings; a worker runs it. Poll GET /ai/providers for check.state (admin). Lists models only, sends no prompt
+      parameters: [{ name: provider, in: path, required: true, schema: { type: string } }]
+      responses:
+        "202": { description: Check queued }
+        "422": { $ref: "#/components/responses/Problem" }
   /notification-channels:
     get:
       summary: Notification channels (operator). Secrets are never returned

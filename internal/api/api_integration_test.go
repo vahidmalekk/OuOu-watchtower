@@ -488,6 +488,7 @@ func TestRBACAndUserManagement(t *testing.T) {
 		"GET /api/v1/projects/{id}/vulnerability-report": "viewer", "GET /api/v1/nuclei": "viewer", "GET /api/v1/assets/{id}/screenshot": "viewer", "GET /api/v1/screenshots": "viewer", "GET /api/v1/nuclei/templates": "viewer", "POST /api/v1/nuclei/update": "admin", "GET /api/v1/assets": "viewer", "GET /api/v1/assets/export": "viewer", "GET /api/v1/assets/services": "viewer", "GET /api/v1/assets/{id}": "viewer", "POST /api/v1/assets/{id}/promote": "operator", "GET /api/v1/events": "viewer", "GET /api/v1/alerts": "viewer", "POST /api/v1/alerts/{id}/close": "operator", "POST /api/v1/alerts/{id}/reopen": "operator",
 		"GET /api/v1/tools": "viewer", "PATCH /api/v1/tools/{id}": "admin",
 		"GET /api/v1/credentials": "admin", "PUT /api/v1/credentials/{provider}": "admin", "DELETE /api/v1/credentials/{provider}": "admin",
+		"GET /api/v1/ai/providers": "admin", "PUT /api/v1/ai/providers/{provider}": "admin", "DELETE /api/v1/ai/providers/{provider}": "admin", "POST /api/v1/ai/providers/{provider}/test": "admin",
 		"GET /api/v1/notification-channels": "operator", "POST /api/v1/notification-channels": "operator",
 		"PUT /api/v1/notification-channels/{id}": "operator", "DELETE /api/v1/notification-channels/{id}": "operator",
 		"POST /api/v1/notification-channels/{id}/test": "operator", "GET /api/v1/notification-deliveries": "operator",
