@@ -11,6 +11,10 @@ import { useUser } from '../lib/session'
 const waiting = (m: AIMessage) => m.state === 'PENDING' || m.state === 'RUNNING'
 
 const starters = ['What should I fix first?', 'Which hosts have unusual open ports?', 'What changed recently?', 'Summarize this project for a manager.']
+const startersAll = ['What should I fix first over all projects?', 'Which project has the most serious findings?', 'What changed recently, and where?', 'Summarize all projects for a manager.']
+
+/** What the project choice sends for a conversation about every project. */
+const ALL = 'all'
 
 function Bubble({ m }: { m: AIMessage }) {
   // A long wait is normal for a large project; say that the answer is still coming.
@@ -102,18 +106,27 @@ function Conversation({ id, status }: { id: string; status: AIChatStatus }) {
   if (q.isPending) return <div className="p-4"><Skeleton className="h-40 w-full" /></div>
   if (q.error) return <div className="p-4"><ErrorState error={q.error} onRetry={() => void q.refetch()} /></div>
   const over = draft.length > status.max_question
+  const allProjects = q.data.conversation.all_projects
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-text">{q.data.conversation.title || 'New conversation'}</h2>
-        <p className="mt-0.5 text-[0.8125rem] text-muted">About the project <Link to="/projects/$id" params={{ id: q.data.conversation.project_id }} className="font-medium text-link underline underline-offset-2">{q.data.conversation.project_name}</Link></p>
+        {q.data.conversation.project_id ? (
+          <p className="mt-0.5 text-[0.8125rem] text-muted">About the project <Link to="/projects/$id" params={{ id: q.data.conversation.project_id }} className="font-medium text-link underline underline-offset-2">{q.data.conversation.project_name}</Link></p>
+        ) : (
+          <p className="mt-0.5 text-[0.8125rem] text-muted">About <span className="font-medium text-text">all projects</span> together. For more detail on one project, start a conversation about that project.</p>
+        )}
       </div>
       <div className="min-h-64 flex-1 overflow-y-auto px-4 py-4" tabIndex={0} aria-label="Conversation">
         {count === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 py-8 text-center">
-            <p className="max-w-md text-sm text-muted">Ask anything about this project&rsquo;s hosts, open ports, services, findings, recent changes and scans. The assistant reads the scan results; it cannot start scans or change anything.</p>
+            <p className="max-w-md text-sm text-muted">
+              {allProjects
+                ? 'Ask anything across all projects: which one needs attention first, their hosts, open ports, services, findings and recent changes. The assistant reads the scan results; it cannot start scans or change anything.'
+                : 'Ask anything about this project’s hosts, open ports, services, findings, recent changes and scans. The assistant reads the scan results; it cannot start scans or change anything.'}
+            </p>
             <div className="flex max-w-xl flex-wrap justify-center gap-2">
-              {starters.map((s) => (
+              {(allProjects ? startersAll : starters).map((s) => (
                 <Button key={s} size="sm" disabled={busy || !status.available} onClick={() => send(s)}>{s}</Button>
               ))}
             </div>
@@ -137,7 +150,7 @@ function Conversation({ id, status }: { id: string; status: AIChatStatus }) {
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKey}
             disabled={!status.available}
-            placeholder={status.available ? 'Ask about this project…' : 'The assistant is not available'}
+            placeholder={!status.available ? 'The assistant is not available' : allProjects ? 'Ask about all projects…' : 'Ask about this project…'}
             aria-invalid={over || undefined}
             aria-describedby="assistant-hint"
             className="max-h-48 min-h-11 w-full flex-1 resize-y rounded-md border border-border-strong bg-bg px-3 py-2 text-sm leading-relaxed text-text placeholder:text-subtle aria-[invalid=true]:border-critical disabled:opacity-60"
@@ -187,7 +200,7 @@ export function AssistantPage() {
     onError: (e) => toast('error', e.message),
   })
 
-  const header = <PageHeader title="Assistant" description="Ask questions about a project in plain language. An AI model answers from that project's scan results." />
+  const header = <PageHeader title="Assistant" description="Ask questions about one project, or about all projects together, in plain language. An AI model answers from the scan results." />
   const failed = status.error ?? list.error ?? projects.error
   if (failed) return <>{header}<ErrorState error={failed} onRetry={() => { void status.refetch(); void list.refetch(); void projects.refetch() }} /></>
   if (!status.data || !list.data || !projects.data) return <>{header}<Card><Skeleton className="h-64 w-full" /></Card></>
@@ -215,8 +228,27 @@ export function AssistantPage() {
             <form onSubmit={(e) => { e.preventDefault(); create.mutate() }} className="flex flex-col gap-3 border-b border-border p-4">
               <SelectField label="Project" value={chosen} disabled={noProjects} onChange={(e) => setProjectId(e.target.value)}>
                 {noProjects && <option value="">No projects yet</option>}
+                {!noProjects && <option value={ALL}>All projects</option>}
                 {allProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </SelectField>
+              {chosen === ALL && (
+                <Alert tone="warning" title="Before you ask about all projects">
+                  <ul className="flex list-disc flex-col gap-1.5 pl-4">
+                    <li>
+                      <span className="font-medium">Less detail per project.</span> All projects share the amount of text one project normally gets, so scan history and finding
+                      descriptions are left out and large projects show only part of their hosts. For detail, start a conversation about one project.
+                    </li>
+                    <li>
+                      <span className="font-medium">Data of every project is sent.</span>{' '}
+                      {!st.provider
+                        ? 'Each question sends host names, addresses, open ports, services and findings of all projects to the AI provider that answers.'
+                        : st.provider.local
+                          ? 'Each question sends host names, addresses, open ports, services and findings of all projects to your own Ollama server. They do not go to an outside company.'
+                          : `Each question sends host names, addresses, open ports, services and findings of all projects to ${st.provider.label}, an outside company. Do not use it if any project's data must not leave your servers.`}
+                    </li>
+                  </ul>
+                </Alert>
+              )}
               <Button variant="primary" type="submit" icon={Plus} busy={create.isPending} disabled={noProjects || !chosen}>New conversation</Button>
             </form>
             {items.length === 0 ? (
@@ -228,7 +260,7 @@ export function AssistantPage() {
                     <li key={c.id} className={cx('group flex items-center gap-1 rounded-md', c.id === id ? 'bg-raised' : 'hover:bg-raised')}>
                       <Link to="/assistant/$id" params={{ id: c.id }} aria-current={c.id === id ? 'page' : undefined} className="min-w-0 flex-1 rounded-md px-2.5 py-2">
                         <span className="block truncate text-[0.8125rem] font-medium text-text">{c.title || 'New conversation'}</span>
-                        <span className="block truncate text-[0.75rem] text-muted">{c.project_name} · {relative(c.updated_at)}</span>
+                        <span className="block truncate text-[0.75rem] text-muted">{c.all_projects ? 'All projects' : c.project_name} · {relative(c.updated_at)}</span>
                       </Link>
                       <button type="button" onClick={() => setRemoving(c)} aria-label={`Delete conversation: ${c.title || 'New conversation'}`} className="mr-1 grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-bg hover:text-critical">
                         <Trash2 aria-hidden className="size-4" />
@@ -245,7 +277,7 @@ export function AssistantPage() {
             ) : (
               <div className="grid flex-1 place-items-center p-6">
                 <EmptyState icon={MessagesSquare} title={noProjects ? 'Create a project first' : 'Start a conversation'}>
-                  {noProjects ? 'The assistant answers questions about a project’s scan results.' : 'Choose a project and click “New conversation”, or open an earlier conversation.'}
+                  {noProjects ? 'The assistant answers questions about a project’s scan results.' : 'Choose a project, or “All projects”, and click “New conversation”, or open an earlier conversation.'}
                 </EmptyState>
               </div>
             )}

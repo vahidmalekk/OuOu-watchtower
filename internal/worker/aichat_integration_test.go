@@ -165,7 +165,7 @@ func TestAssistantAnswersFromTheProjectsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := e.user("op@example.com")
-	conv, err := e.q.CreateAIConversation(ctx, db.CreateAIConversationParams{ID: uuid.Must(uuid.NewV7()), UserID: uid, ProjectID: pid})
+	conv, err := e.q.CreateAIConversation(ctx, db.CreateAIConversationParams{ID: uuid.Must(uuid.NewV7()), UserID: uid, ProjectID: &pid})
 	if err != nil {
 		t.Fatal(err)
 	}

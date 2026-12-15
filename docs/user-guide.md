@@ -160,8 +160,9 @@ What to know:
 
 ### Assistant (Assistant page, operators and administrators)
 
-A chat about one project. Choose a project, click **New conversation** and ask in plain language,
-for example "What should I fix first?", "Which hosts have SSH open?" or "What changed recently?".
+A chat about one project, or about all projects together. Choose a project, or **All projects**
+at the top of the list, click **New conversation** and ask in plain language, for example "What
+should I fix first?", "Which hosts have SSH open?" or "What changed recently?".
 The first AI provider feature: it needs one enabled provider on the AI Providers page (with several
 enabled, the one marked as default answers).
 
@@ -173,6 +174,14 @@ How it works, and what that means for you:
   far. No API keys, no other project, no screenshots. With a hosted provider (Claude, OpenRouter,
   Venice AI, DeepSeek) this leaves your server; with Ollama it goes to your own Ollama server only. The page
   says which provider answers.
+- **A conversation about all projects** gets, in the same amount of text as one project would: a
+  line per project (status, targets, number of hosts, open findings by severity, last scan), the
+  most severe open findings and the latest changes over all projects, each with its project's
+  name, and the hosts of every project. Small projects are listed whole; of large ones only the
+  most informative hosts fit, and the assistant is told how many of each project are missing. Use
+  it for "which project needs attention first" and for comparing projects; for detail about one
+  project, a conversation about that project shows more. Such a conversation sends data of every
+  project to the AI provider, and it is kept when a project is deleted.
 - **It only reads.** The assistant cannot start scans, change settings or look anything up. It sees
   the results as they were when you asked.
 - **Large projects are cut.** A hosted provider gets up to about 400 hosts and 150 findings, a local

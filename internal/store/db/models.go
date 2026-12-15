@@ -13,7 +13,7 @@ import (
 type AiConversation struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID
-	ProjectID uuid.UUID
+	ProjectID *uuid.UUID
 	Title     string
 	CreatedAt time.Time
 	UpdatedAt time.Time

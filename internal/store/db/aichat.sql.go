@@ -58,6 +58,49 @@ func (q *Queries) ChatEvents(ctx context.Context, arg ChatEventsParams) ([]ChatE
 	return items, nil
 }
 
+const chatEventsAll = `-- name: ChatEventsAll :many
+SELECT p.name AS project_name, e.type, e.severity, e.summary, e.occurred_at
+FROM events e JOIN projects p ON p.id = e.project_id
+WHERE e.baseline = false
+ORDER BY e.occurred_at DESC, e.id DESC
+LIMIT $1
+`
+
+type ChatEventsAllRow struct {
+	ProjectName string
+	Type        string
+	Severity    string
+	Summary     string
+	OccurredAt  time.Time
+}
+
+// Recent changes of every project. What a project's first scan found is its starting point, not a change.
+func (q *Queries) ChatEventsAll(ctx context.Context, limit int32) ([]ChatEventsAllRow, error) {
+	rows, err := q.db.Query(ctx, chatEventsAll, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChatEventsAllRow
+	for rows.Next() {
+		var i ChatEventsAllRow
+		if err := rows.Scan(
+			&i.ProjectName,
+			&i.Type,
+			&i.Severity,
+			&i.Summary,
+			&i.OccurredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const chatHostCounts = `-- name: ChatHostCounts :many
 
 SELECT a.type, a.status, count(*)::int AS total
@@ -160,6 +203,74 @@ func (q *Queries) ChatHosts(ctx context.Context, arg ChatHostsParams) ([]ChatHos
 			&i.PortsSkipped,
 			&i.Tech,
 			&i.PortServices,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const chatProjects = `-- name: ChatProjects :many
+
+SELECT p.id, p.name, p.status, p.max_intrusiveness, p.last_scan_at,
+       (SELECT count(*) FROM assets a WHERE a.project_id = p.id AND a.type IN ('root_domain', 'subdomain', 'ip_address')
+          AND a.scope_status = 'in_scope' AND a.status = 'active')::int AS hosts_active,
+       (SELECT count(*) FROM assets a WHERE a.project_id = p.id AND a.type IN ('root_domain', 'subdomain', 'ip_address')
+          AND a.scope_status = 'in_scope' AND a.status <> 'active')::int AS hosts_inactive,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'critical')::int AS open_critical,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'high')::int AS open_high,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'medium')::int AS open_medium,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open'
+          AND v.severity NOT IN ('critical', 'high', 'medium'))::int AS open_low,
+       COALESCE((SELECT s.state FROM scans s WHERE s.project_id = p.id ORDER BY s.created_at DESC LIMIT 1), '')::text AS last_scan_state
+FROM projects p
+ORDER BY (p.status = 'archived'), lower(p.name), p.id
+LIMIT 300
+`
+
+type ChatProjectsRow struct {
+	ID               uuid.UUID
+	Name             string
+	Status           string
+	MaxIntrusiveness int32
+	LastScanAt       *time.Time
+	HostsActive      int32
+	HostsInactive    int32
+	OpenCritical     int32
+	OpenHigh         int32
+	OpenMedium       int32
+	OpenLow          int32
+	LastScanState    string
+}
+
+// ---------- what the assistant is told in a conversation about all projects ----------
+// One row per project with its totals. Archived projects last.
+func (q *Queries) ChatProjects(ctx context.Context) ([]ChatProjectsRow, error) {
+	rows, err := q.db.Query(ctx, chatProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChatProjectsRow
+	for rows.Next() {
+		var i ChatProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Status,
+			&i.MaxIntrusiveness,
+			&i.LastScanAt,
+			&i.HostsActive,
+			&i.HostsInactive,
+			&i.OpenCritical,
+			&i.OpenHigh,
+			&i.OpenMedium,
+			&i.OpenLow,
+			&i.LastScanState,
 		); err != nil {
 			return nil, err
 		}
@@ -323,6 +434,59 @@ func (q *Queries) ChatVulns(ctx context.Context, arg ChatVulnsParams) ([]ChatVul
 	return items, nil
 }
 
+const chatVulnsAll = `-- name: ChatVulnsAll :many
+SELECT p.name AS project_name, v.severity, v.name, v.template_id, v.matched_at, v.triage, v.first_seen_at, v.last_seen_at,
+       a.value AS host
+FROM vulnerabilities v JOIN assets a ON a.id = v.asset_id JOIN projects p ON p.id = v.project_id
+WHERE v.status = 'open'
+ORDER BY CASE v.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+         v.last_seen_at DESC, v.id
+LIMIT $1
+`
+
+type ChatVulnsAllRow struct {
+	ProjectName string
+	Severity    string
+	Name        string
+	TemplateID  string
+	MatchedAt   string
+	Triage      string
+	FirstSeenAt time.Time
+	LastSeenAt  time.Time
+	Host        string
+}
+
+// Open findings of every project, most severe first.
+func (q *Queries) ChatVulnsAll(ctx context.Context, limit int32) ([]ChatVulnsAllRow, error) {
+	rows, err := q.db.Query(ctx, chatVulnsAll, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChatVulnsAllRow
+	for rows.Next() {
+		var i ChatVulnsAllRow
+		if err := rows.Scan(
+			&i.ProjectName,
+			&i.Severity,
+			&i.Name,
+			&i.TemplateID,
+			&i.MatchedAt,
+			&i.Triage,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.Host,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimAIMessage = `-- name: ClaimAIMessage :one
 UPDATE ai_messages
 SET state = 'RUNNING', lease_until = now() + interval '240 seconds'
@@ -418,7 +582,7 @@ INSERT INTO ai_conversations (id, user_id, project_id) VALUES ($1, $2, $3) RETUR
 type CreateAIConversationParams struct {
 	ID        uuid.UUID
 	UserID    uuid.UUID
-	ProjectID uuid.UUID
+	ProjectID *uuid.UUID
 }
 
 // ---------- conversations ----------
@@ -483,8 +647,8 @@ func (q *Queries) FinishAIMessage(ctx context.Context, arg FinishAIMessageParams
 }
 
 const getAIConversation = `-- name: GetAIConversation :one
-SELECT c.id, c.user_id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
-FROM ai_conversations c JOIN projects p ON p.id = c.project_id
+SELECT c.id, c.user_id, c.project_id, COALESCE(p.name, '')::text AS project_name, c.title, c.created_at, c.updated_at
+FROM ai_conversations c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.id = $1 AND c.user_id = $2
 `
 
@@ -496,7 +660,7 @@ type GetAIConversationParams struct {
 type GetAIConversationRow struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
-	ProjectID   uuid.UUID
+	ProjectID   *uuid.UUID
 	ProjectName string
 	Title       string
 	CreatedAt   time.Time
@@ -587,8 +751,8 @@ func (q *Queries) InsertAIMessage(ctx context.Context, arg InsertAIMessageParams
 }
 
 const listAIConversations = `-- name: ListAIConversations :many
-SELECT c.id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
-FROM ai_conversations c JOIN projects p ON p.id = c.project_id
+SELECT c.id, c.project_id, COALESCE(p.name, '')::text AS project_name, c.title, c.created_at, c.updated_at
+FROM ai_conversations c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.user_id = $1
 ORDER BY c.updated_at DESC, c.id DESC
 LIMIT 100
@@ -596,14 +760,14 @@ LIMIT 100
 
 type ListAIConversationsRow struct {
 	ID          uuid.UUID
-	ProjectID   uuid.UUID
+	ProjectID   *uuid.UUID
 	ProjectName string
 	Title       string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
 
-// A user's own conversations, newest first.
+// A user's own conversations, newest first. A conversation about all projects has no project.
 func (q *Queries) ListAIConversations(ctx context.Context, userID uuid.UUID) ([]ListAIConversationsRow, error) {
 	rows, err := q.db.Query(ctx, listAIConversations, userID)
 	if err != nil {

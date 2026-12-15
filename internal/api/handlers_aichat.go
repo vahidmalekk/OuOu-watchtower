@@ -16,8 +16,8 @@ import (
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 )
 
-// The assistant: a user asks questions about one project and an AI provider answers from a summary
-// of that project's scan results. A conversation is visible to the user who started it only. The
+// The assistant: a user asks questions about one project, or about all projects together, and an AI
+// provider answers from a summary of the scan results. A conversation is visible to the user who started it only. The
 // API stores the question with an empty answer; a worker asks the provider (the API has no internet
 // access) and the page polls for the answer.
 
@@ -39,12 +39,22 @@ func toAIMessageDTO(m db.AiMessage) aiMessageDTO {
 }
 
 type aiConversationDTO struct {
-	ID          uuid.UUID `json:"id"`
-	ProjectID   uuid.UUID `json:"project_id"`
-	ProjectName string    `json:"project_name"`
-	Title       string    `json:"title"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID uuid.UUID `json:"id"`
+	// ProjectID is null, and AllProjects true, for a conversation about every project.
+	ProjectID   *uuid.UUID `json:"project_id"`
+	AllProjects bool       `json:"all_projects"`
+	ProjectName string     `json:"project_name"`
+	Title       string     `json:"title"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+// allProjects is what a client sends as project_id to talk about every project.
+const allProjects = "all"
+
+func toAIConversationDTO(id uuid.UUID, projectID *uuid.UUID, projectName, title string, created, updated time.Time) aiConversationDTO {
+	return aiConversationDTO{ID: id, ProjectID: projectID, AllProjects: projectID == nil, ProjectName: projectName, Title: title,
+		CreatedAt: created, UpdatedAt: updated}
 }
 
 // chatProvider tells who would answer a question now; reason is set when nobody can.
@@ -86,7 +96,7 @@ func (s *Server) handleListAIConversations(w http.ResponseWriter, r *http.Reques
 	}
 	items := make([]aiConversationDTO, 0, len(rows))
 	for _, c := range rows {
-		items = append(items, aiConversationDTO{ID: c.ID, ProjectID: c.ProjectID, ProjectName: c.ProjectName, Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt})
+		items = append(items, toAIConversationDTO(c.ID, c.ProjectID, c.ProjectName, c.Title, c.CreatedAt, c.UpdatedAt))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -99,19 +109,25 @@ func (s *Server) handleCreateAIConversation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	ctx := r.Context()
-	projectID, err := uuid.Parse(in.ProjectID)
-	if err != nil {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "Some fields need attention.", map[string]string{"project_id": "Choose a project."})
-		return
-	}
-	project, err := s.q.GetProject(ctx, projectID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "Some fields need attention.", map[string]string{"project_id": "This project no longer exists."})
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, "load project", err)
-		return
+	// "all" starts a conversation about every project; anything else must be one project's ID.
+	var projectRef *uuid.UUID
+	projectName := ""
+	if in.ProjectID != allProjects {
+		projectID, err := uuid.Parse(in.ProjectID)
+		if err != nil {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "Some fields need attention.", map[string]string{"project_id": "Choose a project, or all projects."})
+			return
+		}
+		project, err := s.q.GetProject(ctx, projectID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "Some fields need attention.", map[string]string{"project_id": "This project no longer exists."})
+			return
+		}
+		if err != nil {
+			s.internalError(w, r, "load project", err)
+			return
+		}
+		projectRef, projectName = &projectID, project.Name
 	}
 	n, err := s.q.CountAIConversations(ctx, p.User.ID)
 	if err != nil {
@@ -122,12 +138,12 @@ func (s *Server) handleCreateAIConversation(w http.ResponseWriter, r *http.Reque
 		writeProblem(w, r, http.StatusConflict, "You have reached the number of conversations that can be kept. Delete one you no longer need.", nil)
 		return
 	}
-	c, err := s.q.CreateAIConversation(ctx, db.CreateAIConversationParams{ID: uuid.Must(uuid.NewV7()), UserID: p.User.ID, ProjectID: projectID})
+	c, err := s.q.CreateAIConversation(ctx, db.CreateAIConversationParams{ID: uuid.Must(uuid.NewV7()), UserID: p.User.ID, ProjectID: projectRef})
 	if err != nil {
 		s.internalError(w, r, "create ai conversation", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, aiConversationDTO{ID: c.ID, ProjectID: c.ProjectID, ProjectName: project.Name, Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt})
+	writeJSON(w, http.StatusCreated, toAIConversationDTO(c.ID, c.ProjectID, projectName, c.Title, c.CreatedAt, c.UpdatedAt))
 }
 
 // aiConversation loads the caller's own conversation; false means the response was written. Someone
@@ -165,7 +181,7 @@ func (s *Server) handleGetAIConversation(w http.ResponseWriter, r *http.Request,
 		out = append(out, toAIMessageDTO(m))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"conversation": aiConversationDTO{ID: c.ID, ProjectID: c.ProjectID, ProjectName: c.ProjectName, Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt},
+		"conversation": toAIConversationDTO(c.ID, c.ProjectID, c.ProjectName, c.Title, c.CreatedAt, c.UpdatedAt),
 		"messages":     out})
 }
 
@@ -270,7 +286,11 @@ func (s *Server) handleAskAI(w http.ResponseWriter, r *http.Request, p *Principa
 		return
 	}
 	// Who asked, about which project and through which provider; never the question itself.
-	s.audit(r, q, p, "ai.chat.ask", "ai_conversation", c.ID.String(), "success", map[string]any{"project_id": c.ProjectID.String(),
+	about := allProjects
+	if c.ProjectID != nil {
+		about = c.ProjectID.String()
+	}
+	s.audit(r, q, p, "ai.chat.ask", "ai_conversation", c.ID.String(), "success", map[string]any{"project_id": about,
 		"provider": d.ID, "model": row.Model})
 	if err := tx.Commit(ctx); err != nil {
 		s.internalError(w, r, "commit", err)

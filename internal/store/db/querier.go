@@ -24,15 +24,22 @@ type Querier interface {
 	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
 	// Recent changes. What a project's first scan found is its starting point, not a change.
 	ChatEvents(ctx context.Context, arg ChatEventsParams) ([]ChatEventsRow, error)
+	// Recent changes of every project. What a project's first scan found is its starting point, not a change.
+	ChatEventsAll(ctx context.Context, limit int32) ([]ChatEventsAllRow, error)
 	// ---------- what the assistant is told about a project ----------
 	ChatHostCounts(ctx context.Context, projectID uuid.UUID) ([]ChatHostCountsRow, error)
 	// In-scope hosts with what the scans know about them. Active hosts first, then those with the most
 	// open ports, so that a cut-off list keeps the most informative ones.
 	ChatHosts(ctx context.Context, arg ChatHostsParams) ([]ChatHostsRow, error)
+	// ---------- what the assistant is told in a conversation about all projects ----------
+	// One row per project with its totals. Archived projects last.
+	ChatProjects(ctx context.Context) ([]ChatProjectsRow, error)
 	ChatScans(ctx context.Context, arg ChatScansParams) ([]ChatScansRow, error)
 	ChatVulnCounts(ctx context.Context, projectID uuid.UUID) ([]ChatVulnCountsRow, error)
 	// Open findings, most severe first.
 	ChatVulns(ctx context.Context, arg ChatVulnsParams) ([]ChatVulnsRow, error)
+	// Open findings of every project, most severe first.
+	ChatVulnsAll(ctx context.Context, limit int32) ([]ChatVulnsAllRow, error)
 	// A worker takes one queued check. A check whose worker stopped is taken again after its lease.
 	ClaimAICheck(ctx context.Context) (AiProvider, error)
 	// A worker takes one answer to write. An answer whose worker stopped is taken again after its lease.
@@ -164,7 +171,7 @@ type Querier interface {
 	LastToolErrors(ctx context.Context) ([]LastToolErrorsRow, error)
 	// The most recent scan of a project that ran the vulnerability check.
 	LastVulnScan(ctx context.Context, projectID uuid.UUID) (LastVulnScanRow, error)
-	// A user's own conversations, newest first.
+	// A user's own conversations, newest first. A conversation about all projects has no project.
 	ListAIConversations(ctx context.Context, userID uuid.UUID) ([]ListAIConversationsRow, error)
 	ListAIMessages(ctx context.Context, conversationID uuid.UUID) ([]AiMessage, error)
 	ListAIProviders(ctx context.Context) ([]AiProvider, error)

@@ -4,17 +4,17 @@
 INSERT INTO ai_conversations (id, user_id, project_id) VALUES ($1, $2, $3) RETURNING *;
 
 -- name: ListAIConversations :many
--- A user's own conversations, newest first.
-SELECT c.id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
-FROM ai_conversations c JOIN projects p ON p.id = c.project_id
+-- A user's own conversations, newest first. A conversation about all projects has no project.
+SELECT c.id, c.project_id, COALESCE(p.name, '')::text AS project_name, c.title, c.created_at, c.updated_at
+FROM ai_conversations c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.user_id = $1
 ORDER BY c.updated_at DESC, c.id DESC
 LIMIT 100;
 
 -- name: GetAIConversation :one
 -- Only the owner can read a conversation.
-SELECT c.id, c.user_id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
-FROM ai_conversations c JOIN projects p ON p.id = c.project_id
+SELECT c.id, c.user_id, c.project_id, COALESCE(p.name, '')::text AS project_name, c.title, c.created_at, c.updated_at
+FROM ai_conversations c LEFT JOIN projects p ON p.id = c.project_id
 WHERE c.id = sqlc.arg(id) AND c.user_id = sqlc.arg(user_id);
 
 -- name: GetAIConversationForWorker :one
@@ -132,3 +132,40 @@ FROM scans s
 WHERE s.project_id = sqlc.arg(project_id)
 ORDER BY s.created_at DESC
 LIMIT sqlc.arg(max_rows);
+
+-- ---------- what the assistant is told in a conversation about all projects ----------
+
+-- name: ChatProjects :many
+-- One row per project with its totals. Archived projects last.
+SELECT p.id, p.name, p.status, p.max_intrusiveness, p.last_scan_at,
+       (SELECT count(*) FROM assets a WHERE a.project_id = p.id AND a.type IN ('root_domain', 'subdomain', 'ip_address')
+          AND a.scope_status = 'in_scope' AND a.status = 'active')::int AS hosts_active,
+       (SELECT count(*) FROM assets a WHERE a.project_id = p.id AND a.type IN ('root_domain', 'subdomain', 'ip_address')
+          AND a.scope_status = 'in_scope' AND a.status <> 'active')::int AS hosts_inactive,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'critical')::int AS open_critical,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'high')::int AS open_high,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open' AND v.severity = 'medium')::int AS open_medium,
+       (SELECT count(*) FROM vulnerabilities v WHERE v.project_id = p.id AND v.status = 'open'
+          AND v.severity NOT IN ('critical', 'high', 'medium'))::int AS open_low,
+       COALESCE((SELECT s.state FROM scans s WHERE s.project_id = p.id ORDER BY s.created_at DESC LIMIT 1), '')::text AS last_scan_state
+FROM projects p
+ORDER BY (p.status = 'archived'), lower(p.name), p.id
+LIMIT 300;
+
+-- name: ChatVulnsAll :many
+-- Open findings of every project, most severe first.
+SELECT p.name AS project_name, v.severity, v.name, v.template_id, v.matched_at, v.triage, v.first_seen_at, v.last_seen_at,
+       a.value AS host
+FROM vulnerabilities v JOIN assets a ON a.id = v.asset_id JOIN projects p ON p.id = v.project_id
+WHERE v.status = 'open'
+ORDER BY CASE v.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+         v.last_seen_at DESC, v.id
+LIMIT $1;
+
+-- name: ChatEventsAll :many
+-- Recent changes of every project. What a project's first scan found is its starting point, not a change.
+SELECT p.name AS project_name, e.type, e.severity, e.summary, e.occurred_at
+FROM events e JOIN projects p ON p.id = e.project_id
+WHERE e.baseline = false
+ORDER BY e.occurred_at DESC, e.id DESC
+LIMIT $1;

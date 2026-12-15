@@ -104,10 +104,20 @@ func (w *Worker) aiAnswer(ctx context.Context, m db.AiMessage) (ai.Reply, string
 		return ai.Reply{}, "The conversation no longer exists."
 	}
 	bud := aichat.BudgetFor(d)
-	summary, err := aichat.Summary(ctx, w.q, conv.ProjectID, bud)
+	// A conversation without a project is about all of them.
+	var summary string
+	system := aichat.System
+	about := "all"
+	if conv.ProjectID == nil {
+		summary, err = aichat.SummaryAll(ctx, w.q, bud)
+		system = aichat.SystemAll
+	} else {
+		about = conv.ProjectID.String()
+		summary, err = aichat.Summary(ctx, w.q, *conv.ProjectID, bud)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
-			w.log.Error("assistant could not read the project", "project_id", conv.ProjectID.String(), "error", err.Error())
+			w.log.Error("assistant could not read the project", "project_id", about, "error", err.Error())
 		}
 		return ai.Reply{}, "The project's data could not be read. Try again."
 	}
@@ -126,7 +136,7 @@ func (w *Worker) aiAnswer(ctx context.Context, m db.AiMessage) (ai.Reply, string
 	cctx, cancel := context.WithTimeout(ctx, aichat.AnswerTimeout)
 	defer cancel()
 	reply, err := ai.Chat(cctx, w.aiClient(d, aichat.AnswerTimeout), d, d.BaseURL(row.BaseUrl), key, m.Model,
-		aichat.System(summary, time.Now()), history, aichat.MaxAnswerTokens)
+		system(summary, time.Now()), history, aichat.MaxAnswerTokens)
 	if err != nil {
 		var e *ai.Error
 		if errors.As(err, &e) {

@@ -783,6 +783,33 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   list is from the public suffix list of 2023-10 (endings created since are missing unless added
   under "Your own endings").
 
+- **2026-12-16, owner request — Assistant: a conversation about all projects** (schema v19,
+  migration `0019`: `ai_conversations.project_id` may be NULL). The project choice on the Assistant
+  page starts with "All projects"; `POST /ai/conversations` takes `project_id: "all"`, and a
+  conversation carries `all_projects`. For such a conversation the worker sends, in the same budget
+  as for one project (60,000 characters hosted, 22,000 Ollama): one line per project (status, what
+  scans may do, targets, host and open-finding totals, last scan), the most severe open findings
+  and the latest changes over all projects, each naming its project, and every project's hosts.
+  The host space is shared out smallest project first, so a small project is listed whole and the
+  rest goes to the larger ones; each cut is announced per project. Its own instructions
+  (`aichat.SystemAll`) tell the model to name the project of every fact. A conversation about one
+  project is unchanged and still sees that project only. A conversation about all projects is not
+  deleted with any project. Code: `internal/aichat/all.go`, three queries (`ChatProjects`,
+  `ChatVulnsAll`, `ChatEventsAll`).
+  **Verified:** Go tests — the worker end to end against a stand-in provider (three projects, both
+  projects' hosts and findings sent with their project, severity order over all projects, a
+  hostile project name kept inside the data block, a one-project conversation told nothing about
+  another project, the conversation surviving a project's deletion); 13 projects with 3,601 hosts
+  staying inside both budgets with every project listed in part; the API (create with "all",
+  refused values, viewer refused, private, audit entry says "all", listing, deletion); the full Go
+  suite; the front end type-checks.
+  **Not verified:** a real answer from a real model, so how well a model compares projects from
+  this summary is unknown; the page in a browser.
+  **Limits:** all projects share one budget, so each project is shown in less detail than in its
+  own conversation (scans, DNS detail and finding descriptions are left out; with many large
+  projects only a few hosts of each are listed); roles are global, so every operator's
+  conversation covers every project; the summary is rebuilt and sent in full with every question.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

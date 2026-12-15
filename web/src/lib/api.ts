@@ -516,7 +516,9 @@ export interface AIChatStatus {
 
 export interface AIConversation {
   id: string
-  project_id: string
+  /** null, with all_projects true, for a conversation about every project. */
+  project_id: string | null
+  all_projects: boolean
   project_name: string
   title: string
   created_at: string

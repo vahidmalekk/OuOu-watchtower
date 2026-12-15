@@ -556,8 +556,8 @@ paths:
       responses:
         "200": { description: Conversations }
     post:
-      summary: Start a conversation about one project (operator)
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [project_id], properties: { project_id: { type: string, format: uuid } } } } } }
+      summary: Start a conversation about one project, or about all projects with project_id "all" (operator)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [project_id], properties: { project_id: { type: string, description: A project's ID, or the word all for a conversation about every project } } } } } }
       responses:
         "201": { description: Conversation created }
         "409": { $ref: "#/components/responses/Problem" }
