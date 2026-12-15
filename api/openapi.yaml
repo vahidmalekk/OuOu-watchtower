@@ -586,6 +586,30 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
         "429": { $ref: "#/components/responses/Problem" }
+  /ai/reviews:
+    get:
+      summary: Whether an AI check can be asked for, and which findings and hosts already have one with its one-word verdict (viewer)
+      responses:
+        "200": { description: Availability and existing checks }
+  /ai/reviews/{kind}/{id}:
+    get:
+      summary: The AI opinion on a finding (kind finding, id of the vulnerability) or on a host's Nmap service scan (kind services, id of the asset); poll while PENDING or RUNNING (viewer)
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [finding, services] } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The opinion }
+        "404": { $ref: "#/components/responses/Problem" }
+    post:
+      summary: Ask for an AI opinion, replacing an earlier one; a worker writes it. It never changes the finding (operator)
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [finding, services] } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202": { description: Queued }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
   /notification-channels:
     get:
       summary: Notification channels (operator). Secrets are never returned

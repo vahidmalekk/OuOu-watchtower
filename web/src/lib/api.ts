@@ -535,6 +535,24 @@ export interface AIMessage {
   finished_at: string | null
 }
 
+export interface AIReview {
+  kind: 'finding' | 'services'
+  subject_id: string
+  state: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED'
+  verdict: string
+  content: string
+  error: string
+  provider: string
+  model: string
+  requested_at: string
+  finished_at: string | null
+}
+
+export interface AIReviewList {
+  available: boolean
+  items: { kind: AIReview['kind']; subject_id: string; state: AIReview['state']; verdict: string }[]
+}
+
 export interface CredentialProvider {
   provider: string
   tools: string[]

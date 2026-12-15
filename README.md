@@ -264,7 +264,9 @@ If the host cannot reach Docker Hub, load the base images another way (for examp
    **AI Providers** (optional, administrators) stores the connection to Claude, OpenRouter, Venice AI
    or your own Ollama server. The **Assistant** page (operators) then answers questions about a
    project in a chat, from a summary of its scan results. With a hosted provider that summary leaves
-   your server; see the user guide before you enable it.
+   your server; see the user guide before you enable it. Findings and Nmap service scans also get
+   a **Check with AI** button: an opinion (likely real, likely a false positive, check by hand) that
+   never changes the finding. AI is optional: without a provider none of this is shown.
 4. **Projects → New project**: enter the domains you are authorised to assess, tick the tools that may
    run, set the scan interval, and start the first scan.
 5. Read the results under **Assets**, **Events**, **Vulnerabilities**, and the report on the project page.

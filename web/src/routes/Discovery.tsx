@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { Link, useParams } from '@tanstack/react-router'
 import { BellRing, Boxes, Cloud, Download, ExternalLink, Gauge, Globe, History, Network, Plug, Radar, Search, Server, ShieldAlert, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { AIReviewPanel, AIVerdictBadge, useAIReviews } from '../components/AIReview'
 import { ScanProgress } from '../components/ScanProgress'
 import { FilterBar, FilterInput, FilterSearch, FilterSelect, Pagination } from '../components/filters'
 import { ScanWorkflow } from '../components/ScanWorkflow'
@@ -721,6 +722,7 @@ function VulnRow({ v, showProject, onTriage }: { v: Vulnerability; showProject: 
           <FindingDetails v={v} />
         </details>
         <span className="mt-0.5 block font-mono text-[0.75rem] text-muted">{v.template_id}{v.matcher ? ` · ${v.matcher}` : ''}</span>
+        <AIVerdictBadge kind="finding" subjectId={v.id} className="mt-0.5" />
       </th>
       <td className={td}>
         <span className="font-mono whitespace-nowrap">{v.host}</span>
@@ -951,6 +953,16 @@ function HostProfileSection({ p }: { p: HostProfile }) {
   )
 }
 
+/** The AI reading of a host's Nmap service scan. Nothing is shown when there is no scan result, or when AI is not connected and nothing was read before. */
+function ServiceScanOpinion({ id, profile }: { id: string; profile: HostProfile | null | undefined }) {
+  const reviews = useAIReviews()
+  const canAsk = useUser().role !== 'viewer'
+  if (!profile?.services_checked_at || !profile.port_services || profile.port_services.length === 0) return null
+  const exists = reviews.data?.items.some((i) => i.kind === 'services' && i.subject_id === id)
+  if (!exists && !(reviews.data?.available && canAsk)) return null
+  return <AIReviewPanel kind="services" subjectId={id} title="AI reading of the service scan" />
+}
+
 function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose: () => void; onOpen: (id: string) => void }) {
   const q = useQuery({ queryKey: ['asset', id], queryFn: () => api<AssetDetail>('GET', `/assets/${id}`), enabled: id !== null })
   const d = q.data
@@ -991,6 +1003,7 @@ function AssetDetailDialog({ id, onClose, onOpen }: { id: string | null; onClose
             </div>
           )}
           {d.profile && section('Host profile', <><HostProfileSection p={d.profile} /><p className="mt-2 text-[0.75rem] text-muted">A service name with a question mark is the usual service for that port number, not a verified identification.</p></>)}
+          <ServiceScanOpinion id={d.asset.id} profile={d.profile} />
           {section(
             `Found by (${d.sources.length})`,
             d.sources.length === 0 ? <p className="text-[0.8125rem] text-muted">Added as a project target.</p> : (

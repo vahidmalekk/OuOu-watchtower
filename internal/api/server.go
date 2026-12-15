@@ -191,6 +191,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ai/conversations/{id}", s.authed(auth.RoleOperator, s.handleGetAIConversation))
 	mux.HandleFunc("DELETE /api/v1/ai/conversations/{id}", s.authed(auth.RoleOperator, s.handleDeleteAIConversation))
 	mux.HandleFunc("POST /api/v1/ai/conversations/{id}/messages", s.authed(auth.RoleOperator, s.handleAskAI))
+	mux.HandleFunc("GET /api/v1/ai/reviews", s.authed(auth.RoleViewer, s.handleListAIReviews))
+	mux.HandleFunc("GET /api/v1/ai/reviews/{kind}/{id}", s.authed(auth.RoleViewer, s.handleGetAIReview))
+	mux.HandleFunc("POST /api/v1/ai/reviews/{kind}/{id}", s.authed(auth.RoleOperator, s.handleRequestAIReview))
 
 	mux.HandleFunc("GET /api/v1/notification-channels", s.authed(auth.RoleOperator, s.handleListChannels))
 	mux.HandleFunc("POST /api/v1/notification-channels", s.authed(auth.RoleOperator, s.handleCreateChannel))
@@ -236,6 +239,7 @@ func Routes() []string {
 		"GET /api/v1/ai/providers", "PUT /api/v1/ai/providers/{provider}", "DELETE /api/v1/ai/providers/{provider}", "POST /api/v1/ai/providers/{provider}/test",
 		"GET /api/v1/ai/chat", "GET /api/v1/ai/conversations", "POST /api/v1/ai/conversations", "GET /api/v1/ai/conversations/{id}",
 		"DELETE /api/v1/ai/conversations/{id}", "POST /api/v1/ai/conversations/{id}/messages",
+		"GET /api/v1/ai/reviews", "GET /api/v1/ai/reviews/{kind}/{id}", "POST /api/v1/ai/reviews/{kind}/{id}",
 		"GET /api/v1/notification-channels", "POST /api/v1/notification-channels", "PUT /api/v1/notification-channels/{id}",
 		"DELETE /api/v1/notification-channels/{id}", "POST /api/v1/notification-channels/{id}/test",
 		"GET /api/v1/notification-channels/{id}/subscribers", "PATCH /api/v1/notification-channels/{id}/subscribers/{chat_id}",

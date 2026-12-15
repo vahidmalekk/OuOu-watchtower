@@ -35,6 +35,8 @@ type Querier interface {
 	ClaimAICheck(ctx context.Context) (AiProvider, error)
 	// A worker takes one answer to write. An answer whose worker stopped is taken again after its lease.
 	ClaimAIMessage(ctx context.Context) (AiMessage, error)
+	// A worker takes one opinion to write. One whose worker stopped is taken again after its lease.
+	ClaimAIReview(ctx context.Context) (AiReview, error)
 	ClaimDelivery(ctx context.Context) (NotificationDelivery, error)
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
@@ -46,6 +48,7 @@ type Querier interface {
 	CountAIMessages(ctx context.Context, conversationID uuid.UUID) (int32, error)
 	// How many questions a user asked since a point in time, over all their conversations.
 	CountAIQuestionsSince(ctx context.Context, arg CountAIQuestionsSinceParams) (int32, error)
+	CountAIReviewsSince(ctx context.Context, arg CountAIReviewsSinceParams) (int32, error)
 	// Answers of this conversation that are still being written.
 	CountAIWaiting(ctx context.Context, conversationID uuid.UUID) (int32, error)
 	CountAPITokensByUser(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -62,9 +65,13 @@ type Querier interface {
 	CountProjectVHosts(ctx context.Context, projectID uuid.UUID) (int32, error)
 	CountProjects(ctx context.Context) (CountProjectsRow, error)
 	CountRecentEvents(ctx context.Context) (int32, error)
+	// On how many hosts of the project the same check reports the same thing. A check that fires on
+	// nearly every host is often matching something generic.
+	CountSameFindingInProject(ctx context.Context, arg CountSameFindingInProjectParams) (int32, error)
 	CountScans(ctx context.Context, arg CountScansParams) (int64, error)
 	CountScreenshots(ctx context.Context, arg CountScreenshotsParams) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)
+	CountVulnerabilitySightings(ctx context.Context, vulnerabilityID uuid.UUID) (int32, error)
 	// ---------- conversations ----------
 	CreateAIConversation(ctx context.Context, arg CreateAIConversationParams) (AiConversation, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
@@ -96,6 +103,8 @@ type Querier interface {
 	// Stored only if nobody changed the configuration or asked again while the check ran.
 	FinishAICheck(ctx context.Context, arg FinishAICheckParams) error
 	FinishAIMessage(ctx context.Context, arg FinishAIMessageParams) error
+	// Stored only if nobody asked again while it was written.
+	FinishAIReview(ctx context.Context, arg FinishAIReviewParams) error
 	FinishScan(ctx context.Context, arg FinishScanParams) (int64, error)
 	FinishTelegramPoll(ctx context.Context, arg FinishTelegramPollParams) error
 	FinishToolExecution(ctx context.Context, arg FinishToolExecutionParams) error
@@ -116,12 +125,14 @@ type Querier interface {
 	GetAssetDelivery(ctx context.Context, arg GetAssetDeliveryParams) (GetAssetDeliveryRow, error)
 	GetChannel(ctx context.Context, id uuid.UUID) (NotificationChannel, error)
 	GetDelivery(ctx context.Context, id uuid.UUID) (NotificationDelivery, error)
+	GetFindingReview(ctx context.Context, vulnerabilityID *uuid.UUID) (AiReview, error)
 	GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostProfile, error)
 	GetNucleiState(ctx context.Context) (NucleiState, error)
 	GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	GetScan(ctx context.Context, id uuid.UUID) (GetScanRow, error)
 	GetScreenshot(ctx context.Context, assetID uuid.UUID) (GetScreenshotRow, error)
 	GetScreenshotInfo(ctx context.Context, assetID uuid.UUID) (GetScreenshotInfoRow, error)
+	GetServicesReview(ctx context.Context, assetID *uuid.UUID) (AiReview, error)
 	GetTelegramSubscriber(ctx context.Context, arg GetTelegramSubscriberParams) (TelegramSubscriber, error)
 	GetTool(ctx context.Context, id string) (Tool, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
@@ -155,6 +166,8 @@ type Querier interface {
 	ListAIConversations(ctx context.Context, userID uuid.UUID) ([]ListAIConversationsRow, error)
 	ListAIMessages(ctx context.Context, conversationID uuid.UUID) ([]AiMessage, error)
 	ListAIProviders(ctx context.Context) ([]AiProvider, error)
+	// Which subjects have an opinion and what it says in one word, for badges in lists.
+	ListAIReviews(ctx context.Context) ([]ListAIReviewsRow, error)
 	ListAPITokensByUser(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
 	ListActiveTelegramSubscribers(ctx context.Context, channelID uuid.UUID) ([]TelegramSubscriber, error)
 	// Alerts are the events of the given types that happened after a project's first scan. An address
@@ -229,19 +242,25 @@ type Querier interface {
 	RecordLoginSuccess(ctx context.Context, id uuid.UUID) error
 	// A worker that is shutting down hands an unfinished answer back, so another one writes it at once.
 	ReleaseAIMessage(ctx context.Context, id uuid.UUID) error
+	ReleaseAIReview(ctx context.Context, id uuid.UUID) error
 	// Graceful shutdown: hand the scan back without consuming an attempt.
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
 	ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error)
 	RequestAICheck(ctx context.Context, provider string) (*time.Time, error)
+	// Asks for an AI opinion on a finding, replacing an earlier one. Returns no row while one is being written.
+	RequestFindingReview(ctx context.Context, arg RequestFindingReviewParams) (AiReview, error)
 	RequestNucleiUpdate(ctx context.Context, userID *uuid.UUID) error
 	RequestScanCancel(ctx context.Context, id uuid.UUID) (int64, error)
+	RequestServicesReview(ctx context.Context, arg RequestServicesReviewParams) (AiReview, error)
 	RequeueExpiredScans(ctx context.Context) ([]uuid.UUID, error)
 	// Forget everything stored for a provider: key, address, model and check result.
 	ResetAIProvider(ctx context.Context, arg ResetAIProviderParams) (int64, error)
 	// A different bot token means a different bot: its updates start from the beginning.
 	ResetTelegramPoll(ctx context.Context, id uuid.UUID) error
 	ResolveVulnerability(ctx context.Context, id uuid.UUID) error
+	// What the template catalogue says about a Nuclei template.
+	ReviewTemplate(ctx context.Context, templateID string) (ReviewTemplateRow, error)
 	RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) (int64, error)
 	RevokeOtherUserSessions(ctx context.Context, arg RevokeOtherUserSessionsParams) error
 	RevokeSession(ctx context.Context, id uuid.UUID) error

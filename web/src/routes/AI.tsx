@@ -144,7 +144,7 @@ export function AIProvidersPage() {
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : (
         <div className="flex flex-col gap-4">
-          <Alert tone="info" title="Used by the Assistant">The Assistant page answers questions about a project through the enabled provider (the default one when several are enabled). Each question sends a summary of that project&rsquo;s scan results to the provider. A connection test only lists the provider&rsquo;s models: it sends no prompt, no scan data, and costs nothing.</Alert>
+          <Alert tone="info" title="Optional, and used in two places">Watchtower works fully without AI. With an enabled provider (the default one when several are enabled), the Assistant page answers questions about a project from a summary of its scan results, and findings and Nmap service scans get a &ldquo;Check with AI&rdquo; button that sends the details of that one finding or host. A connection test only lists the provider&rsquo;s models: it sends no prompt, no scan data, and costs nothing.</Alert>
           {!q.data.encryption_ready && <Alert tone="error" title="Keys cannot be stored">The server has no master key. Check the deployment&rsquo;s secrets volume.</Alert>}
           {enabled.length > 1 && !fallback && <Alert tone="warning" title="No default provider">More than one provider is enabled. Open Configure on the one Watchtower should use and tick &ldquo;Use as the default provider&rdquo;.</Alert>}
           <div className="grid gap-4 lg:grid-cols-2">

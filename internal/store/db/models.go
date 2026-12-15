@@ -53,6 +53,26 @@ type AiProvider struct {
 	UpdatedAt        time.Time
 }
 
+type AiReview struct {
+	ID              uuid.UUID
+	Kind            string
+	ProjectID       uuid.UUID
+	VulnerabilityID *uuid.UUID
+	AssetID         *uuid.UUID
+	State           string
+	Verdict         string
+	Content         string
+	Error           string
+	Provider        string
+	Model           string
+	InputTokens     *int32
+	OutputTokens    *int32
+	RequestedBy     *uuid.UUID
+	RequestedAt     time.Time
+	LeaseUntil      *time.Time
+	FinishedAt      *time.Time
+}
+
 type AlertClosure struct {
 	EventID  uuid.UUID
 	ClosedBy *uuid.UUID

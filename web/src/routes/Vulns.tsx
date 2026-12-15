@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { FilterInput, FilterSearch, Pagination } from '../components/filters'
 import { Alert, Button, Card, DataList, Dialog, EmptyState, ErrorState, PageHeader, SelectField, SeverityBadge, Skeleton, StatusBadge, TableRegion, Tag, TextAreaField, cx, td, th, useToast } from '../components/ui'
 import { api, ApiError, type Assessment, type NucleiStatus, type NucleiTemplate, type Page, type Tool, type VulnReport, type VulnReportHost, type Vulnerability } from '../lib/api'
+import { AIReviewPanel } from '../components/AIReview'
 import { utc } from '../lib/format'
 import { useUser } from '../lib/session'
 
@@ -37,6 +38,7 @@ export function FindingDetails({ v }: { v: Vulnerability }) {
         Template <span className="font-mono">{v.template_id}</span>{v.matcher ? ` · matcher ${v.matcher}` : ''} · templates {v.templates_version || 'unknown'} · Nuclei {v.engine_version || 'unknown'} · first seen {utc(v.first_seen_at)} · last seen {utc(v.last_seen_at)} UTC
       </p>
       {v.triage !== 'none' && <p className="text-[0.75rem]">Decision: {v.triage.replace('_', ' ')}{v.triage_note ? ` — “${v.triage_note}”` : ''}{v.triage_at ? ` (${utc(v.triage_at)} UTC)` : ''}</p>}
+      <AIReviewPanel kind="finding" subjectId={v.id} className="mt-1 max-w-prose" />
     </div>
   )
 }

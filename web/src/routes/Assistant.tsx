@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { MessagesSquare, Plus, SendHorizontal, Trash2 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { AIText } from '../components/AIText'
 import { Alert, Button, Card, Dialog, EmptyState, ErrorState, PageHeader, SelectField, Skeleton, StatusBadge, cx, useToast } from '../components/ui'
 import { api, type AIChatStatus, type AIConversation, type AIMessage, type Page, type Project } from '../lib/api'
 import { relative } from '../lib/format'
@@ -10,53 +11,6 @@ import { useUser } from '../lib/session'
 const waiting = (m: AIMessage) => m.state === 'PENDING' || m.state === 'RUNNING'
 
 const starters = ['What should I fix first?', 'Which hosts have unusual open ports?', 'What changed recently?', 'Summarize this project for a manager.']
-
-/* ---------- showing an answer ---------- */
-
-// Answers are plain text with a little Markdown. Only bold, code, lists and code blocks are turned
-// into elements; everything else stays text. Nothing an answer contains can become a link, an image
-// or markup, so text planted on a scanned website cannot make the page load anything.
-function inline(text: string): ReactNode[] {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, i) => {
-    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) return <strong key={i} className="font-semibold">{part.slice(2, -2)}</strong>
-    if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) return <code key={i} className="rounded bg-bg px-1 py-0.5 font-mono text-[0.8125em] break-all">{part.slice(1, -1)}</code>
-    return <Fragment key={i}>{part}</Fragment>
-  })
-}
-
-function Answer({ text }: { text: string }) {
-  const blocks: ReactNode[] = []
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  let i = 0
-  while (i < lines.length) {
-    const line = lines[i]!
-    if (line.trimStart().startsWith('```')) {
-      const code: string[] = []
-      for (i++; i < lines.length && !lines[i]!.trimStart().startsWith('```'); i++) code.push(lines[i]!)
-      i++
-      blocks.push(<pre key={blocks.length} className="overflow-x-auto rounded-md border border-border bg-bg p-3 font-mono text-[0.8125rem] leading-relaxed">{code.join('\n')}</pre>)
-      continue
-    }
-    const bullet = /^\s*(?:[-*•]|\d+[.)])\s+/
-    if (bullet.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line)
-      const items: string[] = []
-      for (; i < lines.length && bullet.test(lines[i]!); i++) items.push(lines[i]!.replace(bullet, ''))
-      const cls = cx('flex flex-col gap-1 pl-5', ordered ? 'list-decimal' : 'list-disc')
-      const body = items.map((it, k) => <li key={k}>{inline(it)}</li>)
-      blocks.push(ordered ? <ol key={blocks.length} className={cls}>{body}</ol> : <ul key={blocks.length} className={cls}>{body}</ul>)
-      continue
-    }
-    if (line.trim() === '') {
-      i++
-      continue
-    }
-    const para: string[] = []
-    for (; i < lines.length && lines[i]!.trim() !== '' && !bullet.test(lines[i]!) && !lines[i]!.trimStart().startsWith('```'); i++) para.push(lines[i]!.replace(/^#{1,6}\s+/, ''))
-    blocks.push(<p key={blocks.length} className="whitespace-pre-wrap">{inline(para.join('\n'))}</p>)
-  }
-  return <div className="flex flex-col gap-2.5 break-words">{blocks}</div>
-}
 
 function Bubble({ m }: { m: AIMessage }) {
   // A long wait is normal for a large project; say that the answer is still coming.
@@ -92,7 +46,7 @@ function Bubble({ m }: { m: AIMessage }) {
             <p className="text-[0.8125rem] text-critical">{m.error || 'The question could not be answered.'}</p>
           </div>
         ) : (
-          <Answer text={m.content} />
+          <AIText text={m.content} />
         )}
       </div>
     </li>
@@ -247,8 +201,8 @@ export function AssistantPage() {
       {header}
       <div className="flex flex-col gap-4">
         {!st.available ? (
-          <Alert tone="warning" title="The assistant is not available yet">
-            {st.reason}{' '}
+          <Alert tone="info" title="The assistant is an optional feature">
+            It answers questions about a project with the help of an AI model, and works once an AI provider is connected. Watchtower works fully without it. {st.reason}{' '}
             {user.role === 'admin' && <Link to="/ai-providers" className="font-medium text-link underline underline-offset-2">Open AI Providers</Link>}
           </Alert>
         ) : st.provider!.local ? (

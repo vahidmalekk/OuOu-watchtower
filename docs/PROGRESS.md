@@ -693,6 +693,32 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   (it shows at the next scheduled scans). **Limit:** a host that changes from one CDN provider to
   another is treated as rotation too and is not announced.
 
+- **2026-12-15, owner request — AI check of findings and of Nmap service scans; AI is optional:**
+  a "Check with AI" button on each finding (Nuclei findings and findings raised from Nmap) and on
+  a host's "Services on open ports". For a finding the model answers with a verdict (likely real,
+  likely a false positive, check by hand), why, what it means, how to confirm and how to fix; for a
+  service scan with a plain reading per port, concerns and what to do. It is a note beside the
+  result (`ai_reviews`, one per subject, replaced when asked again, deleted with its finding, host
+  or project) and never changes a finding or its triage. The verdict line is parsed; an answer
+  that ignores the form is kept with the cautious verdict. The model is sent that one finding and
+  host, or that one host's scan output, inside a marked block that third-party text cannot close.
+  Operators ask (60 per hour, 30 s between checks of the same subject); everyone who sees the
+  finding reads. **Owner rule: AI is optional.** With no provider connected the pages show no AI
+  button, badge or warning, and the Assistant page says in a neutral note that it is an optional
+  feature; opinions written earlier stay readable after a provider is removed. Schema v17.
+  **Known gap in the evidence:** Nuclei runs with `-omit-raw`, so the request and response of a
+  check are not stored and the model does not see the page the scanner saw; it judges from the
+  finding's details and the host's profile and is told so. For Nmap findings it gets the script's
+  full output. **Verified:** Go tests of verdict parsing, of the prompts (including a hostile page
+  title and hostile script output), of the worker end to end for a Nuclei finding, an Nmap finding
+  and a service scan, and of the API (optional when no provider, roles, limits, replace, cascade,
+  finding untouched); the pages on the deployed front end in Chrome with a stand-in API (no
+  provider: nothing shown; operator, viewer, provider removed; dark and light); on the deployed
+  stack a queued check was picked up by the worker. **Not verified:** a real opinion from a real
+  model, so how good the verdicts are is unknown. **Limits:** checks are started by hand, one at a
+  time, not automatically for new findings; in the findings table the opinion is shown in the
+  finding's column, which is narrow.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

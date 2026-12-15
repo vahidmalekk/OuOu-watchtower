@@ -83,6 +83,40 @@ Ollama notes:
 - Hosted providers are always reached over HTTPS at the fixed addresses above; they cannot be
   pointed anywhere else.
 
+**AI is optional.** Watchtower works fully without an AI provider. As long as none is connected,
+the pages show no AI buttons and no warnings; the Assistant page only says that it is an optional
+feature.
+
+### AI check of a finding and of a service scan
+
+With a provider connected, two places get a **Check with AI** button (operators and administrators
+press it; everyone who can see the finding can read the result):
+
+- **A finding** (Vulnerabilities page and the project's assessment report: open the finding). The
+  model answers with a verdict, **likely real**, **likely a false positive** or **check by hand**,
+  then why, what it means for this host, how to confirm it by hand and how to fix it. It works for
+  Nuclei findings and for findings raised from Nmap's checks. The verdict also shows as a small
+  "AI:" label in the list.
+- **A host's service scan** (Assets, open a host that has "Services on open ports"). The model
+  explains in plain words what Nmap found on each port and what deserves attention.
+
+What to know:
+
+- **It is an opinion, not a decision.** It never closes, hides or changes a finding and never sets
+  "accepted risk" or "false positive". That stays your choice (the **Decide** button).
+- **The model does not see the page the scanner saw.** Watchtower does not keep the raw request and
+  response of a Nuclei check. The model judges from the finding's details (template, matcher, where
+  it matched, extracted values, how many hosts have the same finding) and from what Watchtower knows
+  about the host (CDN, HTTP status, title, server, technologies, ports). For an Nmap finding it gets
+  the script's full output. When that is not enough it is told to answer "check by hand".
+- **What is sent:** the details of that one finding and that one host, or the service-scan output of
+  that one host. Nothing else of the project. With a hosted provider this leaves your server.
+- An answer that does not follow the expected form is shown as it is, with the cautious verdict
+  "check by hand".
+- **Check again** replaces the earlier opinion (not within 30 seconds). 60 checks per user and hour.
+  The audit log records who asked for which check; the opinion's text is not logged.
+- If you remove the provider later, opinions that exist stay readable; no new ones are offered.
+
 ### Assistant (Assistant page, operators and administrators)
 
 A chat about one project. Choose a project, click **New conversation** and ask in plain language,
