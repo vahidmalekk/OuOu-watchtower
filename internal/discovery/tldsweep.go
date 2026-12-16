@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -239,11 +240,17 @@ sweep:
 			left = append(left, h)
 			continue
 		}
-		if err := x.Q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: scope.TypeRootDomain,
+		targetID := uuid.Must(uuid.NewV7())
+		if err := x.Q.InsertTarget(ctx, db.InsertTargetParams{ID: targetID, ProjectID: x.project.ID, Type: scope.TypeRootDomain,
 			Value: h, IncludeSubdomains: true}); err != nil {
 			x.log.Error("could not add a domain found by the TLD brute force as a target", "domain", h, "error", err.Error())
 			left = append(left, h)
 			continue
+		}
+		// Should this scan have to start again, the target is taken out with everything else the
+		// interrupted run did, and the next run finds and announces the domain as this one does.
+		if err := scansnap.NoteAddedTarget(ctx, x.Pool, x.scan.ID, targetID); err != nil {
+			x.log.Error("could not note a target added by the TLD brute force", "error", err.Error())
 		}
 		st = append(st, scope.Target{Type: scope.TypeRootDomain, Value: h, IncludeSubdomains: true})
 		added = append(added, h)

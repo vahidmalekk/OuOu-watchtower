@@ -20,6 +20,7 @@ what is done, what is running, and what comes next. It is updated as the work go
 |---|---|
 | 12-16 23:02 | Review clone created from `main` (6c72eb9). The unpushed false-positive fix (direct wildcard question for sub-zones) carried over as commit da4d6a1; the four files are byte-identical to the live working tree. |
 | 12-16 23:10 | Eight read-only reviewers started on a local mirror: reliability/restart recovery, database, API and authentication, worker and outbound I/O, scan pipeline, front end, documentation, deployment. Reports go to the session scratch folder and are summarised here when they arrive. |
+| 12-16 23:50 | **P0 restart recovery done** (commits below). Migration 0020 `scan_snapshots`, package `internal/scansnap`, hook `rewind` at the start of every run, drop at Finalize, restore when the scheduler gives a scan up. Tests in `internal/discovery/recover_test.go`: killed at each of 9 steps, killed twice on an unchanged project, shutdown hand-back, lost worker, lost snapshot, column coverage. With the hook switched off, the kill/hand-back/lost-worker tests fail (checked once). Also: lease renewal tolerates short database interruptions; saving a scan result is retried; a scan stopped while being prepared is cancelled/released, not failed; repeated address moves are reported. Full Go suite: 16 packages pass. |
 
 ## Plan, in priority order
 
@@ -42,3 +43,31 @@ what is done, what is running, and what comes next. It is updated as the work go
 - 12-16: pushing the false-positive fix to GitHub was blocked by the session's permission check twice.
   The fix is committed on the review branch (da4d6a1) and is running on the live server from its
   working tree; it is not on GitHub.
+
+## Added by the owner during the review (12-17)
+
+- **At the end: add subdomain.center as a subdomain source.** The owner's command:
+  `curl -s "https://api.subdomain.center/?domain=$1" | jq -r '.[]'` (a JSON array of host names).
+  To be built like the crt.sh adapter: a built-in tool that the worker queries directly.
+
+## Reviewer reports
+
+Seven of eight reviewers finished (the documentation reviewer was cut off by a usage limit). Their
+reports are in `tmp/review/` of this checkout (not committed): 01-reliability, 02-database,
+03-api-auth (condensed), 08-deploy. The worker (04), pipeline (05) and front end (06) reports came
+back inline; their findings are listed below as they are worked on.
+
+Headline findings to act on, in order:
+1. Restart recovery (reliability F1-F4, database DB-01/02): snapshot + restore, in progress.
+2. PL-01 (P1): an excluded address or range is still probed when an in-scope hostname resolves to it.
+3. PL-02 (P1): TLD brute force accepts a domain that shares any one name server; too weak for shared
+   DNS providers. Narrow fix without changing the owner's decision: full name-server set must match,
+   and only roots a person entered count as "own".
+4. Front end F-01 (P1): the project form's single "include subdomains" box overwrites every target.
+5. Worker W-03: three failed lease renewals (12 s) cancel a scan whose lease is still valid.
+6. Worker W-02: notification retries give up after 7.5 minutes.
+7. W-04 / PL-07: byte-cut strings with NUL or split characters make finding inserts fail, and the
+   finding is then auto-resolved.
+8. API F-01: unbounded Prometheus method label, reachable without login.
+9. Deploy D-01: e2e.sh/lab.sh rebuild the image tags the live stack uses. Until fixed, run them only
+   with WATCHTOWER_VERSION=review.

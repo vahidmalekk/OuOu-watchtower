@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
 )
@@ -84,6 +85,18 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 		return err
 	}
 	for _, f := range failed {
+		// What the lost runs stored was never reported in full (no scan result, no notification).
+		// The project goes back to the state before the scan, so that the next scan compares with a
+		// state that was reported, and reports what this one found. In a savepoint: a failure here
+		// must not undo the rest of this pass.
+		if sp, err := tx.Begin(ctx); err == nil {
+			if err := scansnap.Abandon(ctx, sp, f.ID, f.ProjectID); err != nil {
+				_ = sp.Rollback(ctx)
+				s.Log.Error("could not restore the state before a failed scan", "scan_id", f.ID.String(), "error", err.Error())
+			} else if err := sp.Commit(ctx); err != nil {
+				return err
+			}
+		}
 		_ = q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "FAILED", Detail: "The worker stopped responding.", ScanID: f.ID})
 		s.Log.Error("scan failed: worker lost and retry limit reached", "scan_id", f.ID.String(), "project_id", f.ProjectID.String())
 	}

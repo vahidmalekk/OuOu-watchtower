@@ -39,6 +39,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/ai"
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/shots"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
@@ -94,6 +95,9 @@ type Runner struct {
 	Limits func() (maxTools, maxHosts int, toolTimeout time.Duration)
 	// AIClient, when set, replaces the HTTP client used to reach an AI provider (tests).
 	AIClient func(ai.Descriptor, time.Duration) *http.Client
+	// OnStep, when set, is called with the name of each step as it begins (tests use it to stop a
+	// scan at a chosen point).
+	OnStep func(step string)
 }
 
 // Outcome is the result of a scan run.
@@ -179,6 +183,9 @@ func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
 		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{}, auth: map[string][]string{},
 		counters: map[string]int{}, events: map[string]int{},
 		log: r.Log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())}
+	// Before anything is written: save the state this scan compares with, or, when this is not the
+	// scan's first run, put it back. See recover.go.
+	x.rewind(ctx)
 	plans, err := x.prepare(ctx)
 	if err != nil {
 		x.log.Error("scan could not be prepared", "error", err.Error())
@@ -439,6 +446,9 @@ func (x *run) redact(s string) string {
 }
 
 func (x *run) step(ctx context.Context, s string) {
+	if x.OnStep != nil {
+		x.OnStep(s)
+	}
 	_ = x.Q.SetScanStep(context.WithoutCancel(ctx), db.SetScanStepParams{CurrentStep: s, ID: x.scan.ID})
 }
 
@@ -1483,7 +1493,9 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset,
 			fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", ")),
 			map[string]any{"addresses": prev}, map[string]any{"addresses": cur}, map[string]any{"module": p.module, "tool": p.tool},
-			strings.Join(prev, ",")+">"+strings.Join(cur, ","))
+			// With the scan in the key, a host that moves back and forth between the same addresses
+			// is reported every time it moves, not only the first time.
+			strings.Join(prev, ",")+">"+strings.Join(cur, ",")+"|"+x.scan.ID.String())
 	}
 }
 
@@ -1584,9 +1596,10 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 		}
 	}
 	cause := context.Cause(ctx)
+	// Why the scan stopped comes first. Preparing a scan takes a while (it includes the TLD brute
+	// force and many database calls), and a shutdown or a cancel during it surfaces as an error of
+	// whatever call was running: that is an interrupted scan, not a failed one.
 	switch {
-	case prepErr != nil:
-		out.State, out.Error = "FAILED", prepErr.Error()
 	case errors.Is(cause, ErrShutdown):
 		out.State = StateReleased
 		return out
@@ -1597,6 +1610,8 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 		out.State, out.Error = "CANCELLED", "Cancelled by a user."
 	case ctx.Err() != nil:
 		out.State, out.Error = "TIMED_OUT", "The scan exceeded its time limit."
+	case prepErr != nil:
+		out.State, out.Error = "FAILED", prepErr.Error()
 	case completed == 0:
 		out.State, out.Error = "FAILED", "No tool completed successfully."
 	case failed > 0 || len(x.warnings) > 0:
@@ -1641,6 +1656,10 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 	}
 	if n == 0 {
 		return false, nil
+	}
+	// The scan has ended: the state saved before it is no longer needed.
+	if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
+		return false, err
 	}
 	usable := out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED"
 	if err := q.MarkProjectScanned(ctx, db.MarkProjectScannedParams{BaselineDone: usable, ID: scan.ProjectID}); err != nil {
