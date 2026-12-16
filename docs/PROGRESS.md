@@ -820,6 +820,21 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   the page served by the deployed front end. **Not verified:** how the longer lines wrap at every
   width in a browser.
 
+- **2026-12-16, owner request — sign-in page background:** `/login` has a grid behind the form
+  that bends toward the pointer and sends a ring out from a click
+  (`web/src/components/KineticGrid.tsx`, adapted from a component the owner supplied). It is drawn
+  on a canvas in the theme's own colours, read from the design tokens (page background, text
+  colour for the resting grid, accent near the pointer), so it follows both themes; it is hidden
+  from assistive technology, takes no pointer events, and stays still under "reduce motion". A
+  solid "Back" button in the accent colour sits in the top left corner and leads to the landing
+  page, and the line "Use Watchtower only against assets you are authorized to assess." is no
+  longer shown on the sign-in page (owner's choices). The setup page is unchanged and keeps that
+  line. **Verified** in Chromium through Playwright on the deployed front end: dark and
+  light at 1440 px, dark at 390 px, the bend, the ring, the button leading to `/welcome`, no
+  content-security violation. **Found and fixed there:** the build shortens `#ffffff` to `#fff`,
+  which the first version did not read, so the light theme drew nothing. **Not verified:**
+  Safari and Firefox; the browser e2e suite (its axe check of the sign-in page) was not re-run.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**

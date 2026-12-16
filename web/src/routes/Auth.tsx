@@ -1,20 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
+import { ArrowLeft } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Brand } from '../components/Brand'
-import { Alert, Button, FormError, Spinner, TextField, useFocusFirstInvalid } from '../components/ui'
+import { KineticGrid } from '../components/KineticGrid'
+import { Alert, Button, FormError, Spinner, TextField, cx, useFocusFirstInvalid } from '../components/ui'
 import { api, ApiError, setCsrfToken, type Session } from '../lib/api'
 import { sessionQuery, setupStatusQuery } from '../lib/session'
 
-function AuthLayout({ title, intro, children }: { title: string; intro: ReactNode; children: ReactNode }) {
+// backdrop: the sign-in page has the moving grid behind it and a way back to the landing page.
+function AuthLayout({ title, intro, children, backdrop }: { title: string; intro: ReactNode; children: ReactNode; backdrop?: boolean }) {
   const ref = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     document.title = `${title} · Watchtower`
     ref.current?.focus()
   }, [title])
   return (
-    <div className="grid min-h-dvh place-items-center px-4 py-10">
-      <main className="w-full max-w-[26rem]">
+    <div className={cx('relative grid min-h-dvh place-items-center px-4 pb-10', backdrop ? 'pt-20' : 'pt-10')}>
+      {backdrop && <KineticGrid />}
+      {backdrop && (
+        <Link to="/welcome" aria-label="Back to the landing page" className="absolute top-4 left-4 z-10 inline-flex min-h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-on-accent transition-[filter] hover:brightness-110 sm:top-6 sm:left-6">
+          <ArrowLeft aria-hidden className="size-4" />
+          Back
+        </Link>
+      )}
+      <main className="relative z-10 w-full max-w-[26rem]">
         <div className="mb-8 flex justify-center">
           <Brand />
         </div>
@@ -25,7 +35,7 @@ function AuthLayout({ title, intro, children }: { title: string; intro: ReactNod
           <div className="mt-1.5 mb-6 text-[0.8125rem] text-muted">{intro}</div>
           {children}
         </div>
-        <p className="mt-6 text-center text-[0.75rem] text-subtle">Use Watchtower only against assets you are authorized to assess.</p>
+        {!backdrop && <p className="mt-6 text-center text-[0.75rem] text-subtle">Use Watchtower only against assets you are authorized to assess.</p>}
       </main>
     </div>
   )
@@ -56,7 +66,7 @@ export function LoginPage() {
     login.mutate()
   }
   return (
-    <AuthLayout title="Sign in" intro="Enter the credentials of your Watchtower account.">
+    <AuthLayout title="Sign in" intro="Enter the credentials of your Watchtower account." backdrop>
       <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
         {justSetUp && !login.error && <Alert tone="success" title="Administrator account created" live>Sign in with the e-mail address and password you just chose.</Alert>}
         {setup.error && <Alert tone="warning" title="Server status could not be checked">{(setup.error as Error).message}</Alert>}
