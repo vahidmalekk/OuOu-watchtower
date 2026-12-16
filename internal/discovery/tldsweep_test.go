@@ -46,8 +46,8 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 	// shop.dev and shop.co.uk are registered on the name servers the project's own domain uses.
 	// shop.net is registered too, but on someone else's name servers. shop.io only has an address
 	// record in this replay, which is not what a registered domain looks like.
-	records := rec("shop.test", "a", "203.0.113.1", "ns", "ns1.registrar.test,ns2.registrar.test") + rec("shop.dev", "ns", "NS2.registrar.test.,ns9.elsewhere.test", "a", "203.0.113.7") +
-		rec("shop.co.uk", "ns", "ns1.registrar.test") + rec("www.shop.dev", "a", "203.0.113.8") + rec("shop.io", "a", "203.0.113.9") +
+	records := rec("shop.test", "a", "203.0.113.1", "ns", "ns1.registrar.test,ns2.registrar.test") + rec("shop.dev", "ns", "NS2.registrar.test.,ns1.registrar.test", "a", "203.0.113.7") +
+		rec("shop.co.uk", "ns", "ns1.registrar.test,ns2.registrar.test") + rec("shop.app", "ns", "ns1.registrar.test,ns9.elsewhere.test") + rec("www.shop.dev", "a", "203.0.113.8") + rec("shop.io", "a", "203.0.113.9") +
 		rec("shop.net", "ns", "ns1.parking.test,ns2.parking.test")
 	testdb.Put(t, h.bin, "records.jsonl", records)
 
@@ -61,7 +61,7 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 	if e.State != "COMPLETED" || e.Findings != 2 || e.Seq != 1 || e.ToolVersion != "1.3.1" ||
 		!strings.Contains(e.Detail, `tried for "shop".`) ||
 		!strings.Contains(e.Detail, "2 other registered domains were found and added to this project as root domains: shop.co.uk, shop.dev.") ||
-		!strings.Contains(e.Detail, "1 other domain is registered but on other name servers than this project's domains, so most likely someone else's, and not added: shop.net.") {
+		!strings.Contains(e.Detail, "2 other domains are registered but not on the same set of name servers as a domain you entered, so most likely someone else's, and not added: shop.app, shop.net.") {
 		t.Errorf("TLD step: %s findings=%d seq=%d version=%q %q", e.State, e.Findings, e.Seq, e.ToolVersion, e.Detail)
 	}
 	if e.StartedAt == nil || e.FinishedAt == nil || e.StartedAt.After(*e.FinishedAt) {
@@ -88,6 +88,10 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 	}
 	if _, ok := roots["shop.net"]; ok || ex["subfinder:shop.net"].State != "" {
 		t.Error("shop.net was stored or scanned although it is on someone else's name servers")
+	}
+	// One name server in common is not enough: customers of one DNS provider often share one.
+	if _, ok := roots["shop.app"]; ok || ex["subfinder:shop.app"].State != "" {
+		t.Error("shop.app was stored or scanned although it shares only one of two name servers")
 	}
 	if a := h.assets(p.ID, "subdomain")["www.shop.dev"]; a.ScopeStatus != "in_scope" || a.Verification != "verified" {
 		t.Errorf("www.shop.dev, a subdomain of the found domain: %+v", a)
@@ -118,7 +122,7 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 
 	// A second scan finds nothing new and announces nothing again.
 	s2 := h.scan(p.ID)
-	if e := h.execs(s2.ID)[tldStep]; e.State != "COMPLETED" || e.Findings != 0 || strings.Contains(e.Detail, "added to this project") || !strings.Contains(e.Detail, "not added: shop.net.") {
+	if e := h.execs(s2.ID)[tldStep]; e.State != "COMPLETED" || e.Findings != 0 || strings.Contains(e.Detail, "added to this project") || !strings.Contains(e.Detail, "not added: shop.app, shop.net.") {
 		t.Errorf("second run: %s findings=%d %q", e.State, e.Findings, e.Detail)
 	}
 	wantEq(t, "targets after the second scan", h.targets(p.ID), []string{"root_domain shop.co.uk", "root_domain shop.dev", "root_domain shop.test"})
@@ -129,7 +133,7 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 	}
 
 	// A domain registered later is found by a later scan, added, and announced as a change.
-	testdb.Put(t, h.bin, "records.jsonl", records+rec("shop.org", "ns", "ns1.registrar.test", "a", "203.0.113.20"))
+	testdb.Put(t, h.bin, "records.jsonl", records+rec("shop.org", "ns", "ns2.registrar.test,ns1.registrar.test", "a", "203.0.113.20"))
 	s3 := h.scan(p.ID)
 	if e := h.execs(s3.ID)[tldStep]; e.Findings != 1 || !strings.Contains(e.Detail, "1 other registered domain was found and added to this project as root domains: shop.org.") {
 		t.Errorf("third run: findings=%d %q", e.Findings, e.Detail)
@@ -140,6 +144,38 @@ func TestTLDBruteForceAddsFoundDomainsAndScansThem(t *testing.T) {
 	if st := h.execs(s3.ID)["subfinder:shop.org"].State; st != "COMPLETED" {
 		t.Errorf("subfinder for shop.org in the scan that found it: %q", st)
 	}
+}
+
+// A domain this step added itself must not vouch for the next one, and name servers that a registrar
+// or parking service gives to everybody prove nothing.
+func TestTLDBruteForceComparesOnlyWithDomainsAPersonEntered(t *testing.T) {
+	h := newHarness(t)
+	h.tldConfig(`{"all_endings": false}`)
+	p := h.project("Own", 1, 3, []string{"shop.test"}, nil, map[string]bool{"tld-bruteforce": true})
+	own := rec("shop.test", "a", "203.0.113.1", "ns", "ns1.registrar.test,ns2.registrar.test")
+	testdb.Put(t, h.bin, "records.jsonl", own+rec("shop.dev", "ns", "ns1.registrar.test,ns2.registrar.test"))
+	if s := h.scan(p.ID); s.State != "COMPLETED" || !contains(h.targets(p.ID), "root_domain shop.dev") {
+		t.Fatalf("first scan: %s, targets %v", s.State, h.targets(p.ID))
+	}
+	// shop.dev, which the step added, now sits on other name servers, and shop.xyz is on those too.
+	testdb.Put(t, h.bin, "records.jsonl", own+rec("shop.dev", "ns", "ns1.elsewhere.test,ns2.elsewhere.test")+rec("shop.xyz", "ns", "ns1.elsewhere.test,ns2.elsewhere.test"))
+	s := h.scan(p.ID)
+	if e := h.execs(s.ID)[tldStep]; e.Findings != 0 || !strings.Contains(e.Detail, "not added: shop.xyz.") {
+		t.Errorf("a domain on the name servers of an auto-added domain: findings=%d %q", e.Findings, e.Detail)
+	}
+	if contains(h.targets(p.ID), "root_domain shop.xyz") {
+		t.Error("shop.xyz was added on the word of a domain the step had added itself")
+	}
+
+	// The project's own domain is on a parking service's name servers: every parked domain is.
+	park := h.project("Park", 1, 3, []string{"deal.test"}, nil, map[string]bool{"tld-bruteforce": true})
+	testdb.Put(t, h.bin, "records.jsonl", rec("deal.test", "a", "203.0.113.1", "ns", "ns1.afternic.com,ns2.afternic.com")+
+		rec("deal.dev", "ns", "ns1.afternic.com,ns2.afternic.com"))
+	s = h.scan(park.ID)
+	if e := h.execs(s.ID)[tldStep]; e.Findings != 0 || !strings.Contains(e.Detail, "gives to all its customers") || !strings.Contains(e.Detail, "deal.dev") {
+		t.Errorf("shared name servers: findings=%d %q", e.Findings, e.Detail)
+	}
+	wantEq(t, "targets of a project on shared name servers", h.targets(park.ID), []string{"root_domain deal.test"})
 }
 
 func TestTLDBruteForceRunsOnlyWhenTickedAndRespectsItsLimits(t *testing.T) {
@@ -209,7 +245,7 @@ func TestTLDBruteForceRunsOnlyWhenTickedAndRespectsItsLimits(t *testing.T) {
 	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "203.0.113.1")+rec("shop.dev", "ns", "ns1.registrar.test"))
 	blind := h.project("Blind", 1, 3, []string{"shop.test"}, nil, map[string]bool{"tld-bruteforce": true})
 	s = h.scan(blind.ID)
-	if e := h.execs(s.ID)[tldStep]; e.Findings != 0 || !strings.Contains(e.Detail, "the name servers of the project's own domains could not be read") {
+	if e := h.execs(s.ID)[tldStep]; e.Findings != 0 || !strings.Contains(e.Detail, "there is nothing to compare with") {
 		t.Errorf("own name servers unknown: findings=%d %q", e.Findings, e.Detail)
 	}
 	wantEq(t, "targets when the own name servers are unknown", h.targets(blind.ID), []string{"root_domain shop.test"})
