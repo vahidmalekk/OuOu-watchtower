@@ -70,7 +70,15 @@ w=wildcard.jsonl; [ -n "$auth" ] && [ -f "$dir/wildcard.auth.jsonl" ] && w=wildc
 while read -r h; do
   echo "$h" >> "$dir/dnsx.queried"
   case "$h" in
-    wt-*) [ -f "$dir/$w" ] && sed "s/HOST/$h/" "$dir/$w" ;;
+    wt-*)
+      # wildcard.zones, when present, lists the zones that answer for any name (one per line);
+      # without it every made-up name is answered.
+      ok=1
+      if [ -f "$dir/wildcard.zones" ]; then
+        ok=""
+        while read -r z; do case "$h" in *".$z") ok=1 ;; esac; done < "$dir/wildcard.zones"
+      fi
+      [ -n "$ok" ] && [ -f "$dir/$w" ] && sed "s/HOST/$h/" "$dir/$w" ;;
     *) grep -F "\"host\":\"$h\"" "$dir/$f" 2>/dev/null ;;
   esac
 done

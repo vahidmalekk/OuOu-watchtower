@@ -835,6 +835,25 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   which the first version did not read, so the light theme drew nothing. **Not verified:**
   Safari and Firefox; the browser e2e suite (its axe check of the sign-in page) was not re-run.
 
+- **2026-12-16, owner report — guessed names under a wildcard sub-zone, asked directly:** the
+  owner's other installation announced dozens of alterx variations (`0-…`, `0.…`) as new
+  subdomains. Measured with dnsx from this server: the domain itself does not answer for made-up
+  names, but three zones below it do, on the addresses in the alerts. The rule added earlier the
+  same day infers such a zone from three or more guesses landing on one address; a zone with one
+  or two guesses in a batch slips through, and so does a zone whose earlier guesses are known
+  names by now. Now, for every zone that holds a guessed name that resolved and was not yet
+  recognised as a wildcard answer, two made-up names in that zone are looked up
+  (`askedWildcards` in `internal/discovery/variations.go`); a guess whose answer is the zone's
+  wildcard answer is discarded. It applies to alterx and to the AI guesses; one more dnsx run per
+  step, two queries per zone. The replayed dnsx of the tests can be told which zones answer for
+  any name (`wildcard.zones`). **Verified:** a pipeline test with two guesses in such a zone
+  (fewer than the share rule needs) that are discarded while a name with its own address in the
+  same zone and a name reported by a passive source are kept; the full Go suite. **Not
+  verified:** a real scan after the change. **Limits:** names stored by earlier scans stay in the
+  inventory (nothing removes them); a real host that has the same address as its zone's wildcard
+  answer cannot be told apart by DNS and is found only through a passive source; the DNS brute
+  force with multi-label words of the operator's own is not covered.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
