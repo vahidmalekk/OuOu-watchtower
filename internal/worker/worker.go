@@ -380,30 +380,41 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	go func() {
 		defer close(renewDone)
 		// Renew well inside the lease, and often enough that a user's cancel takes effect quickly.
-		t := time.NewTicker(min(w.cfg.Worker.LeaseDuration/3, 4*time.Second))
+		lease := w.cfg.Worker.LeaseDuration
+		every := min(lease/3, 4*time.Second)
+		t := time.NewTicker(every)
 		defer t.Stop()
-		failures := 0
+		// The lease was granted when the scan was claimed, a moment before this point.
+		renewed := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				cancelRequested, err := w.q.RenewScanLease(context.WithoutCancel(ctx), db.RenewScanLeaseParams{
-					LeaseSeconds: int32(w.cfg.Worker.LeaseDuration / time.Second), ID: scan.ID, WorkerID: w.ID})
+				// One renewal must not hang on a dead connection past the next one.
+				rctx, done := context.WithTimeout(context.WithoutCancel(ctx), every)
+				cancelRequested, err := w.q.RenewScanLease(rctx, db.RenewScanLeaseParams{
+					LeaseSeconds: int32(lease / time.Second), ID: scan.ID, WorkerID: w.ID})
+				done()
 				switch {
 				case errors.Is(err, pgx.ErrNoRows):
 					cancel(discovery.ErrLeaseLost)
 					return
 				case err != nil:
-					if failures++; failures >= 3 {
-						cancel(discovery.ErrLeaseLost) // cannot prove we still own it: stop
+					// A failed renewal does not end the lease: it is ours until it runs out. A short
+					// database interruption must not cancel a scan that may have run for hours, so
+					// the scan goes on until shortly before the lease ends, and stops then because
+					// another worker may take it over.
+					if time.Since(renewed) > lease-2*every {
+						log.Warn("scan stopped: its lease could not be renewed in time", "error", err.Error())
+						cancel(discovery.ErrLeaseLost)
 						return
 					}
 				case cancelRequested:
 					cancel(discovery.ErrUserCancelled)
 					return
 				default:
-					failures = 0
+					renewed = time.Now()
 				}
 			}
 		}
@@ -414,7 +425,16 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	out := w.runner.Run(ctx, scan)
 	cancel(nil)
 	<-renewDone
+	// Saving the result is the one step that turns a finished scan into a reported one. A short
+	// database fault here would otherwise cost the whole scan (it would run again from the start,
+	// or fail without a notification), so it is tried again for a while. The lease is no longer
+	// renewed at this point: the retries stop well before it can run out.
 	owned, err := w.runner.Finalize(parent, scan, w.ID, out)
+	for wait, deadline := time.Second, time.Now().Add(w.cfg.Worker.LeaseDuration/2); err != nil && time.Now().Add(wait).Before(deadline); wait = min(2*wait, 5*time.Second) {
+		log.Warn("scan result could not be saved; trying again", "error", err.Error(), "state", out.State)
+		time.Sleep(wait)
+		owned, err = w.runner.Finalize(parent, scan, w.ID, out)
+	}
 	switch {
 	case err != nil:
 		log.Error("scan result could not be saved", "error", err.Error(), "state", out.State)
