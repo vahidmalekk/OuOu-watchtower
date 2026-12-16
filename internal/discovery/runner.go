@@ -2690,9 +2690,19 @@ func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 		} else if x.scope.ClassifyHost(r.Value) != scope.InScope {
 			continue
 		}
-		internal := false
+		// An address or range in the project's exclusions must never be touched, whatever name
+		// points at it: a hostname that resolves there is not probed, by address or by name.
+		internal, excluded := false, false
 		for _, ip := range r.Ips {
 			internal = internal || internalAddr(ip)
+			if a, err := netip.ParseAddr(ip); err == nil && x.scope.ClassifyAddr(a) == scope.Excluded {
+				excluded = true
+			}
+		}
+		if excluded && r.Type != "ip_address" {
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "resolves to an address in the project's exclusions", AssetID: r.ID})
+			x.count("probe_skipped_excluded_address", 1)
+			continue
 		}
 		if internal && !x.Cfg.AllowInternalProbe {
 			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "resolves to an internal address", AssetID: r.ID})
@@ -3088,6 +3098,7 @@ func (x *run) runServices(ctx context.Context, p *plan) {
 						Extracted: []string{truncate(v.Evidence, 700)}, ScanID: &x.scan.ID, TemplatesVersion: "", EngineVersion: x.versions[p.tool], Endpoint: at})
 					if err != nil {
 						x.log.Error("could not store vulnerability", "error", err.Error())
+						x.count("findings_not_stored", 1)
 						continue
 					}
 					_ = x.Q.InsertVulnerabilitySighting(bg, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: ""})
@@ -3112,6 +3123,12 @@ func (x *run) runServices(ctx context.Context, p *plan) {
 	ids := make([]uuid.UUID, 0, len(checked))
 	for id := range checked {
 		ids = append(ids, id)
+	}
+	// A finding that was reported but could not be stored would look like one that was not reported.
+	// Rather than count it as gone, nothing is counted as gone in this scan.
+	if x.counters["findings_not_stored"] > 0 {
+		x.warn("%d finding(s) were reported but could not be stored; no finding is counted as no longer reported in this scan", x.counters["findings_not_stored"])
+		return
 	}
 	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: true})
 	if err != nil {
@@ -3788,6 +3805,7 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 			ScanID: &x.scan.ID, TemplatesVersion: tplVersion, EngineVersion: x.versions[p.tool], Endpoint: findingEndpoint(v.MatchedAt, f.Host)})
 		if err != nil {
 			x.log.Error("could not store vulnerability", "error", err.Error())
+			x.count("findings_not_stored", 1)
 			return false
 		}
 		_ = x.Q.InsertVulnerabilitySighting(ctx, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: tplVersion})
@@ -3825,6 +3843,10 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 		x.log.Error("could not record checked hosts", "error", err.Error())
 	}
 	x.count("hosts_vuln_checked", len(ids))
+	if x.counters["findings_not_stored"] > 0 {
+		x.warn("%d finding(s) were reported but could not be stored; no finding is counted as no longer reported in this scan", x.counters["findings_not_stored"])
+		return
+	}
 	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false})
 	if err != nil {
 		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())

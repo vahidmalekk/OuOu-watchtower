@@ -312,12 +312,10 @@ type VulnFinding struct {
 func capList(in []string, n, each int) []string {
 	out := make([]string, 0, min(len(in), n))
 	for _, s := range in {
-		s = strings.TrimSpace(s)
+		// These values come from the scanned host (extracted results) or from a template.
+		s = CleanText(s, each)
 		if s == "" || len(out) >= n {
 			continue
-		}
-		if len(s) > each {
-			s = s[:each]
 		}
 		out = append(out, s)
 	}
