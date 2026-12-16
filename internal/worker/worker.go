@@ -484,13 +484,20 @@ func (w *Worker) deliverOne(ctx context.Context) bool {
 		log.Warn("notification not delivered", "state", state, "attempt", d.Attempt, "error", msg)
 	}
 	ch, err := w.q.GetChannel(ctx, d.ChannelID)
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		fail("The channel no longer exists.", nil, false)
+		return true
+	case err != nil:
+		// The database could not be asked just now. That says nothing about the channel: try again.
+		fail("The channel could not be read from the database.", nil, true)
 		return true
 	}
 	secret, err := w.box.Open(ch.Secret, "channel:"+ch.ID.String())
 	if err != nil {
-		fail("The channel's secret could not be decrypted on this worker (master key missing or changed).", nil, false)
+		// Another worker may hold the right key, and a missing key file can be put back: the message
+		// is kept and tried again, not thrown away.
+		fail("The channel's secret could not be decrypted on this worker (master key missing or changed).", nil, true)
 		return true
 	}
 	var code *int32
