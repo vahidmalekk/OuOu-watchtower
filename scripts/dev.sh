@@ -22,7 +22,11 @@ case "$cmd" in
   sqlc)
     docker run --rm $LIMITS -v "$ROOT":/src -w /src "$SQLC_IMAGE" generate ;;
   gotest)
-    NET=watchtower-easm-test; PG=watchtower-easm-test-pg
+    # The throwaway database and its network are named after this checkout, so that test runs in
+    # two checkouts (or by two people on one host) do not remove each other's database.
+    # WATCHTOWER_TEST_ID overrides the suffix, for two runs at once in the same checkout.
+    ID=${WATCHTOWER_TEST_ID:-$(printf %s "$ROOT" | cksum | cut -d' ' -f1)}
+    NET=watchtower-easm-test-$ID; PG=watchtower-easm-test-pg-$ID
     docker network create "$NET" >/dev/null 2>&1 || true
     docker rm -f "$PG" >/dev/null 2>&1 || true
     docker run -d --rm --name "$PG" --network "$NET" --memory=384m -e POSTGRES_PASSWORD=testowner \
