@@ -35,11 +35,11 @@ const (
 	aiGuessMaxTokens = 4000
 	// maxExtraLabels is how much deeper than the domain a proposed name may be.
 	maxExtraLabels = 4
-	// wildcardShareMin is how many of the guessed names must resolve to the same address, in a zone
-	// already known to answer for any name, before that address is taken to be a wildcard answer too.
-	// The wildcard check samples only a few random labels at the start of a scan, so a zone that
-	// rotates between several address sets can leave some of them unseen; a batch of guesses that all
-	// land on one of those addresses exposes it. A real name keeps its own distinct address and is
+	// wildcardShareMin is how many distinct guessed names in one parent zone must resolve to the same
+	// address before that address is taken to be a wildcard answer of that zone. The start-of-scan
+	// wildcard check samples only a few random labels under the scope roots, so it misses both a root
+	// that rotates between address sets and a nested zone it never probed at all; a batch of guesses
+	// that all land on one address exposes either. A real name keeps its own distinct address and is
 	// not affected.
 	wildcardShareMin = 3
 )
@@ -168,19 +168,51 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 	})
 	m.add(state, res, 0)
 
-	// Decide which of the resolved names are wildcard answers. In a zone already known to answer for
-	// any name, widen the wildcard address set with any address that several of the guessed names
-	// share (see wildcardShareMin): those are rotating wildcard answers the start-of-scan sample
-	// missed. matchesWildcard stays the single arbiter, now against the widened set.
+	// Decide which of the resolved names are wildcard answers. matchesWildcard handles the zones
+	// already known to answer for any name: the scope roots, sampled at the start of the scan. On top
+	// of that, one batch of guesses can expose two kinds of wildcard that sample missed:
+	//
+	//   - a scope root that rotates between address sets, where the sample saw only some of them;
+	//   - a nested zone (e.g. stg.example.com) that was never sampled at all, because the start-of-scan
+	//     check probes only the scope roots, not the zones discovered during the scan.
+	//
+	// alterx and the AI build a name by changing the first label of a known name, so a variation's zone
+	// is its parent. When wildcardShareMin or more distinct variations in one parent zone resolve to the
+	// same address, that zone answers for any name, and that address is one of its wildcard answers. The
+	// most specific such zone then classifies every name in its subtree, so a name deep under it is
+	// caught even when its own immediate parent held too few guesses to be judged on its own. These
+	// findings stay within this batch: they are never written to the shared wildcard set (other steps
+	// read it without the lock), and a real name, which keeps its own distinct address, is never caught.
 	wild := make([]bool, len(hits))
 	x.mu.Lock()
-	seed := p.input
-	if len(x.wildcard[seed]) > 0 {
+	for i, c := range hits {
+		wild[i] = x.matchesWildcard(c.h, c.f)
+	}
+	seeds := map[string]bool{}
+	for _, s := range x.scope.Seeds() {
+		seeds[s] = true
+	}
+	byZone := map[string][]int{}
+	for i, c := range hits {
+		if z := parentZone(c.h); z != "" {
+			byZone[z] = append(byZone[z], i)
+		}
+	}
+	local := map[string]map[string]bool{}
+	for zone, idx := range byZone {
+		// A scope root's wildcard status is settled authoritatively at the start of the scan: a batch may
+		// widen one already known to rotate, but never declare a fresh root wildcard from guesses alone.
+		if seeds[zone] && len(x.wildcard[zone]) == 0 {
+			continue
+		}
+		if len(idx) < wildcardShareMin {
+			continue
+		}
 		share := map[string]int{}
-		for _, c := range hits {
+		for _, i := range idx {
 			seen := map[string]bool{}
 			for _, t := range []string{"A", "AAAA"} {
-				for _, v := range c.f.Records[t] {
+				for _, v := range hits[i].f.Records[t] {
 					a := strings.ToLower(v)
 					if !seen[a] {
 						seen[a] = true
@@ -191,12 +223,17 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 		}
 		for a, n := range share {
 			if n >= wildcardShareMin {
-				x.wildcard[seed][a] = true
+				if local[zone] == nil {
+					local[zone] = map[string]bool{}
+				}
+				local[zone][a] = true
 			}
 		}
 	}
 	for i, c := range hits {
-		wild[i] = x.matchesWildcard(c.h, c.f)
+		if !wild[i] && matchesLocalWildcard(c.h, c.f, local) {
+			wild[i] = true
+		}
 	}
 	x.mu.Unlock()
 
@@ -215,6 +252,42 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 		x.mu.Unlock()
 	}
 	return found, wildcards
+}
+
+// parentZone returns host without its first label: the zone an alterx or AI variation sits in, since
+// those build a name by changing its first label. It returns "" if host has no parent label.
+func parentZone(host string) string {
+	if i := strings.IndexByte(host, '.'); i >= 0 {
+		return host[i+1:]
+	}
+	return ""
+}
+
+// matchesLocalWildcard reports whether host sits in one of the wildcard zones a single batch of
+// guesses revealed (local maps each such zone to its answer addresses) and resolves only to that
+// zone's answers. The most specific zone that contains host wins, so a name deep under a wildcard
+// zone is caught by the zone even when its own immediate parent held too few guesses to be judged.
+func matchesLocalWildcard(host string, f tools.Finding, local map[string]map[string]bool) bool {
+	zone := ""
+	var set map[string]bool
+	for z, s := range local {
+		if (host == z || strings.HasSuffix(host, "."+z)) && len(z) > len(zone) {
+			zone, set = z, s
+		}
+	}
+	if len(set) == 0 || host == zone {
+		return false
+	}
+	n := 0
+	for _, t := range []string{"A", "AAAA"} {
+		for _, v := range f.Records[t] {
+			n++
+			if !set[strings.ToLower(v)] {
+				return false
+			}
+		}
+	}
+	return n > 0
 }
 
 func wildcardNote(n int) string {

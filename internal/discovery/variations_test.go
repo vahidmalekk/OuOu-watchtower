@@ -195,6 +195,39 @@ func TestAlterxWildcardRotatingAddressIsCaughtByTheBatch(t *testing.T) {
 	}
 }
 
+func TestAlterxNestedWildcardZoneIsCaughtByTheBatch(t *testing.T) {
+	h := newHarness(t)
+	// The scope root shop.test is not a wildcard, so the start-of-scan sample (which probes only the
+	// roots) finds nothing. But a zone discovered during the scan, stg.shop.test, answers 198.51.100.7
+	// for any name. A flood of variations under it all land there and must be discarded, including one
+	// two labels deep whose own immediate parent (dash.stg.shop.test) holds only itself: the confirmed
+	// ancestor stg.shop.test still catches it. A name with its own address in that zone is kept.
+	p := h.project("Nest", 1, 3, []string{"shop.test"}, nil, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"a.stg.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "alterx.txt", "0-a.stg.shop.test\n0-b.stg.shop.test\n0-c.stg.shop.test\n0-d.stg.shop.test\n0-e.dash.stg.shop.test\nreal.stg.shop.test\n")
+	wild := rec("0-a.stg.shop.test", "a", "198.51.100.7") + rec("0-b.stg.shop.test", "a", "198.51.100.7") + rec("0-c.stg.shop.test", "a", "198.51.100.7") +
+		rec("0-d.stg.shop.test", "a", "198.51.100.7") + rec("0-e.dash.stg.shop.test", "a", "198.51.100.7")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "203.0.113.1")+rec("a.stg.shop.test", "a", "203.0.113.2")+
+		wild+rec("real.stg.shop.test", "a", "203.0.113.9"))
+
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s", s.State, s.Stats)
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	for _, name := range []string{"0-a.stg.shop.test", "0-b.stg.shop.test", "0-c.stg.shop.test", "0-d.stg.shop.test", "0-e.dash.stg.shop.test"} {
+		if _, ok := hosts[name]; ok {
+			t.Errorf("%s: a nested-zone wildcard answer was stored as a new subdomain", name)
+		}
+	}
+	if _, ok := hosts["real.stg.shop.test"]; !ok {
+		t.Error("real.stg.shop.test: a name with its own address in a nested wildcard zone was dropped")
+	}
+	if e := h.execs(s.ID)["alterx:shop.test"]; e.Findings != 1 || !strings.Contains(e.Detail, "5 more resolved but only match the domain's wildcard answer") {
+		t.Errorf("alterx step: findings=%d %q", e.Findings, e.Detail)
+	}
+}
+
 // fakeAI stands in for an AI provider that speaks Ollama's chat API.
 type fakeAI struct {
 	mu     sync.Mutex
