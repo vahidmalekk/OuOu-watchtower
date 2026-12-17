@@ -521,41 +521,109 @@ func csvSafe(v string) string {
 	return v
 }
 
-const exportLimit = 50000
+// An export holds at most exportLimit rows and is read from the database exportPage rows at a time.
+const (
+	exportLimit = 50000
+	exportPage  = 1000
+)
 
+// handleExportAssets writes the assets that match the filters as CSV.
+//
+// An export is complete or it is visibly not. It is refused before anything is sent when it would
+// hold more rows than an export may, or when the first rows cannot be read. Once rows are going
+// out, the answer's status can no longer be changed, so a failure then (the database, or the client
+// going away) ends the connection without the end-of-data mark: the browser reports a failed
+// download instead of saving a short file. The audit record is written when the export has ended,
+// with what happened and how many rows left the server.
 func (s *Server) handleExportAssets(w http.ResponseWriter, r *http.Request, p *Principal) {
 	f, ok := s.assetFilters(r)
 	if !ok {
 		badQuery(w, r)
 		return
 	}
-	s.audit(r, s.q, p, "asset.export", "", "", "success", map[string]any{"query": r.URL.RawQuery})
+	ctx := r.Context()
+	// The audit record must be written also when the client has gone away.
+	detached := r.WithContext(context.WithoutCancel(ctx))
+	// The query string is the client's: only a bounded part of it goes into the audit log.
+	query := r.URL.RawQuery
+	if len(query) > 1000 {
+		query = query[:1000] + "…"
+	}
+	failed := func(sent int, reason string) {
+		s.audit(detached, s.q, p, "asset.export", "", "", "failure", map[string]any{"query": query, "rows_sent": sent, "error": reason})
+	}
+	total, err := s.q.CountAssets(ctx, db.CountAssetsParams{ProjectID: f.ProjectID, Type: f.Type, Status: f.Status, ScopeStatus: f.ScopeStatus,
+		Verification: f.Verification, Search: f.Search, Tool: f.Tool, SeenSince: f.SeenSince,
+		Service: f.Service, Port: f.Port, Cdn: f.Cdn, HttpUp: f.HttpUp, HttpStatusRe: f.HttpStatusRe})
+	if err != nil {
+		failed(0, "could not count the assets")
+		s.internalError(w, r, "count assets for export", err)
+		return
+	}
+	if total > exportLimit {
+		failed(0, fmt.Sprintf("%d assets match; an export holds at most %d", total, exportLimit))
+		writeProblem(w, r, http.StatusUnprocessableEntity, fmt.Sprintf("This export would hold %s assets. One export holds at most %s. "+
+			"Narrow the filters, for example to one project or one type, and export in parts.", thousands(total), thousands(exportLimit)), nil)
+		return
+	}
+	f.Before, f.RowLimit = nil, exportPage
+	rows, err := s.q.ListAssets(ctx, f)
+	if err != nil {
+		failed(0, "could not read the assets")
+		s.internalError(w, r, "list assets for export", err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="watchtower-assets.csv"`)
+	// How many rows the file holds when it is complete, for clients that want to check.
+	w.Header().Set("X-Watchtower-Export-Rows", strconv.FormatInt(total, 10))
 	cw := csv.NewWriter(w)
+	sent := 0
+	abort := func(reason string, err error) {
+		s.log.Error("asset export ended before it was complete", "rows_sent", sent, "reason", reason, "error", fmt.Sprint(err))
+		failed(sent, reason)
+		panic(http.ErrAbortHandler) // closes the connection without ending the body
+	}
 	_ = cw.Write([]string{"project", "type", "value", "status", "verification", "scope", "first_seen_utc", "last_seen_utc", "sources",
 		"ip_addresses", "cdn", "http_status", "open_ports", "technologies"})
-	f.Before, f.RowLimit = nil, 1000
-	written := 0
-	for written < exportLimit {
-		rows, err := s.q.ListAssets(r.Context(), f)
-		if err != nil || len(rows) == 0 {
-			break
-		}
+	for {
 		for _, a := range rows {
 			_ = cw.Write([]string{csvSafe(a.ProjectName), a.Type, csvSafe(a.Value), a.Status, a.Verification, a.ScopeStatus,
 				a.FirstSeenAt.UTC().Format(time.RFC3339), a.LastSeenAt.UTC().Format(time.RFC3339), strings.Join(a.Tools, " "),
 				strings.Join(a.Ips, " "), csvSafe(a.CdnName), httpCell(a), portsCell(a.Ports), csvSafe(strings.Join(a.Tech, "; "))})
-			written++
 		}
 		cw.Flush()
-		last := rows[len(rows)-1].ID
-		f.Before = &last
-		if len(rows) < 1000 {
+		if err := cw.Error(); err != nil {
+			abort("the download was interrupted", err)
+		}
+		sent += len(rows)
+		if len(rows) < exportPage {
 			break
 		}
+		last := rows[len(rows)-1].ID
+		f.Before = &last
+		if rows, err = s.q.ListAssets(ctx, f); err != nil {
+			if ctx.Err() != nil {
+				abort("the download was interrupted", err)
+			}
+			abort("could not read the assets", err)
+		}
+		// Assets found by a scan while the export runs are newer than its first row and are not
+		// part of it; this guards against the export growing past its limit all the same.
+		if len(rows) > 0 && sent >= exportLimit {
+			abort("more assets than an export holds", nil)
+		}
 	}
-	cw.Flush()
+	s.audit(detached, s.q, p, "asset.export", "", "", "success", map[string]any{"query": query, "rows": sent})
+}
+
+// thousands writes a count the way the interface does: 50,001.
+func thousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func httpCell(a db.ListAssetsRow) string {

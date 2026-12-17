@@ -204,6 +204,12 @@ func CancelQueued(ctx context.Context, db Beginner, scanID uuid.UUID) (ok bool, 
 		return false, err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	// This runs on the API's connections, whose statements are cut off after a short time for the
+	// sake of people waiting for a page. Putting a large project back may take longer, and a
+	// cancel that is cut off would fail every time it is tried.
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
+		return false, err
+	}
 	var projectID uuid.UUID
 	var started bool
 	// The row lock keeps a worker from claiming the scan while it is being cancelled.
