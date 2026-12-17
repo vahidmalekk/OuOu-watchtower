@@ -18,9 +18,11 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
   const [confirm, setConfirm] = useState(false)
   const [showError, setShowError] = useState(false)
   const [open, setOpen] = useState(false)
-  const [cfg, setCfg] = useState<Record<string, string | boolean>>(() =>
-    Object.fromEntries(tool.options.map((o) => [o.key, o.type === 'bool' ? Boolean(tool.config[o.key]) : o.type === 'list' ? ((tool.config[o.key] as string[]) ?? []).join('\n') : String(tool.config[o.key] ?? '')])),
-  )
+  // The form starts from the stored settings, and again each time the details are opened (another
+  // administrator may have changed them meanwhile).
+  const initial = () =>
+    Object.fromEntries(tool.options.map((o) => [o.key, o.type === 'bool' ? Boolean(tool.config[o.key]) : o.type === 'list' ? ((tool.config[o.key] as string[]) ?? []).join('\n') : String(tool.config[o.key] ?? '')]))
+  const [cfg, setCfg] = useState<Record<string, string | boolean>>(initial)
   const done = () => void qc.invalidateQueries({ queryKey: ['tools'] })
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api('PATCH', `/tools/${tool.id}`, { enabled }),
@@ -51,7 +53,7 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
       actions={
         <div className="flex items-center gap-3">
           <StatusBadge status={tool.enabled ? 'active' : 'disabled'} label={tool.enabled ? 'Enabled' : 'Disabled'} />
-          <Button size="sm" aria-expanded={open} aria-controls={`tool-${tool.id}`} onClick={() => setOpen(!open)} aria-label={`${open ? 'Hide' : 'Show'} details of ${tool.name}`}>
+          <Button size="sm" aria-expanded={open} aria-controls={`tool-${tool.id}`} onClick={() => { if (!open) setCfg(initial()); setOpen(!open) }} aria-label={`${open ? 'Hide' : 'Show'} details of ${tool.name}`}>
             Details
             <ChevronDown aria-hidden="true" className={`ml-1 size-4 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
           </Button>
@@ -194,7 +196,7 @@ export function ToolsPage() {
                   </div>
                 )}
                 <div className="flex flex-col gap-4">
-                  {mine.map((t) => <ToolCard key={t.id + JSON.stringify(t.config) + t.enabled} tool={t} admin={user.role === 'admin'} />)}
+                  {mine.map((t) => <ToolCard key={t.id} tool={t} admin={user.role === 'admin'} />)}
                 </div>
               </section>
             )
@@ -430,7 +432,7 @@ function RecipientsDialog({ channel, onClose, onChanged }: { channel: Channel | 
                   <tr key={s.chat_id}>
                     <th scope="row" className={td + ' num text-left font-mono font-normal'}>{s.chat_id}</th>
                     <td className={td}>
-                      {s.display_name || '—'}
+                      <span className="block">{s.display_name || '—'}</span>
                       <span className="block text-[0.75rem] text-muted">{chatTypes[s.chat_type]}{s.username ? <> · <span className="font-mono">@{s.username}</span></> : null} · since {utc(s.first_seen_at)}</span>
                     </td>
                     <td className={td}>

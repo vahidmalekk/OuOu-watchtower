@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { audit, nav, open, runScan } from './lab'
+import { audit, nav, open, runScan, expectEveryStepCompleted } from './lab'
 
 // Active probing, end to end, with the REAL httpx and naabu binaries against listeners inside the
 // closed lab network: web.probe-lab.test (nginx on 80 and 8080) and db.probe-lab.test (a TCP
@@ -49,7 +49,10 @@ test('a project must opt in to active probing', async () => {
   await page.getByLabel(/^naabu/).check()
   await page.getByLabel(/^httpx/).check()
   await expect(page.getByText('This project will actively probe its targets')).toBeVisible()
-  await page.getByLabel(/^Subfinder/).uncheck()
+  // Nothing outside the lab is contacted: the passive sources go off (see the file's header).
+  for (const tool of [/^Subfinder/, /^crt\.sh/, /^Wayback Machine/, /^Amass/, /^alterx/, /^AI subdomain guesses/]) {
+    await page.getByLabel(tool).uncheck()
+  }
   await audit(page, '50-wizard-active-probing')
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel(/^Manual only/).check()
@@ -68,7 +71,7 @@ test('scan: ports, HTTP status and technologies appear in the asset list', async
   const runs = page.getByRole('region', { name: 'Tool runs table' })
   await expect(runs.getByText('scan open ports', { exact: true })).toBeVisible()
   await expect(runs.getByText('probe HTTP', { exact: true })).toBeVisible()
-  await expect(runs.getByText('Completed')).toHaveCount(6)
+  await expectEveryStepCompleted(runs, ['wildcard check', 'resolve hostnames', 'scan open ports', 'probe HTTP'])
   await expect(runs.getByText('v2.8.0')).toBeVisible()
   await expect(runs.getByText('v1.13.1')).toBeVisible()
   await audit(page, '51-scan-with-probing')

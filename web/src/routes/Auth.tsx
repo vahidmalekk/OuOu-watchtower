@@ -19,10 +19,12 @@ function AuthLayout({ title, intro, children, backdrop }: { title: string; intro
     <div className={cx('relative grid min-h-dvh place-items-center px-4 pb-10', backdrop ? 'pt-20' : 'pt-10')}>
       {backdrop && <KineticGrid />}
       {backdrop && (
-        <Link to="/welcome" aria-label="Back to the landing page" className="absolute top-4 left-4 z-10 inline-flex min-h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-on-accent transition-[filter] hover:brightness-110 sm:top-6 sm:left-6">
-          <ArrowLeft aria-hidden className="size-4" />
-          Back
-        </Link>
+        <nav aria-label="Back to the landing page" className="absolute top-4 left-4 z-10 sm:top-6 sm:left-6">
+          <Link to="/welcome" aria-label="Back to the landing page" className="inline-flex min-h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-on-accent transition-[filter] hover:brightness-110">
+            <ArrowLeft aria-hidden className="size-4" />
+            Back
+          </Link>
+        </nav>
       )}
       <main className="relative z-10 w-full max-w-[26rem]">
         <div className="mb-8 flex justify-center">

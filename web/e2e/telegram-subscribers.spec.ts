@@ -71,7 +71,7 @@ test('people who start the bot are listed with their Telegram IDs, approved, and
   await expect(ada.getByText('Receives messages')).toBeVisible()
   await page.getByRole('button', { name: 'Approve Bob (403403)' }).click()
   await expect(bob.getByText('Receives messages')).toBeVisible()
-  await people.getByRole('button', { name: 'Close' }).click()
+  await people.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(row.getByText('2 subscribers')).toBeVisible()
 
   // The test message goes to both; Telegram refuses Bob's (he blocked the bot), and the page says who got it.
@@ -89,7 +89,7 @@ test('people who start the bot are listed with their Telegram IDs, approved, and
   await expect(message.getByRole('listitem').filter({ hasText: '4242' }).getByText('Delivered')).toBeVisible()
   await expect(message.getByRole('listitem').filter({ hasText: '403403' }).getByText('Not delivered')).toBeVisible()
   await audit(page, '62-telegram-delivery-recipients')
-  await message.getByRole('button', { name: 'Close' }).click()
+  await message.getByRole('button', { name: 'Close', exact: true }).click()
 
   // Bob is no longer a recipient; Ada is, with the time of her last message. An operator can remove her.
   await page.getByRole('button', { name: 'Recipients of Bot subscribers' }).click()
@@ -100,7 +100,7 @@ test('people who start the bot are listed with their Telegram IDs, approved, and
   await page.getByRole('button', { name: 'Remove Ada (4242)' }).click()
   await expect(ada.getByText('Removed')).toBeVisible()
   await expect(ada.getByRole('button', { name: 'Allow again' })).toBeVisible()
-  await people.getByRole('button', { name: 'Close' }).click()
+  await people.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(row.getByText('0 subscribers')).toBeVisible()
 
   // Leave the lab as the other specs expect it: this channel would otherwise take part in their scans.
