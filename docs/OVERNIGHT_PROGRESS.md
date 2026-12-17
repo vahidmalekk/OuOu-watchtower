@@ -41,7 +41,11 @@ The final tables are in `docs/FULL_ENGINEERING_REVIEW.md` (issues, coverage, doc
 
 State at 12-17 00:45 UTC:
 
-- 19 commits on the branch on top of `6c72eb9`; the working tree is clean apart from `tmp/`.
+- 17 commits of code and documents on top of `6c72eb9`, then the reports; the working tree is clean
+  apart from `tmp/`.
+- A waiter on the server (`tmp/bench-wait.log`) starts the large benchmark once no scan is running,
+  and gives up at 06:30 UTC. Its numbers, if it ran, are in `tmp/bench-*.txt` or its log and are
+  not yet in `docs/PERFORMANCE_REPORT.md`.
 - 213 findings in code and deployment; 38 fixed in full, 9 in part; the rest listed as open.
 - Full Go suite at the last code commit (`c018f88`): 17 packages, 206 tests, all pass. Type check
   and production build of the front end pass. Migrations 0020-0022 applied to a copy with data.

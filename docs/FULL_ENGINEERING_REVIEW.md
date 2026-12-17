@@ -28,7 +28,7 @@ The review read the whole repository, fixed what it could verify, and wrote down
 |---|---|
 | First-party files in the repository | 458 tracked files: 149 Go files, 26 front-end source files, 22 migrations, 17 query files, 22 Markdown documents, scripts, Compose and Docker files, and 142 screenshots |
 | Files read by a reviewer | All Go source outside generated code, all SQL, all front-end source, all scripts, Compose and Docker files, all documents. Generated code (`internal/store/db`) was compared with the queries mechanically, not read. Screenshots: three opened |
-| Files changed on the branch | 68 (3,600 lines added, 865 removed) before these reports, in 18 commits |
+| Files changed on the branch | 68 (3,600 lines added, 865 removed) in 17 commits, before the commit that adds these reports |
 | Findings recorded | 213 in code and deployment, plus about 160 stale statements in 14 documents |
 | Fixed | 38 in full, 9 in part; 3 documents rewritten, 8 new, 4 corrected, 6 given a dated correction note |
 | Regression tests added | 21 test functions (206 in the suite, all passing at the last code commit), plus a benchmark. See [`TEST_REPORT.md`](TEST_REPORT.md) |
