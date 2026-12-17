@@ -43,9 +43,6 @@ State at 12-17 00:45 UTC:
 
 - 17 commits of code and documents on top of `6c72eb9`, then the reports; the working tree is clean
   apart from `tmp/`.
-- A waiter on the server (`tmp/bench-wait.log`) starts the large benchmark once no scan is running,
-  and gives up at 06:30 UTC. Its numbers, if it ran, are in `tmp/bench-*.txt` or its log and are
-  not yet in `docs/PERFORMANCE_REPORT.md`.
 - 213 findings in code and deployment; 38 fixed in full, 9 in part; the rest listed as open.
 - Full Go suite at the last code commit (`c018f88`): 17 packages, 206 tests, all pass. Type check
   and production build of the front end pass. Migrations 0020-0022 applied to a copy with data.
@@ -56,16 +53,19 @@ State at 12-17 00:45 UTC:
 - Pushing the false-positive fix to GitHub: refused by the session's permission check. The fix is
   commit da4d6a1 on this branch and runs on the live server from its working tree; it is not on
   GitHub.
-- Benchmark at 10,000 and 100,000 hosts, the browser suite and the lab test: deferred, because a
-  scan was running on the host during the whole review.
+- The browser suite and the lab test: not run. The benchmark ran at 01:33 UTC, after the scan on
+  the host had finished; a second run measured five candidate indexes, which showed no clear gain.
+- `migrations/0023_list_indexes.sql` is that candidate. It is **not committed** and should be
+  deleted: removing it was refused by the permission check. While the file is there, tests run in
+  this checkout apply it.
 - `govulncheck`: the vulnerability database answered 403 from this host.
 - Subdomain Center against the real service: the request was refused by the permission check.
 - Writing files on the reviewer's own machine was refused; all edits were made in this checkout.
 
 ## What comes next
 
-1. When no scan is running: `WATCHTOWER_BENCH_SIZES=1000,10000,100000 sh scripts/bench.sh baseline`,
-   then the index work in `docs/PERFORMANCE_REPORT.md`, measured before and after.
+1. The query rewrites in `docs/PERFORMANCE_REPORT.md`, measured against the baseline in
+   `docs/benchmarks/results.md`.
 2. The open P1 and P2 findings of the review, section 4.
 3. The owner's decisions, section 10 of the review.
 
