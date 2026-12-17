@@ -1,5 +1,14 @@
 # Frontend architecture and design system (proposed)
 
+> **Status (2026-12-17).** The front end is built, and differs from this proposal in places: the code
+> is in `web/src/routes/*.tsx`, `web/src/components/` and a hand-written `web/src/lib/api.ts` (no
+> `features/` folder, no generated client); pages poll, there is no event stream; there is no code
+> splitting, no table virtualisation and no linter; the navigation is Overview, Projects, Assets,
+> Vulnerabilities, Screenshots, Scans, Alerts, Events, Assistant, Tools, API Credentials, AI
+> Providers, Notifications, Workers, Audit Logs, Settings, plus the public pages `/welcome`,
+> `/login` and `/setup`; the landing page, the primary button and the sign-in page use gradients and
+> motion. The colour tokens below are the ones in `web/src/styles/index.css`.
+
 ## Architecture
 
 - Vite + React + TypeScript single-page application, served as static files by nginx, same origin as the

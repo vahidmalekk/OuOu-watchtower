@@ -2,14 +2,17 @@
 
 Read this first in every session. Strategy and milestones: `ROADMAP.md`. Rules: `CLAUDE.md`.
 
-## Current state (2026-12-07)
+## Current state (2026-12-17)
 
-| Milestone | Status |
-|---|---|
-| 1 — Foundation | Done |
-| 2 — End-to-end discovery | **Done and deployed on the development host** |
-| 3 — Hardening and release readiness | Not started (next) |
-| 4 — Further discovery modules | Not started |
+Schema version 22, 17 tools in the registry, 74 API operations. Foundation and discovery are built;
+hardening for production is under way. `ROADMAP.md` lists what is done and what comes next, and
+`docs/PRODUCTION_READINESS.md` what is and is not ready, with evidence. The sections below are a
+log in the order things were built: an entry describes the state on its date, and later entries
+supersede earlier ones (for example: TLS, address targets, Nmap and Git commits are listed as
+missing in early entries and were added later).
+
+The last entry of the log is the engineering review of 2026-12-17:
+`docs/FULL_ENGINEERING_REVIEW.md`.
 
 The owner changed the strategy on 2026-12-07: discovery first, no approval gate between phases.
 
@@ -854,6 +857,15 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   answer cannot be told apart by DNS and is found only through a passive source; the DNS brute
   force with multi-label words of the operator's own is not covered.
 
+- **2026-12-17 — engineering review (review branch, not merged or deployed):** restart recovery
+  (a scan that runs again starts from the state saved before it; migration 0020), repeated-miss rule
+  for closed ports and unanswered sites (0022), longer notification retries (0021), excluded
+  addresses not probed, stricter TLD brute force ownership test, storable finding texts, bounded
+  metric label, lease and finalize robustness, project form scope fix, Subdomain Center source,
+  backup script, operations guide, benchmark, rewritten architecture and database documents.
+  Findings, evidence, what was verified and what was not: `docs/FULL_ENGINEERING_REVIEW.md`,
+  `docs/TEST_REPORT.md`, `docs/PERFORMANCE_REPORT.md`, `docs/PRODUCTION_READINESS.md`.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
@@ -930,5 +942,5 @@ per-project schedules (ADR-0013), one notification digest per scan (ADR-0014).
 
 ## Next step
 
-Milestone 3, item 1: a live run on a domain the owner names, with real API keys and a real Mattermost
-or Telegram destination.
+See "Next: hardening for production" in `ROADMAP.md`: finish the open findings of the engineering
+review, then run what has only been written (restore drill, browser suite, CI, the large benchmark).

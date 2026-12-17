@@ -1,5 +1,22 @@
 # Threat model (initial)
 
+> **Status (2026-12-17).** This model was written before most of the product. A review found rows
+> that describe controls which do not exist, and parts of the product it does not cover. Until it
+> is rewritten, read it with these corrections:
+> - There is no project membership: every signed-in user sees every project (T12 does not hold).
+> - There is no key-rotation command (T9), no stored raw tool output (T8, T16), no notification
+>   templates (T19), no HSTS header and no warning banner (T23; HTTPS is built in, self-signed by default).
+> - Scope is decided by `scope.Scope.ClassifyHost` / `ClassifyAddr`, not by a function called
+>   `Authorize` (T6). The TLD brute force can add targets by itself when a project switches it on.
+>   The HTTP probe follows up to five redirects, and Nuclei is not restricted from following them.
+> - Nuclei is a pinned release binary, and Nmap and Chromium are unpinned Alpine packages; CI does
+>   no dependency or image scanning (T17).
+> - The worker and the API can read the database owner's password in the shared `secrets` volume,
+>   which weakens the two-role separation (T17, T18).
+> - Not covered at all: project data sent to AI providers and text planted for a model, the
+>   screenshot browser, Telegram subscribers and buttons, Nmap's active checks, the public landing page.
+> - The remarks about security sensors on a shared development host no longer apply.
+
 Living document; reviewed at the end of every phase and fully in Phase 8.
 
 ## Assets worth protecting

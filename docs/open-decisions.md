@@ -1,5 +1,11 @@
 # Open decisions and questions for the owner
 
+> **Status (2026-12-17).** Most of these are settled: the author identity (commits exist), Amass
+> (integrated), the first live domain (done), HTTPS (built in), resolvers (the domains' own name
+> servers first), raw output (not stored), the chart library (none), crt.sh (its own tool).
+> Open questions for the owner are now in `docs/FULL_ENGINEERING_REVIEW.md`, section "Decisions for
+> the owner".
+
 ## A. Questions that need your answer
 
 **Update 2026-12-07.** Answered by the owner: Q1 (yes), Q2 (loopback, configurable), Q3 (proceed, never
