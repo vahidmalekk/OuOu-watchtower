@@ -29,10 +29,12 @@ case "$cmd" in
     NET=watchtower-easm-test-$ID; PG=watchtower-easm-test-pg-$ID
     docker network create "$NET" >/dev/null 2>&1 || true
     docker rm -f "$PG" >/dev/null 2>&1 || true
-    # DEV_PG_MEMORY and DEV_PG_ARGS are for scripts/bench.sh: a larger database than the tests need,
-    # and extra server options. The data stays in memory either way and is gone when the run ends.
+    # DEV_PG_MEMORY and DEV_PG_ARGS: a larger database (scripts/bench.sh), and extra server options.
+    # The data stays in memory either way and is gone when the run ends. 384 MB was too little once
+    # the export tests (50,001 rows) ran beside the discovery tests: the kernel killed a PostgreSQL
+    # process for memory and every test after it failed to connect (17 December 2026).
     # shellcheck disable=SC2086
-    docker run -d --rm --name "$PG" --network "$NET" --memory="${DEV_PG_MEMORY:-384m}" -e POSTGRES_PASSWORD=testowner \
+    docker run -d --rm --name "$PG" --network "$NET" --memory="${DEV_PG_MEMORY:-1g}" -e POSTGRES_PASSWORD=testowner \
       -e POSTGRES_USER=wt_owner -e POSTGRES_DB=postgres --tmpfs /var/lib/postgresql "$PG_IMAGE" ${DEV_PG_ARGS:-} >/dev/null
     trap 'docker rm -f "$PG" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1' EXIT
     i=0; until docker exec "$PG" pg_isready -U wt_owner >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 60 ] && exit 1; sleep 1; done

@@ -376,7 +376,7 @@ func TestScanLifecycleAndChangeDetection(t *testing.T) {
 	if err := h.pool.QueryRow(ctx, `SELECT body, event_count FROM notification_deliveries WHERE scan_id=$1`, s2.ID).Scan(&body, &count); err != nil {
 		t.Fatalf("scan 2 should queue exactly one notification: %v", err)
 	}
-	if count != 3 || !strings.Contains(body, "New subdomain staging.acme.test") || !strings.Contains(body, "api.acme.test now resolves to 192.0.2.20, 192.0.2.99 (was 192.0.2.20)") ||
+	if count != 3 || !strings.Contains(body, "New subdomain staging.acme.test") || !strings.Contains(body, "api.acme.test also resolves to 192.0.2.99 (until now: 192.0.2.20)") ||
 		strings.Contains(body, "SHODAN") || strings.Contains(body, "SCAN_COMPLETED") {
 		t.Errorf("notification (count=%d):\n%s", count, body)
 	}
@@ -1425,7 +1425,7 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4")+rec("later.cards.test", "a", "192.0.2.5"))
 	h.scan(p.ID)
 	cards = bodies(tgCards, "asset")
-	if all := strings.Join(cards, "\n"); len(cards) != 5 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "www.cards.test now resolves to 192.0.2.99 (was 192.0.2.2, 192.0.2.99)") || !strings.Contains(all, "<code>192.0.2.5</code>") {
+	if all := strings.Join(cards, "\n"); len(cards) != 5 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "www.cards.test no longer resolves to 192.0.2.2 (now: 192.0.2.99)") || !strings.Contains(all, "<code>192.0.2.5</code>") {
 		t.Errorf("the name that now resolves should get its card, and the host whose address changed again its own message: %v", cards)
 	}
 	h.scan(p.ID)

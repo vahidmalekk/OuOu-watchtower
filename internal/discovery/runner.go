@@ -1249,7 +1249,9 @@ func (x *run) event(ctx context.Context, typ, severity string, a *db.Asset, summ
 		}
 		return b
 	}
-	n, err := x.Q.InsertEvent(ctx, db.InsertEventParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Severity: severity,
+	// Not cancelled with the scan: the change it reports is already stored, and an event lost here
+	// would never be written (a cancelled or timed-out scan does not run again).
+	n, err := x.Q.InsertEvent(context.WithoutCancel(ctx), db.InsertEventParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Severity: severity,
 		AssetID: assetID, ScanID: &x.scan.ID, Summary: truncate(summary, 500), Previous: toJSON(prev), Current: toJSON(cur),
 		Source: toJSON(source), Baseline: baseline, DedupKey: hex.EncodeToString(sum[:])})
 	if err != nil {
@@ -1418,9 +1420,6 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			map[string]any{"verification": "unverified"}, map[string]any{"verification": "verified"}, map[string]any{"module": p.module, "tool": p.tool}, "")
 		x.count("newly_verified", 1)
 	}
-	if err := x.Q.MarkAssetVerified(ctx, asset.ID); err != nil {
-		x.log.Error("could not mark asset verified", "error", err.Error())
-	}
 	_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: asset.ID, ToolID: p.tool, Provider: ""})
 	x.observe(ctx, p, asset, map[string]any{"records": f.Records, "status": f.Status})
 
@@ -1509,13 +1508,12 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			}
 		}
 	}
-	// Where the name points right now, and whether those addresses belong to a CDN or WAF.
-	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: keys(curIPs),
-		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
-		x.log.Error("could not store host addresses", "error", err.Error())
-	} else {
-		x.markResolved(asset.ID)
+	// The host is verified only now that its records are stored: a scan stopped in between leaves it
+	// unverified, and the next one takes a first look at it again instead of announcing every record.
+	if err := x.Q.MarkAssetVerified(ctx, asset.ID); err != nil {
+		x.log.Error("could not mark asset verified", "error", err.Error())
 	}
+	observedIPs := keys(curIPs)
 	// A stored record that a complete resolution no longer returns is counted as missing; it is
 	// only removed after the configured number of consecutive misses.
 	if completed {
@@ -1544,12 +1542,46 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			curIPs[ip] = true
 		}
 	}
+	// Where the name points right now, and whether those addresses belong to a CDN or WAF. After a
+	// complete answer: what it returned (an address that is no longer returned is not probed while
+	// its removal is being confirmed; it may belong to someone else). After an incomplete answer:
+	// the addresses the host had as well, since the answer is no evidence that they are gone.
+	storeIPs := observedIPs
+	if !completed {
+		storeIPs = keys(curIPs)
+	}
+	sort.Strings(storeIPs)
+	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: storeIPs,
+		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
+		x.log.Error("could not store host addresses", "error", err.Error())
+	} else {
+		x.markResolved(asset.ID)
+	}
 	if cdnRotation && !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
 		x.count("cdn_address_rotations", 1)
 	} else if !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
 		prev, cur := keys(prevIPs), keys(curIPs)
-		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset,
-			fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", ")),
+		sort.Strings(prev)
+		sort.Strings(cur)
+		var added, gone []string
+		for _, ip := range cur {
+			if !prevIPs[ip] {
+				added = append(added, ip)
+			}
+		}
+		for _, ip := range prev {
+			if !curIPs[ip] {
+				gone = append(gone, ip)
+			}
+		}
+		summary := fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", "))
+		switch {
+		case len(gone) == 0:
+			summary = fmt.Sprintf("%s also resolves to %s (until now: %s)", host, strings.Join(added, ", "), strings.Join(prev, ", "))
+		case len(added) == 0:
+			summary = fmt.Sprintf("%s no longer resolves to %s (now: %s)", host, strings.Join(gone, ", "), strings.Join(cur, ", "))
+		}
+		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset, summary,
 			map[string]any{"addresses": prev}, map[string]any{"addresses": cur}, map[string]any{"module": p.module, "tool": p.tool},
 			// With the scan in the key, a host that moves back and forth between the same addresses
 			// is reported every time it moves, not only the first time.
@@ -1625,10 +1657,12 @@ func (x *run) runLiveness(ctx context.Context, p *plan, unresolved []db.ListReso
 			map[string]any{"status": "active"}, map[string]any{"status": "inactive"},
 			map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
 		// Its records go with it; the host event already tells the story.
-		if recs, err := x.Q.ListDNSRecordsForHost(ctx, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: h}); err == nil {
+		// (Not cancelled with the scan: an inactive host must not keep active records.)
+		bg := context.WithoutCancel(ctx)
+		if recs, err := x.Q.ListDNSRecordsForHost(bg, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: h}); err == nil {
 			for _, r := range recs {
 				if r.Status == "active" {
-					_ = x.Q.DeactivateAsset(ctx, r.ID)
+					_ = x.Q.DeactivateAsset(bg, r.ID)
 				}
 			}
 		}
