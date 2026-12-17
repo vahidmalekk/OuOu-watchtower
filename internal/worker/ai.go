@@ -26,7 +26,7 @@ func (w *Worker) aiCheckLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			for i := 0; i < 4 && ctx.Err() == nil; i++ {
-				if !w.aiCheckOne(ctx) {
+				if !w.safely("an AI provider check", func() bool { return w.aiCheckOne(ctx) }) {
 					break
 				}
 			}

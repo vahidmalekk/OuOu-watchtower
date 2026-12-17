@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"log/slog"
 	"net/http"
 	"os"
@@ -356,6 +357,30 @@ func (w *Worker) claim(ctx context.Context) (db.Scan, bool) {
 	return scan, true
 }
 
+// runGuarded runs a scan and turns a panic into a failed scan, so that one bug cannot end the worker
+// with every other scan it runs.
+func (w *Worker) runGuarded(ctx context.Context, scan db.Scan, log *slog.Logger) (out discovery.Outcome) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("panic in a scan", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			out = discovery.Crashed()
+		}
+	}()
+	return w.runner.Run(ctx, scan)
+}
+
+// safely runs one unit of a background loop (a delivery, a Telegram poll, an AI request). A panic
+// is logged and the loop goes on; the unit's lease runs out and it is tried again later.
+func (w *Worker) safely(what string, fn func() bool) (more bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			w.log.Error("panic in "+what, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			more = false
+		}
+	}()
+	return fn()
+}
+
 func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	log := w.log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())
 	// The scan context deliberately does not inherit cancellation from the worker context:
@@ -426,7 +451,7 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 
 	log.Info("scan started", "attempt", scan.Attempt, "trigger", scan.Trigger, "baseline", scan.IsBaseline)
 	started := time.Now()
-	out := w.runner.Run(ctx, scan)
+	out := w.runGuarded(ctx, scan, log)
 	cancel(nil)
 	<-renewDone
 	// Saving the result is the one step that turns a finished scan into a reported one. A short
@@ -467,7 +492,7 @@ func (w *Worker) deliverLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			for i := 0; i < 20 && ctx.Err() == nil; i++ {
-				if !w.deliverOne(ctx) {
+				if !w.safely("a notification delivery", func() bool { return w.deliverOne(ctx) }) {
 					break
 				}
 			}

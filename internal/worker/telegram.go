@@ -65,7 +65,7 @@ func (w *Worker) telegramLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			for i := 0; i < 10 && ctx.Err() == nil; i++ {
-				if !w.pollTelegramOne(ctx) {
+				if !w.safely("a Telegram poll", func() bool { return w.pollTelegramOne(ctx) }) {
 					break
 				}
 			}

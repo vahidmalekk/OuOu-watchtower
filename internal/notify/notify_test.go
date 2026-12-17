@@ -278,3 +278,22 @@ func TestScanDigestListsAlertsFirst(t *testing.T) {
 		}
 	}
 }
+
+// Reserved ranges that are not "private" in Go's sense but must not be reached by a notification or
+// an AI request either: documentation and benchmark ranges, "this network", the reserved class E
+// space, the old site-local IPv6 range, and IPv6 forms that carry an IPv4 address (6to4, Teredo,
+// IPv4-compatible, local NAT64). (Re-check of 17 December 2026, report 04: W-19.)
+func TestPolicyBlocksReservedRanges(t *testing.T) {
+	p := &Policy{}
+	for _, a := range []string{"0.1.2.3", "192.0.0.8", "192.0.2.10", "198.18.0.1", "198.51.100.7", "203.0.113.50", "240.0.0.1", "255.255.255.255",
+		"fec0::1", "2002:7f00:1::1", "2001:0:4136:e378::1", "2001:db8::1", "64:ff9b:1::a00:1", "::127.0.0.1", "::10.0.0.1"} {
+		if err := p.Permitted(netip.MustParseAddr(a)); err == nil {
+			t.Errorf("%s must be blocked", a)
+		}
+	}
+	for _, a := range []string{"8.8.8.8", "1.1.1.1", "2606:4700::1111", "2a00:1450:4001::1"} {
+		if err := p.Permitted(netip.MustParseAddr(a)); err != nil {
+			t.Errorf("%s must be allowed: %v", a, err)
+		}
+	}
+}

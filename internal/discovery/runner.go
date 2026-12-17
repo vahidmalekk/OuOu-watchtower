@@ -527,6 +527,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 			go func(p *plan) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				defer x.guard(p)
 				if ctx.Err() != nil {
 					return
 				}
@@ -2094,6 +2095,7 @@ func (x *run) runScreenshots(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(r db.ListProbeHostsRow) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			sctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+15)*time.Second)
 			defer cancel()
@@ -2310,6 +2312,7 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(c check) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			if tools.AnswersForZone(ctx, net.JoinHostPort(c.ip, fmt.Sprint(port)), c.zone, 3*time.Second) {
 				gmu.Lock()
@@ -2658,6 +2661,7 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(t *vhostTarget) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			if tctx.Err() != nil {
 				mu.Lock()

@@ -508,3 +508,42 @@ func TestWorkerFollowsSettingsChangedInTheUI(t *testing.T) {
 	}
 	waitSlots(2)
 }
+
+// A panic while a scan runs must not take the worker down with every other scan it runs. The scan
+// fails with a clear message, the project is put back to the state before it, and the worker goes
+// on with the next scan. (Re-check of 17 December 2026, report 04: W-06.)
+func TestAPanicInAScanDoesNotStopTheWorker(t *testing.T) {
+	e := newEnv(t)
+	w, err := New(e.cfg, e.pool, e.box, slog.New(slog.NewJSONHandler(e.logs, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var panicked atomic.Bool
+	w.runner.OnStep = func(step string) {
+		if strings.HasPrefix(step, "Resolving") && panicked.CompareAndSwap(false, true) {
+			panic("a bug in a step")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	p := e.project("panic")
+	first := e.queue(p)
+	s := e.waitState(first, 20*time.Second, "FAILED", "COMPLETED", "PARTIALLY_COMPLETED")
+	if s.State != "FAILED" || !strings.Contains(s.Error, "internal error") {
+		t.Fatalf("the scan that panicked: %s %q", s.State, s.Error)
+	}
+	var assets int
+	if err := e.pool.QueryRow(ctx, "SELECT count(*) FROM assets WHERE project_id = $1 AND value = 'www.w.test'", p).Scan(&assets); err != nil || assets != 0 {
+		t.Errorf("what the failed scan stored is still there (%d, %v): the project must be as before the scan", assets, err)
+	}
+	second := e.queue(p)
+	if s := e.waitState(second, 20*time.Second, "FAILED", "COMPLETED", "PARTIALLY_COMPLETED"); s.State != "COMPLETED" {
+		t.Errorf("the next scan in the same worker: %s %q", s.State, s.Error)
+	}
+	if !strings.Contains(e.logs.String(), "a bug in a step") {
+		t.Error("the panic is not in the worker's log")
+	}
+}
