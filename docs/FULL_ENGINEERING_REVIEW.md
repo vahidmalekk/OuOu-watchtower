@@ -17,9 +17,9 @@ The review read the whole repository, fixed what it could verify, and wrote down
   to them; the TLD brute force accepted a domain that shared any one name server; the project form
   rewrote "include subdomains" on every target.
 - **The work is not finished.** Of 213 code and deployment findings, 38 are fixed in full and 9 in
-  part. The benchmark at scale could not be run because a scan was running on the host for the
-  whole review, so there is no measured performance improvement and no index was added. The restore
-  procedure, the browser test suite and the CI workflow have still never been run.
+  part. There is a performance baseline up to 100,000 hosts but no improvement: the one change
+  that was measured (five indexes) showed no clear gain and was not kept. The restore procedure,
+  the browser test suite and the CI workflow have still never been run.
 - **Watchtower is not ready for production** in the sense of the brief. It is ready to keep running
   where it runs now, with the fixes of this branch making it more trustworthy.
   [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) gives the reasons and the blockers.
@@ -104,8 +104,8 @@ D = deployment). Evidence is the test that fails without the fix, or what was ru
 | PL-06 | P2 | Findings | Findings are resolved when their template did not run (policy narrowed, URL cap) | A miss is counted whatever the reason | Not changed | — | **Open** |
 | PL-10, PL-11 | P2 | Evidence | Wildcards that are aliases to rotating addresses pass; a past alias to a third party is remembered for ever | See the reviewer's report | Not changed | — | **Open** |
 | DB-03 | P2 | Database | Deleting a large project is likely to time out | Cascades through columns without an index | Indexes proposed, not added (not measured) | — | **Open** |
-| DB-20 | P1 at scale | Database | Reading a host's DNS records scans all records of the project, once per host | No index on the host attribute | Index proposed, not added (not measured) | — | **Open** |
-| DB-21 to DB-28 | P2 | Database | Dashboard, lists, counts, tool statistics and searches read whole tables | See `PERFORMANCE_REPORT.md` | Not changed | One run at 1,000 hosts | **Open** |
+| DB-20 | P1 at scale | Database | Reading a host's DNS records scans all records of the project, once per host | No index on the host attribute | Index proposed, not added: the benchmark does not measure scans | — | **Open** |
+| DB-21 to DB-28 | P2 | Database | Dashboard, lists, counts, tool statistics and searches read whole tables | See `PERFORMANCE_REPORT.md` | Five indexes measured, no clear gain, not kept; the queries need rewriting | Baseline at 1,000, 10,000 and 100,000 hosts | **Open** |
 | DB-40 | P2 | Database | History grows without bound | No retention | Not changed | — | **Open** |
 | FE-02, DB-05 | P2 | Front end | Saving a project silently removes targets added since the form was opened | Whole list replaced, no version check | Not changed | — | **Open** |
 | FE-04 | P2 | Front end | "Changes found by this scan" shows at most the newest 100 events and can say "No changes" | Client-side filter of one page | Not changed | — | **Open** |
@@ -161,7 +161,7 @@ These are changes a user will notice. They are also in `CHANGELOG.md`.
   recording it.
 - **Database:** three forward-only migrations, applied in a test to a version-19 database holding
   6,000 hosts with their profiles: existing rows byte-identical afterwards, defaults as intended,
-  each in under 300 ms. No index or query was changed, because nothing could be measured (section 8).
+  each in under 300 ms. No index or query was changed, because the one change that was measured showed no gain (section 8).
 - **Front end:** two fixes. The review's 36 other findings are open, the largest being stale data
   in the project form, the truncated change list of a scan, and no code splitting.
 - **Documentation:** `ARCHITECTURE.md`, `docs/database.md` and `ROADMAP.md` rewritten from the code;
@@ -189,12 +189,12 @@ These are changes a user will notice. They are also in `CHANGELOG.md`.
 
 ## 8. Performance
 
-No improvement is claimed. The benchmark was written (`scripts/bench.sh`) and run once at 1,000
-hosts to check that it works. The runs at 10,000 and 100,000 hosts were held back because a scan was
-running on the host for the whole review, which the owner's conditions for this review rule out.
-Without a before and after, no index and no query was changed.
-[`PERFORMANCE_REPORT.md`](PERFORMANCE_REPORT.md) has the numbers of that one run and the list of
-what to measure and change first.
+No improvement is claimed. The benchmark was written (`scripts/bench.sh`) and, once the scan on
+the host had finished, run at 1,000, 10,000 and 100,000 hosts. At 100,000 hosts the CSV export of a
+project takes 2.8 s and the dashboard 1.3 s; deep pages and search take 0.4 to 0.7 s. A migration
+with five indexes was then measured against that baseline: it showed no gain that can be told from
+the noise between two runs, so it was not committed.
+[`PERFORMANCE_REPORT.md`](PERFORMANCE_REPORT.md) has the numbers and what to change first.
 
 ## 9. Second pass over the changes
 

@@ -13,8 +13,9 @@ that is much larger, because the following have never been shown to work:
    been run. Until a restore has been done once, there is no backup.
 2. **The browser test suite and the CI workflow.** The browser suite last ran on 7 December and
    about 30 of its assertions no longer match the interface. The CI workflow has never run.
-3. **Behaviour at scale.** Nothing has been measured above 1,000 hosts. Several pages and one query
-   that runs once per host in every scan read whole tables.
+3. **Behaviour at scale.** The API was measured up to 100,000 hosts: the dashboard takes 1.3 s and
+   a CSV export 2.8 s and 113 MB of memory. A scan has not been measured at any size, and one query
+   that runs once per host in every scan reads all DNS records of the project.
 4. **Growth.** No table of history is ever trimmed.
 5. **This branch itself on a real installation.** It passes its tests on synthetic data. It has not
    run a real scan, and it changes how every scan starts and when closures are reported.
@@ -41,7 +42,7 @@ And these known weaknesses are open:
 | Secrets | Encrypted at rest; one volume for all services | Unchanged | Reviewed | Per-service secrets |
 | Notifications | Lost after 7.5 minutes of outage; discarded on a transient database fault | Retried for about three hours; kept on transient faults | Worker tests pass; no test of the timing | No "send again"; a delivery can arrive twice after a crash |
 | API robustness | Unbounded metric labels; no statement time limit | Both fixed | Two new tests | No request deadline; no limit on concurrent expensive requests |
-| Performance | Not measured | Not measured | One run at 1,000 hosts | Baseline at 10,000 and 100,000 hosts; index work |
+| Performance | Not measured | Measured, not improved | Baseline at 1,000, 10,000 and 100,000 hosts; five indexes tried without clear gain | Query rewrites; scan throughput not measured; benchmark too noisy for small changes |
 | Database | Sound schema, 19 migrations | 22 migrations; upgrade tried on a copy with data | Upgrade test: rows identical, under 300 ms each | Retention; indexes; long migrations lock tables |
 | Tests | Go suite passing; browser suite stale | Go suite larger; browser suite still stale | `TEST_REPORT.md` | Browser suite; CI; no fault injection |
 | Observability | Logs, request metrics, a health page | Unchanged apart from safer labels | Reviewed | No metrics for scans, queue or deliveries; worker has no health check |
@@ -57,7 +58,7 @@ In order:
 1. Deploy this branch to a test installation, run real scans, interrupt one on purpose.
 2. Run a backup and restore it to an empty host.
 3. Bring the browser suite up to date and run CI once.
-4. Take the benchmark baseline, then add the indexes that it justifies.
+4. Rewrite the slow queries named in the performance report, measuring against the baseline.
 5. Add retention.
 6. Close the three known weaknesses above (6 to 8).
 7. Then decide again, with that evidence.
