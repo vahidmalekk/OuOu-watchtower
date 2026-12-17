@@ -9,8 +9,11 @@ It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, alterx, naabu, 
 worker and a headless browser in a container of its own, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
 
 > **Status: early development.** The discovery, monitoring and vulnerability-assessment workflow works
-> end to end and is covered by tests, but there is no tagged release and it has not been hardened for
-> production. What is and is not verified is written down in [`docs/PROGRESS.md`](docs/PROGRESS.md).
+> end to end and is covered by tests, but there is no tagged release and it is not production-ready.
+> **Blocker for a production release: backup and restore have never been demonstrated** (the script
+> and the procedure exist; no restore has been carried out). What is and is not verified is written
+> down in [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) and
+> [`docs/REMAINING_FINDINGS.md`](docs/REMAINING_FINDINGS.md).
 
 > **Only use Watchtower against assets you own or have written permission to assess.**
 
@@ -300,8 +303,10 @@ encryption key cannot decrypt stored API keys and notification secrets.
 scripts/backup.sh /path/outside/this/host
 ```
 
-The result holds the key and the data it protects: keep it off the host and encrypted. Run the
-restore drill in the operations guide once before you rely on a backup.
+The result holds the key and the data it protects: keep it off the host and encrypted. **No restore
+has been carried out yet, by the project or in its tests**: run the restore drill in the operations
+guide on a separate machine before you rely on a backup, and expect to correct steps of it (known
+problems are listed in [`docs/REMAINING_FINDINGS.md`](docs/REMAINING_FINDINGS.md)).
 
 **Upgrade**: take a backup, then `git pull && docker compose up -d --build`. Database migrations run
 automatically before the API and the worker start, and only go forward: going back means restoring
@@ -383,7 +388,17 @@ Repository layout:
 - One worker is the tested setup.
 - A scan that is interrupted (restart, upgrade, lost worker) starts again from the beginning. It
   reports what an uninterrupted scan would have reported, but the work is repeated, so upgrade
-  between scans when you can.
+  between scans when you can. If the state saved before the scan is gone, the scan fails instead,
+  and the project's next scan sets a new starting point and reports no changes.
+- Backup and restore have not been demonstrated (see above).
+- The worker, and the programs it starts, can read every secret, including the database owner's
+  password: all services share one secrets volume.
+- An administrator account can be kept locked by repeated wrong passwords, and there is no reset
+  command.
+- One CSV export holds at most 50,000 assets; a larger one is refused with the number, so narrow the
+  filters.
+- With "follow redirects" on, the HTTP probe follows a redirect to another public host outside the
+  project (never to an excluded or internal address).
 - A port that is no longer found, or a site that no longer answers, is reported after the project's
   "inactive after" number of scans in a row (default 3), not on the first scan. Until then the port
   stays in the host's list. Set the project to 1 to be told on the first miss.

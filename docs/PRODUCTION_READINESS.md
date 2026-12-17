@@ -1,5 +1,9 @@
 # Production readiness, 17 December 2026
 
+> Updated after the first v1.0 hardening session (branch `release/v1.0-hardening`). Points 6 to 8
+> below changed; the rest stands. The list of what is left, by priority, is
+> [`REMAINING_FINDINGS.md`](REMAINING_FINDINGS.md).
+
 ## Conclusion
 
 **Watchtower is not ready to be called production-ready.** After this branch it is a more
@@ -25,8 +29,9 @@ And these known weaknesses are open:
 6. The worker, and every scanning program it starts, can read the database owner's password.
 7. Anyone who knows the administrator's e-mail address can keep that account locked, and there is
    no way to reset it short of the database.
-8. The HTTP probe and the vulnerability scanner can be redirected to hosts outside the project
-   (read from the code; not verified against the programs).
+8. With "follow redirects" on, the HTTP probe follows a redirect to another public host outside the
+   project. It can no longer reach an excluded or internal address, and the vulnerability scanner is
+   kept off both as well (enforced by httpx and Nuclei themselves since the hardening session).
 
 ## By category
 

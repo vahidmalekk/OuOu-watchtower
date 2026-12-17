@@ -36,6 +36,17 @@ scans, subdomain guesses; five providers including a self-hosted one.
 
 ## Next: hardening for production
 
+**Blocker for a production release: demonstrate backup and restore.** Run a complete backup and
+restore on a disposable installation, with synthetic data and a known encrypted value, and fix the
+procedure where it fails (problems found by reading are listed in
+[`docs/REMAINING_FINDINGS.md`](docs/REMAINING_FINDINGS.md)). No v1.0.0 release before this is done.
+Then, in order: per-service secrets, an account-unlock path, the browser suite and CI, the measured
+database work, retention.
+
+The first hardening session (December 2026) fixed restart recovery, analyst decisions across
+restarts, complete-or-failed exports, scope safety of the probes, the evidence for resolving
+findings, and worker panics; see [`CHANGELOG.md`](CHANGELOG.md).
+
 In order of risk to a real installation. The first group came out of the engineering review of
 2026-12-17 and is described finding by finding in
 [`docs/FULL_ENGINEERING_REVIEW.md`](docs/FULL_ENGINEERING_REVIEW.md).
