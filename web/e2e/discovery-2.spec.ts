@@ -41,7 +41,7 @@ test('second scan detects the new subdomain, the moved address and the vanished 
   await page.goto('/assets?type=subdomain&status=inactive')
   const table = page.getByRole('region', { name: 'Assets table' })
   await expect(table.getByRole('button', { name: 'vpn.acme-lab.test', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await table.getByRole('button', { name: 'vpn.acme-lab.test' }).click()
   const detail = page.getByRole('dialog', { name: 'vpn.acme-lab.test' })
   await expect(detail.getByText('Inactive').first()).toBeVisible()
@@ -88,14 +88,17 @@ test('overview reflects real activity: last scan, next scan, growth and sources'
   await expect(activity.getByRole('link', { name: 'Acme Lab' })).toBeVisible() // last finished scan
   await expect(activity.getByText('Completed')).toBeVisible()
   await expect(activity.getByText(/\(in 5h \d+m\)/)).toBeVisible() // Wild Lab's next scheduled run
-  await expect(page.getByRole('img', { name: /subdomains first seen in the last 30 days/ })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Discovery sources' }).getByText('dnsx-bruteforce')).toBeVisible()
+  await expect(page.getByRole('img', { name: /new subdomains? in the last 30 days/ })).toBeVisible()
+  // The "Discovery sources" card was replaced by the chart of new open ports (10 December 2026).
+  await expect(page.getByRole('img', { name: /new open ports? in the last 30 days/i })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Recent changes table' }).getByText(/staging\.acme-lab\.test/).first()).toBeVisible()
   await expect(page.getByRole('region', { name: 'Platform health' }).getByText('Operational')).toHaveCount(6)
   // The chart has an equivalent table.
-  await page.getByRole('button', { name: 'Show as table' }).click()
-  await expect(page.getByRole('region', { name: 'New subdomains per day table' }).getByRole('row')).toHaveCount(2)
-  await page.getByRole('button', { name: 'Show chart' }).click()
+  // (There are two charts now; this is the one of new subdomains, which lists all 30 days.)
+  const growth = page.getByRole('region', { name: 'New subdomains per day', exact: true })
+  await growth.getByRole('button', { name: 'Show as table' }).click()
+  await expect(page.getByRole('region', { name: 'New subdomains per day table' }).getByRole('row')).toHaveCount(31)
+  await growth.getByRole('button', { name: 'Show chart' }).click()
   await audit(page, '44-overview')
   await page.goto('/projects')
   await audit(page, '45-projects')

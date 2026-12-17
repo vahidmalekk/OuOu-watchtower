@@ -273,19 +273,20 @@ test('first scan: real dnsx against the lab DNS server, with live progress', asy
   await expect(page.getByRole('progressbar')).toHaveAttribute('value', '100')
   await audit(page, '32-scan-detail')
 
-  // The inventory, populated by the scan.
-  await page.goto('/assets')
+  // The inventory, populated by the scan (the list opens on all hosts, the root domain included; the
+  // subdomains are what this test is about).
+  await page.goto('/assets?type=subdomain')
   const table = page.getByRole('region', { name: 'Assets table' })
   for (const host of ['www.acme-lab.test', 'api.acme-lab.test', 'mail.acme-lab.test', 'vpn.acme-lab.test', 'dev.acme-lab.test', 'ns1.acme-lab.test']) {
     await expect(table.getByRole('button', { name: host, exact: true })).toBeVisible()
   }
-  await expect(page.getByText('Showing 6 of 6 assets')).toBeVisible()
+  await expect(page.getByText('1–6 of 6 assets')).toBeVisible()
   await expect(table.getByText('Verified')).toHaveCount(6)
   await audit(page, '33-assets')
 
   // Search, filters and the detail view.
   await page.getByLabel('Search').fill('api.')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await table.getByRole('button', { name: 'api.acme-lab.test' }).click()
   const detail = page.getByRole('dialog', { name: 'api.acme-lab.test' })
   await expect(detail.getByText('dnsx-bruteforce').first()).toBeVisible()
@@ -351,7 +352,7 @@ test('a scheduled project gets its first scan automatically; wildcard DNS does n
   // address (not the wildcard answer) are assets.
   await expect(table.getByRole('button', { name: 'api.wild-lab.test', exact: true })).toBeVisible()
   await expect(table.getByRole('button', { name: 'ns1.wild-lab.test', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing 2 of 2 assets')).toBeVisible()
+  await expect(page.getByText('1–2 of 2 assets')).toBeVisible()
   await page.goto('/scans')
   await page.getByRole('region', { name: 'Scans table' }).getByRole('link', { name: 'Wild Lab' }).first().click()
   await page.goto('/projects')
