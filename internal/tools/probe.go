@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -118,11 +119,17 @@ var InternalRanges = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0
 // configured for dnsx, so that the probe resolves names the same way the resolution step did;
 // empty means the system resolver.
 //
-// With follow_redirects the answer is that of the page a redirect leads to. Unless allowInternal is
-// set, httpx is given the internal ranges as a deny list: it refuses to connect to them, also when a
-// redirect points there, and then reports the redirect itself. (Observed with httpx v1.13.1: with
-// -fr and -deny the denied redirect target received no request.)
-func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers []string, allowInternal bool) (Invocation, error) {
+// With follow_redirects the answer is that of the page a redirect leads to.
+//
+// httpx is always given a deny list: the addresses and ranges the project excluded (excluded), and,
+// unless allowInternal is set, the internal ranges. It refuses to connect to them whatever a name
+// resolves to when it asks and wherever a redirect points, and then reports the redirect itself.
+// (Observed with httpx v1.13.1: with -fr and -deny the denied redirect target received no request.)
+func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers []string, allowInternal bool, excluded []string) (Invocation, error) {
+	deny, err := denyList(excluded, allowInternal)
+	if err != nil {
+		return Invocation{}, errors.New("refusing to run httpx: " + err.Error())
+	}
 	file, err := writeTargets(dir, targets)
 	if err != nil {
 		return Invocation{}, err
@@ -136,9 +143,9 @@ func HttpxInvocation(binDir, dir string, targets []string, cfg Config, resolvers
 		"-timeout", strconv.Itoa(cfg.Int("timeout_seconds"))}
 	if cfg.Bool("follow_redirects") {
 		args = append(args, "-fr", "-maxr", "5")
-		if !allowInternal {
-			args = append(args, "-deny", strings.Join(InternalRanges, ","))
-		}
+	}
+	if len(deny) > 0 {
+		args = append(args, "-deny", strings.Join(deny, ","))
 	}
 	if len(resolvers) > 0 {
 		for _, r := range resolvers {
@@ -268,4 +275,23 @@ func Services(tech []string, server string, ports []int32) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// denyList is what a probing program must never connect to: the project's excluded addresses and
+// ranges and, unless allowInternal, the internal ranges. Every entry is checked to be an address or
+// a range, so nothing else reaches a command line.
+func denyList(excluded []string, allowInternal bool) ([]string, error) {
+	var out []string
+	if !allowInternal {
+		out = append(out, InternalRanges...)
+	}
+	for _, e := range excluded {
+		if _, err := netip.ParsePrefix(e); err != nil {
+			if _, err := netip.ParseAddr(e); err != nil {
+				return nil, fmt.Errorf("%q is not an address or a range", e)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }

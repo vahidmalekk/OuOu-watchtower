@@ -71,6 +71,8 @@ while read -r h; do
   echo "$h" >> "$dir/dnsx.queried"
   case "$h" in
     wt-*)
+      # wildcard.fail: the question about made-up names does not get through.
+      if [ -f "$dir/wildcard.fail" ]; then echo "[WRN] could not reach any resolver" >&2; exit 1; fi
       # wildcard.zones, when present, lists the zones that answer for any name (one per line);
       # without it every made-up name is answered.
       ok=1

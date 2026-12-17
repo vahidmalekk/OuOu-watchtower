@@ -405,6 +405,10 @@ func wildcardNote(n int) string {
 
 // runPermute builds variations of the known names with alterx and keeps the ones that exist.
 func (x *run) runPermute(ctx context.Context, p *plan) {
+	if x.wildcardUnknown {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
 	cfg := x.cfg["alterx"]
 	known, set, err := x.knownUnder(ctx, p.input)
 	if err != nil {
@@ -474,6 +478,10 @@ Rules:
 // goes wrong with the provider, the step ends as skipped: the scan carries on as if it were absent.
 func (x *run) runAIGuess(ctx context.Context, p *plan) {
 	skip := func(why string) { x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, why+" This step is optional; the scan continues without it.") }
+	if x.wildcardUnknown {
+		skip("Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
 	cfg := x.cfg["ai-subdomains"]
 	rows, err := x.Q.ListAIProviders(ctx)
 	if err != nil {

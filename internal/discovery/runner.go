@@ -156,6 +156,12 @@ type run struct {
 	events    map[string]int
 	warnings  []string
 	recovery  string // see Outcome.Recovery
+	// wildcardUnknown: the question whether the domains answer for any name did not get through.
+	// Nothing then tells a real name from a wildcard's answer, so no step guesses names.
+	wildcardUnknown bool
+	// resolvedNow holds the hosts whose addresses were looked up in this scan. Only these are
+	// probed: the address a host had in an earlier scan may belong to someone else by now.
+	resolvedNow map[uuid.UUID]bool
 	threshold int32
 }
 
@@ -818,7 +824,8 @@ func (x *run) runWildcard(ctx context.Context, p *plan) {
 	state := m.final()
 	x.finish(ctx, p, state, m.res, answered, m.rejected, "")
 	if state != "COMPLETED" {
-		x.warn("wildcard DNS check did not complete; results may include wildcard matches")
+		x.wildcardUnknown = true
+		x.warn("the wildcard DNS check did not complete, so no names were guessed in this scan (brute force, variations, AI guesses): a guessed name could not be told apart from a wildcard's answer")
 		return
 	}
 	for s, set := range x.wildcard {
@@ -1025,9 +1032,25 @@ func (x *run) runCrtsh(ctx context.Context, p *plan) {
 }
 
 func (x *run) runBrute(ctx context.Context, p *plan) {
-	words := tools.BruteWords(x.bruteCfg)
-	if len(words) == 0 {
+	if x.wildcardUnknown {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
+	all := tools.BruteWords(x.bruteCfg)
+	if len(all) == 0 {
 		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Nothing to try: the built-in word list is switched off and your own word list is empty.")
+		return
+	}
+	// A name in the project's exclusions is never asked about.
+	words := all[:0:0]
+	for _, w := range all {
+		if x.scope.ClassifyHost(w+"."+p.input) == scope.InScope {
+			words = append(words, w)
+		}
+	}
+	leftOut := len(all) - len(words)
+	if len(words) == 0 {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, fmt.Sprintf("Nothing to try: all %d words make names that are in the project's exclusions.", leftOut))
 		return
 	}
 	filtered := 0
@@ -1056,6 +1079,9 @@ func (x *run) runBrute(ctx context.Context, p *plan) {
 		detail := fmt.Sprintf("%d words tried.", len(words))
 		if len(own) > 0 {
 			detail = fmt.Sprintf("%d words tried at the domain's own name servers.", len(words))
+		}
+		if leftOut > 0 {
+			detail += fmt.Sprintf(" %d left out: they make names that are in the project's exclusions.", leftOut)
 		}
 		if filtered > 0 {
 			detail += fmt.Sprintf(" %d of the names that resolved only match the domain's wildcard answer (it answers for any name) and were discarded.", filtered)
@@ -1367,7 +1393,9 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 				}
 			}
 			sort.Strings(addrs)
-			_ = x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: addrs, CdnChecked: true, CdnName: truncate(cdnName, 60)})
+			if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: addrs, CdnChecked: true, CdnName: truncate(cdnName, 60)}); err == nil {
+				x.markResolved(asset.ID)
+			}
 			return
 		}
 		x.count("wildcard_passive_accepted", 1)
@@ -1482,6 +1510,8 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: keys(curIPs),
 		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
 		x.log.Error("could not store host addresses", "error", err.Error())
+	} else {
+		x.markResolved(asset.ID)
 	}
 	// A stored record that a complete resolution no longer returns is counted as missing; it is
 	// only removed after the configured number of consecutive misses.
@@ -2212,7 +2242,7 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 	type check struct{ zone, ip string }
 	var checks []check
 	seenCheck := map[check]bool{}
-	internal := 0
+	internal, excludedNS := 0, 0
 	for _, zone := range keys(setOfValues(zoneOf)) {
 		for _, n := range nsOf[zone] {
 			for _, ip := range addrOf[n] {
@@ -2223,6 +2253,11 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 				seenCheck[c] = true
 				if internalAddr(ip) && !x.Cfg.AllowInternalProbe {
 					internal++
+					continue
+				}
+				// Nor an address the project excluded: every later query of the scan would go there.
+				if a, err := netip.ParseAddr(ip); err == nil && x.scope.ClassifyAddr(a) == scope.Excluded {
+					excludedNS++
 					continue
 				}
 				checks = append(checks, c)
@@ -2281,6 +2316,9 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 	detail := "Name servers that answer for their zone — " + strings.Join(parts, "; ") + "."
 	if internal > 0 {
 		detail += fmt.Sprintf(" %d address(es) are internal and were not used.", internal)
+	}
+	if excludedNS > 0 {
+		detail += fmt.Sprintf(" %d address(es) are in the project's exclusions and were not used.", excludedNS)
 	}
 	if used == 0 {
 		detail += " The configured resolvers are used."
@@ -2756,6 +2794,22 @@ func internalAddr(ip string) bool {
 // probeHosts returns the hostnames that may be actively probed: in scope, verified, active, and not
 // pointing at an internal address (an external-attack-surface tool must not scan the network it
 // runs in unless the operator explicitly allows it).
+// markResolved records that a host's addresses were looked up in this scan (see resolvedNow).
+func (x *run) markResolved(id uuid.UUID) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.resolvedNow == nil {
+		x.resolvedNow = map[uuid.UUID]bool{}
+	}
+	x.resolvedNow[id] = true
+}
+
+func (x *run) wasResolved(id uuid.UUID) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.resolvedNow[id]
+}
+
 func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 	rows, err := x.Q.ListProbeHosts(ctx, x.project.ID)
 	if err != nil {
@@ -2769,6 +2823,11 @@ func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 				continue
 			}
 		} else if x.scope.ClassifyHost(r.Value) != scope.InScope {
+			continue
+		} else if !x.wasResolved(r.ID) {
+			// Its addresses are those of an earlier scan, and may belong to someone else by now.
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "did not resolve in this scan", AssetID: r.ID})
+			x.count("probe_skipped_not_resolved", 1)
 			continue
 		}
 		// An address or range in the project's exclusions must never be touched, whatever name
@@ -3460,7 +3519,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 	}
 	results := map[string][]tools.Finding{}
 	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe)
+		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe, x.scope.ExcludedNetworks())
 	}, func(line []byte) bool {
 		f, ok := tools.ParseHttpxLine(line)
 		if !ok {
@@ -3912,7 +3971,7 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 	defer nucleiMu.Unlock()
 	var last tools.NucleiStats
 	state, _ := x.runToolT(ctx, p, time.Duration(cfg.Int("max_minutes"))*time.Minute, func(dir string) (tools.Invocation, error) {
-		inv, err := tools.NucleiInvocation(x.Cfg.BinDir, dir, home, targets, cfg, policy, x.cfg["dnsx"].List("resolvers"))
+		inv, err := tools.NucleiInvocation(x.Cfg.BinDir, dir, home, targets, cfg, policy, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe, x.scope.ExcludedNetworks())
 		inv.OnStderr = func(line []byte) {
 			if st, ok := tools.ParseNucleiStats(line); ok {
 				last = st

@@ -23,6 +23,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/discovery"
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/testdb"
@@ -89,7 +90,12 @@ func (h *harness) project(name string, intrusive int32, misses int32, targets []
 		}
 	}
 	for _, v := range exclusions {
-		if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: "domain", Value: v}); err != nil {
+		// As the API stores them: an address, a range, a name pattern or a domain.
+		e, err := scope.ParseExclusion(v)
+		if err != nil {
+			h.t.Fatalf("exclusion %q: %v", v, err)
+		}
+		if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: e.Kind, Value: e.Value}); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -593,12 +599,14 @@ func TestRepeatedProcessingIsIdempotent(t *testing.T) {
 		t.Errorf("an unchanged scan altered state: assets %d→%d, sources %d→%d, events %d→%d", assets, a, sources, s, events, e)
 	}
 	// A worker that crashed after finishing and is retried: running the very same scan again adds nothing.
+	// (Since 17 December 2026 such a run finds its saved state gone, fails as "lost" and changes nothing;
+	// in practice it cannot happen, because a stored result ends the scan for every worker.)
 	if _, err := h.pool.Exec(ctx, `UPDATE scans SET state='RUNNING', worker_id='test-worker', finished_at=NULL WHERE id=$1`, s3.ID); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := h.q.GetScan(ctx, s3.ID)
-	out := h.runner.Run(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, IsBaseline: again.IsBaseline, TimeoutSeconds: 60})
-	if owned, err := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "test-worker", out); err != nil || !owned {
+	out := h.runner.Run(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, IsBaseline: again.IsBaseline, TimeoutSeconds: 60, Attempt: again.Attempt})
+	if owned, err := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, Attempt: again.Attempt}, "test-worker", out); err != nil || !owned {
 		t.Fatalf("finalize retry: %v %v", owned, err)
 	}
 	if e := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type NOT LIKE 'SCAN_%'`, p.ID); e != events {
@@ -608,7 +616,7 @@ func TestRepeatedProcessingIsIdempotent(t *testing.T) {
 		t.Errorf("SCAN_COMPLETED recorded %d times for one scan", n)
 	}
 	// A worker that lost its lease must not overwrite the result.
-	if owned, _ := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "another-worker", out); owned {
+	if owned, _ := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, Attempt: again.Attempt}, "another-worker", out); owned {
 		t.Error("a worker that does not own the scan finalized it")
 	}
 }

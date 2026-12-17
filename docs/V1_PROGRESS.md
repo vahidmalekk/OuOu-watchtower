@@ -74,4 +74,9 @@ remained, or a test was missing.
 
 ## Blocked or deferred
 
+- `chmod` is not permitted in this session. The executable bit of `scripts/backup.sh`, `bench.sh` and
+  `validate-upgrade.sh` is set in the index only (`git update-index --chmod=+x`); the working-tree
+  copies stay 644. **Stage with `git add -A -- . ':!scripts/*.sh'`**, or the mode is reverted again
+  (it happened once, in 2109e96, and was put back in the next commit).
+
 (none yet)
