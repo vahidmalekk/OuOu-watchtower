@@ -55,7 +55,14 @@ test('both channels were notified exactly once, with the real changes', async ()
   await page.goto('/notifications')
   const history = page.getByRole('region', { name: 'Delivery history table' })
   await expect(history.getByText(/\d+ changes in Acme Lab/)).toHaveCount(2, { timeout: 30_000 })
-  await expect(history.getByText('Delivered')).toHaveCount(4, { timeout: 30_000 }) // 2 tests + 2 scan digests
+  // Every message was delivered: the two test messages, the two scan digests counted above, and the
+  // Telegram channel's card for each new subdomain (one message per host, a feature added after
+  // this test was written, so the total is no longer a fixed four).
+  await expect.poll(async () => {
+    const rows = (await history.getByRole('row').count()) - 1
+    const delivered = await history.getByText('Delivered', { exact: true }).count()
+    return rows >= 4 && delivered === rows
+  }, { message: 'every row of the delivery history says Delivered', timeout: 30_000 }).toBe(true)
   await history.getByRole('button', { name: /Show the message sent to SecOps Mattermost/ }).first().click()
   const msg = page.getByRole('dialog', { name: 'Message' })
   await expect(msg).toContainText('WATCHTOWER | 5 changes in Acme Lab')

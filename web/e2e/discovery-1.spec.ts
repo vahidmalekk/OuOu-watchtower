@@ -329,7 +329,10 @@ test('a scheduled project gets its first scan automatically; wildcard DNS does n
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel('Authorized targets').fill('wild-lab.test')
   await page.getByRole('button', { name: 'Continue' }).click()
-  await page.getByLabel(/^Subfinder/).uncheck()
+  // Inside the lab only, as for Acme Lab: the passive sources go off.
+  for (const tool of [/^Subfinder/, /^crt\.sh/, /^Wayback Machine/, /^Amass/, /^alterx/, /^AI subdomain guesses/]) {
+    await page.getByLabel(tool).uncheck()
+  }
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel('Every 6 hours').check()
   await expect(page.getByText('The first scan starts right after the project is created, then every 6 hours')).toBeVisible()
