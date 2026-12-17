@@ -27,19 +27,6 @@ func (q *Queries) BackdateToolExecution(ctx context.Context, arg BackdateToolExe
 	return err
 }
 
-const cancelQueuedScan = `-- name: CancelQueuedScan :execrows
-UPDATE scans SET state = 'CANCELLED', finished_at = now(), error = 'Cancelled before it started.'
-WHERE id = $1 AND state = 'QUEUED'
-`
-
-func (q *Queries) CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelQueuedScan, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const claimScan = `-- name: ClaimScan :one
 UPDATE scans
 SET state = 'RUNNING', worker_id = $1::text,
@@ -52,7 +39,7 @@ WHERE id = (
     ORDER BY s.priority DESC, s.created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1)
-RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows
+RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows, recovery
 `
 
 type ClaimScanParams struct {
@@ -86,6 +73,7 @@ func (q *Queries) ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, err
 		&i.FinishedAt,
 		&i.SnapshotAt,
 		&i.SnapshotRows,
+		&i.Recovery,
 	)
 	return i, err
 }
@@ -130,7 +118,7 @@ INSERT INTO scans (id, project_id, trigger, state, is_baseline, requested_by, ti
 VALUES ($1, $2, $3, 'QUEUED', $4, $5,
         $6, $7)
 ON CONFLICT (project_id) WHERE state IN ('QUEUED', 'RUNNING') DO NOTHING
-RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows
+RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows, recovery
 `
 
 type CreateScanParams struct {
@@ -177,6 +165,7 @@ func (q *Queries) CreateScan(ctx context.Context, arg CreateScanParams) (Scan, e
 		&i.FinishedAt,
 		&i.SnapshotAt,
 		&i.SnapshotRows,
+		&i.Recovery,
 	)
 	return i, err
 }
@@ -285,7 +274,7 @@ func (q *Queries) FinishToolExecution(ctx context.Context, arg FinishToolExecuti
 }
 
 const getScan = `-- name: GetScan :one
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1
 `
 
 type GetScanRow struct {
@@ -310,6 +299,7 @@ type GetScanRow struct {
 	FinishedAt      *time.Time
 	SnapshotAt      *time.Time
 	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 }
 
@@ -338,6 +328,7 @@ func (q *Queries) GetScan(ctx context.Context, id uuid.UUID) (GetScanRow, error)
 		&i.FinishedAt,
 		&i.SnapshotAt,
 		&i.SnapshotRows,
+		&i.Recovery,
 		&i.ProjectName,
 	)
 	return i, err
@@ -369,7 +360,7 @@ func (q *Queries) InsertToolExecution(ctx context.Context, arg InsertToolExecuti
 }
 
 const lastFinishedScan = `-- name: LastFinishedScan :one
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id
 WHERE s.finished_at IS NOT NULL
   AND ($1::uuid IS NULL OR s.project_id = $1::uuid)
 ORDER BY s.finished_at DESC
@@ -398,6 +389,7 @@ type LastFinishedScanRow struct {
 	FinishedAt      *time.Time
 	SnapshotAt      *time.Time
 	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 }
 
@@ -426,6 +418,7 @@ func (q *Queries) LastFinishedScan(ctx context.Context, projectID *uuid.UUID) (L
 		&i.FinishedAt,
 		&i.SnapshotAt,
 		&i.SnapshotRows,
+		&i.Recovery,
 		&i.ProjectName,
 	)
 	return i, err
@@ -473,7 +466,7 @@ func (q *Queries) LastToolErrors(ctx context.Context) ([]LastToolErrorsRow, erro
 }
 
 const listScans = `-- name: ListScans :many
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, p.name AS project_name,
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name,
        (SELECT count(*) FROM tool_executions t WHERE t.scan_id = s.id)::int AS tools_total,
        (SELECT count(*) FROM tool_executions t WHERE t.scan_id = s.id AND t.state NOT IN ('PENDING', 'RUNNING'))::int AS tools_done
 FROM scans s JOIN projects p ON p.id = s.project_id
@@ -514,6 +507,7 @@ type ListScansRow struct {
 	FinishedAt      *time.Time
 	SnapshotAt      *time.Time
 	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 	ToolsTotal      int32
 	ToolsDone       int32
@@ -556,6 +550,7 @@ func (q *Queries) ListScans(ctx context.Context, arg ListScansParams) ([]ListSca
 			&i.FinishedAt,
 			&i.SnapshotAt,
 			&i.SnapshotRows,
+			&i.Recovery,
 			&i.ProjectName,
 			&i.ToolsTotal,
 			&i.ToolsDone,

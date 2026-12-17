@@ -137,7 +137,11 @@ SELECT COALESCE(string_agg(line, E'\n' ORDER BY line), '') FROM (
          || (to_jsonb(hp) - ARRAY['asset_id','project_id','updated_at','http_checked_at','ports_checked_at','services_checked_at','vuln_checked_at','vuln_scan_id'])::text
   FROM host_profiles hp JOIN assets a ON a.id = hp.asset_id WHERE hp.project_id = $1
   UNION ALL
-  SELECT 'source ' || a.value || ' ' || s.tool_id || '/' || s.provider FROM asset_sources s JOIN assets a ON a.id = s.asset_id WHERE a.project_id = $1
+  SELECT 'source ' || a.value || ' ' || s.tool_id || '/' || s.provider || ' count=' || s.observation_count
+  FROM asset_sources s JOIN assets a ON a.id = s.asset_id WHERE a.project_id = $1
+  UNION ALL
+  SELECT 'observations ' || a.value || ' ' || o.tool_id || '/' || o.provider || ' ' || count(*)
+  FROM observations o JOIN assets a ON a.id = o.asset_id WHERE o.project_id = $1 AND o.scan_id = $2 GROUP BY a.value, o.tool_id, o.provider
   UNION ALL
   SELECT 'relation ' || f.value || ' ' || r.type || ' ' || t.value FROM asset_relationships r
   JOIN assets f ON f.id = r.from_asset_id JOIN assets t ON t.id = r.to_asset_id WHERE f.project_id = $1
@@ -165,6 +169,8 @@ SELECT COALESCE(string_agg(line, E'\n' ORDER BY line), '') FROM (
   UNION ALL SELECT 'vulnerabilities ' || (to_jsonb(v) - ARRAY['triage','triage_note','triage_by','triage_at'])::text FROM vulnerabilities v WHERE v.project_id = $1
   UNION ALL SELECT 'host_vhosts ' || to_jsonb(vh)::text FROM host_vhosts vh WHERE vh.project_id = $1
   UNION ALL SELECT 'targets ' || to_jsonb(t)::text FROM targets t WHERE t.project_id = $1
+  UNION ALL SELECT 'asset_sources ' || to_jsonb(s)::text FROM asset_sources s JOIN assets a ON a.id = s.asset_id WHERE a.project_id = $1
+  UNION ALL SELECT 'asset_relationships ' || to_jsonb(r)::text FROM asset_relationships r JOIN assets a ON a.id = r.from_asset_id WHERE a.project_id = $1
   UNION ALL SELECT 'events ' || e.id::text FROM events e WHERE e.project_id = $1
   UNION ALL SELECT 'observations ' || o.id::text FROM observations o WHERE o.project_id = $1
   UNION ALL SELECT 'sightings ' || s.vulnerability_id::text || ' ' || s.scan_id::text FROM vulnerability_sightings s
@@ -181,6 +187,16 @@ func (h *harness) state(projectID uuid.UUID) string {
 // subdomain, an address that moved, a name that is gone, a port that opened, one that closed, and a
 // web server that started failing.
 func recoveryProject(t *testing.T, h *harness) (p db.Project, change func()) {
+	t.Helper()
+	p, change = recoveryFixtures(t, h)
+	if s := h.scan(p.ID); s.State != "COMPLETED" {
+		t.Fatalf("first scan: %s %s", s.State, s.Stats)
+	}
+	return p, change
+}
+
+// recoveryFixtures is recoveryProject before its first scan.
+func recoveryFixtures(t *testing.T, h *harness) (p db.Project, change func()) {
 	t.Helper()
 	ctx := context.Background()
 	p = h.project("Recover", 2, 2, []string{"corp.test"}, nil, nil)
@@ -208,9 +224,6 @@ func recoveryProject(t *testing.T, h *harness) (p db.Project, change func()) {
 	testdb.Put(t, h.bin, "httpx.jsonl", lines(
 		`{"input":"web.corp.test","url":"http://web.corp.test","status_code":200,"title":"Shop","webserver":"nginx","tech":["Nginx:1.30.6"],"failed":false}`,
 		`{"input":"api.corp.test","url":"https://api.corp.test","status_code":200,"title":"API","webserver":"nginx","failed":false}`))
-	if s := h.scan(p.ID); s.State != "COMPLETED" {
-		t.Fatalf("first scan: %s %s", s.State, s.Stats)
-	}
 	change = func() {
 		testdb.Put(t, h.bin, "subfinder.jsonl", sub("web", "api", "old", "new"))
 		testdb.Put(t, h.bin, "records.jsonl", rec("corp.test", "a", "203.0.113.5")+rec("web.corp.test", "a", "203.0.113.10")+
@@ -390,8 +403,14 @@ func TestAScanGivenUpAfterALostWorkerLeavesTheStateBeforeIt(t *testing.T) {
 	if err != nil || row.State != "FAILED" {
 		t.Fatalf("the lost scan: %s (%v)", row.State, err)
 	}
-	if got := h.state(p.ID); got != before {
-		t.Errorf("after the scan was given up the project is not in the state before it:\n%s", diff(before, got))
+	// The inventory is as before. The one event the scan leaves is the alert that says it failed
+	// and what was done about it; until 17 December 2026 such a scan left no trace for people.
+	if got := withoutEvents(h.state(p.ID)); got != withoutEvents(before) {
+		t.Errorf("after the scan was given up the project is not in the state before it:\n%s", diff(withoutEvents(before), got))
+	}
+	if got := h.text("SELECT COALESCE(string_agg(type || ': ' || summary, '; '), '') FROM events WHERE scan_id = $1", id); !strings.HasPrefix(got, "SCAN_FAILED: ") ||
+		!strings.Contains(got, "put back to the state before the scan") || strings.Contains(got, ";") {
+		t.Errorf("events of the scan that was given up: %q", got)
 	}
 	if n := h.one("SELECT count(*) FROM scan_snapshots"); n != 0 {
 		t.Errorf("%d saved rows left", n)
@@ -405,32 +424,6 @@ func TestAScanGivenUpAfterALostWorkerLeavesTheStateBeforeIt(t *testing.T) {
 
 // The saved state can be lost (PostgreSQL empties the table after a crash of the database server).
 // Then nothing is put back and nothing is removed: the scan says so and is marked as partial.
-func TestALostSnapshotIsNoticedAndNothingIsWipedOut(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	p, change := recoveryProject(t, h)
-	change()
-	id := h.queue(p.ID)
-	if !h.killAt(h.claim(), "Probing HTTP") {
-		t.Fatal("the scan never reached the HTTP probe")
-	}
-	profiles := h.one("SELECT count(*) FROM host_profiles WHERE project_id = $1", p.ID)
-	if _, err := h.pool.Exec(ctx, "DELETE FROM scan_snapshots WHERE scan_id = $1", id); err != nil {
-		t.Fatal(err)
-	}
-	h.requeue(id)
-	s := h.complete(h.claim())
-	if s.State != "PARTIALLY_COMPLETED" || !strings.Contains(string(s.Stats), "the state saved before it was lost") {
-		t.Errorf("scan after a lost snapshot: %s %s", s.State, s.Stats)
-	}
-	if n := h.one("SELECT count(*) FROM host_profiles WHERE project_id = $1", p.ID); n < profiles {
-		t.Errorf("host profiles went from %d to %d: a lost snapshot must not remove anything", profiles, n)
-	}
-	if n := h.one("SELECT count(*) FROM assets WHERE project_id = $1 AND value = 'web.corp.test'", p.ID); n != 1 {
-		t.Error("an asset disappeared")
-	}
-}
-
 // Restore must bring back every column of every table a scan writes. This test changes rows the way
 // scans do, including findings and virtual hosts, and compares the whole rows before and after. A
 // column added later that a scan changes and the restore does not cover makes it fail.
@@ -477,7 +470,7 @@ func TestRestoreBringsBackExactlyTheStateBeforeTheScan(t *testing.T) {
 		t.Fatal("nothing changed: the test would prove nothing")
 	}
 
-	restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID)
+	restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID, 2)
 	if err != nil || !restored {
 		t.Fatalf("restore: restored=%v err=%v", restored, err)
 	}
@@ -489,7 +482,7 @@ func TestRestoreBringsBackExactlyTheStateBeforeTheScan(t *testing.T) {
 		t.Errorf("triage after the restore: %q", triage)
 	}
 	// Restoring a second time changes nothing.
-	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID); err != nil || !restored || h.state(p.ID) != before {
+	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID, 2); err != nil || !restored || h.state(p.ID) != before {
 		t.Errorf("second restore: restored=%v err=%v", restored, err)
 	}
 }

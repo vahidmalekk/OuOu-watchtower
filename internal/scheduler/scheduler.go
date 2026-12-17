@@ -95,8 +95,20 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 		// The project goes back to the state before the scan, so that the next scan compares with a
 		// state that was reported, and reports what this one found. In a savepoint: a failure here
 		// must not undo the rest of this pass.
+		const gaveUp = "The worker running this scan stopped responding and the retry limit was reached."
 		if sp, err := tx.Begin(ctx); err == nil {
-			if err := scansnap.Abandon(ctx, sp, f.ID, f.ProjectID); err != nil {
+			lost, err := scansnap.Abandon(ctx, sp, f.ID, f.ProjectID)
+			text := gaveUp + " The project was put back to the state before the scan."
+			if err == nil && lost {
+				// Nothing could be put back: the scan and the project say so (scansnap.MarkLost).
+				text = gaveUp + " " + scansnap.LostText
+				err = scansnap.MarkLost(ctx, sp, f.ID, f.ProjectID)
+			}
+			if err == nil {
+				// After the restore, which removes the scan's events: the failure is an alert.
+				err = scansnap.RecordFailure(ctx, sp, f.ID, f.ProjectID, "FAILED", text)
+			}
+			if err != nil {
 				_ = sp.Rollback(ctx)
 				s.Log.Error("could not restore the state before a failed scan", "scan_id", f.ID.String(), "error", err.Error())
 			} else if err := sp.Commit(ctx); err != nil {

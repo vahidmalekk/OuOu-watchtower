@@ -840,6 +840,14 @@ components:
         tools_total: { type: integer }
         tools_done: { type: integer }
         current_step: { type: string }
+        error: { type: string, description: Why the scan failed or was cancelled; empty otherwise }
+        recovery:
+          type: string
+          enum: ["", restored, lost]
+          description: >
+            What happened when the scan was interrupted. Empty: it was not. restored: it started again
+            from the state saved before it. lost: that state was gone or incomplete; the scan failed and
+            the next scan of the project sets a new starting point
         started_at: { type: [string, "null"], format: date-time }
         finished_at: { type: [string, "null"], format: date-time }
     ChannelInput:

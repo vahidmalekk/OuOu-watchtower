@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -107,6 +108,10 @@ type scanDTO struct {
 	// Progress is the share of planned tool executions that have ended (0–100). It is derived
 	// from real execution state, never from elapsed time.
 	Progress int `json:"progress"`
+	// Recovery says what happened when the scan was interrupted: "" (it was not), "restored" (it
+	// started again from the state saved before it) or "lost" (that state was gone: the scan failed
+	// and the next scan of the project sets a new starting point).
+	Recovery string `json:"recovery"`
 }
 
 func progressOf(state string, done, total int32) int {
@@ -123,7 +128,7 @@ func progressOf(state string, done, total int32) int {
 }
 
 func toScanDTO(s db.ListScansRow) scanDTO {
-	return scanDTO{ID: s.ID, ProjectID: s.ProjectID, ProjectName: s.ProjectName, Trigger: s.Trigger, State: s.State, IsBaseline: s.IsBaseline,
+	return scanDTO{Recovery: s.Recovery, ID: s.ID, ProjectID: s.ProjectID, ProjectName: s.ProjectName, Trigger: s.Trigger, State: s.State, IsBaseline: s.IsBaseline,
 		Attempt: s.Attempt, CancelRequested: s.CancelRequested, CurrentStep: s.CurrentStep, Error: s.Error, Stats: rawOrEmpty(s.Stats),
 		CreatedAt: s.CreatedAt, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, ToolsTotal: s.ToolsTotal, ToolsDone: s.ToolsDone,
 		Progress: progressOf(s.State, s.ToolsDone, s.ToolsTotal)}
@@ -240,7 +245,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request, _ *Princi
 	dto := scanDTO{ID: scan.ID, ProjectID: scan.ProjectID, ProjectName: scan.ProjectName, Trigger: scan.Trigger, State: scan.State,
 		IsBaseline: scan.IsBaseline, Attempt: scan.Attempt, CancelRequested: scan.CancelRequested, CurrentStep: scan.CurrentStep, Error: scan.Error,
 		Stats: rawOrEmpty(scan.Stats), CreatedAt: scan.CreatedAt, StartedAt: scan.StartedAt, FinishedAt: scan.FinishedAt,
-		ToolsTotal: total, ToolsDone: done, Progress: progressOf(scan.State, done, total)}
+		ToolsTotal: total, ToolsDone: done, Progress: progressOf(scan.State, done, total), Recovery: scan.Recovery}
 	writeJSON(w, http.StatusOK, map[string]any{"scan": dto, "tool_executions": out, "server_time": time.Now().UTC()})
 }
 
@@ -258,8 +263,13 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request, p *Pri
 		s.internalError(w, r, "load scan", err)
 		return
 	}
-	n, err := s.q.CancelQueuedScan(ctx, id)
-	if err == nil && n == 0 {
+	// A queued scan is cancelled on the spot; one that has run before and waits to run again is
+	// put back to the state before it (scansnap.CancelQueued). A running scan is asked to stop.
+	var n int64
+	cancelled, err := scansnap.CancelQueued(ctx, s.pool, id)
+	if cancelled {
+		n = 1
+	} else if err == nil {
 		n, err = s.q.RequestScanCancel(ctx, id)
 	}
 	if err != nil {
@@ -899,7 +909,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, _ *Prin
 	}
 	var last *scanDTO
 	if l, err := s.q.LastFinishedScan(ctx, nil); err == nil {
-		last = &scanDTO{ID: l.ID, ProjectID: l.ProjectID, ProjectName: l.ProjectName, Trigger: l.Trigger, State: l.State, IsBaseline: l.IsBaseline,
+		last = &scanDTO{Recovery: l.Recovery, ID: l.ID, ProjectID: l.ProjectID, ProjectName: l.ProjectName, Trigger: l.Trigger, State: l.State, IsBaseline: l.IsBaseline,
 			CreatedAt: l.CreatedAt, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt, Error: l.Error, Stats: rawOrEmpty(l.Stats), Progress: 100}
 	}
 	var next *time.Time

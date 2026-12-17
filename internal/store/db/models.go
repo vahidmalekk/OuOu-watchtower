@@ -386,6 +386,7 @@ type Scan struct {
 	FinishedAt      *time.Time
 	SnapshotAt      *time.Time
 	SnapshotRows    *int32
+	Recovery        string
 }
 
 type ScanSnapshot struct {

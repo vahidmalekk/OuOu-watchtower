@@ -18,6 +18,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/config"
 	"github.com/watchtower-easm/watchtower/internal/ai"
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scheduler"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
@@ -205,7 +206,7 @@ func TestWorkerRunsCancelsAndHandsBack(t *testing.T) {
 	other := e.project("two")
 	stop1()
 	queued := e.queue(other)
-	if n, _ := e.q.CancelQueuedScan(ctx, queued); n != 1 {
+	if ok, err := scansnap.CancelQueued(ctx, e.pool, queued); !ok || err != nil {
 		t.Fatal("queued scan not cancelled")
 	}
 	if s := e.waitState(queued, time.Second, "CANCELLED"); s.StartedAt != nil {

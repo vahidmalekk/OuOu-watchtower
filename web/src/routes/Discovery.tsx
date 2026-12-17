@@ -295,7 +295,9 @@ export function ScanDetailPage() {
               </Alert>
             </div>
           )}
-          {scan.is_baseline && !active && <p className="mt-4 text-[0.8125rem] text-muted">This was the project&rsquo;s first scan: what it found is the baseline. Notifications are sent for changes found by later scans.</p>}
+          {scan.recovery === 'restored' && <p className="mt-4 text-[0.8125rem] text-muted">This scan was interrupted and started again from the state saved before it. It reports what an uninterrupted scan would have reported.</p>}
+          {scan.recovery === 'lost' && <div className="mt-4"><Alert tone="warning" title="The project has no starting point until its next scan">This scan could not go back to the state saved before it. The next scan of the project sets a new starting point and reports no changes; changes are reported again from the scan after that.</Alert></div>}
+          {scan.is_baseline && !active && <p className="mt-4 text-[0.8125rem] text-muted">This scan set the project&rsquo;s starting point: what it found is the baseline. Notifications are sent for changes found by later scans.</p>}
           <p className="mt-4 text-[0.8125rem]">
             <Link to="/projects/$id" params={{ id: scan.project_id }} className={linkCls}>Go to project</Link>
             <span className="mx-2 text-muted">·</span>

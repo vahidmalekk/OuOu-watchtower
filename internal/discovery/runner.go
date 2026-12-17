@@ -107,6 +107,9 @@ type Outcome struct {
 	State string
 	Error string
 	Stats map[string]any
+	// Recovery is set when a run that was to start again could not go back to the state saved
+	// before the scan (recoveryLost, recoveryUnrestored). Finalize acts on it.
+	Recovery string
 }
 
 type plan struct {
@@ -152,6 +155,7 @@ type run struct {
 	counters  map[string]int
 	events    map[string]int
 	warnings  []string
+	recovery  string // see Outcome.Recovery
 	threshold int32
 }
 
@@ -186,8 +190,13 @@ func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
 		counters: map[string]int{}, events: map[string]int{},
 		log: r.Log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())}
 	// Before anything is written: save the state this scan compares with, or, when this is not the
-	// scan's first run, put it back. See recover.go.
-	x.rewind(ctx)
+	// scan's first run, put it back. A scan that can do neither does not run. See recover.go.
+	x.project.ID = scan.ProjectID // for the event that reports the failure
+	if err := x.rewind(ctx); err != nil {
+		out := x.outcome(ctx, nil, err)
+		out.Recovery = x.recovery
+		return out
+	}
 	plans, err := x.prepare(ctx)
 	if err != nil {
 		x.log.Error("scan could not be prepared", "error", err.Error())
@@ -1665,11 +1674,53 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 	if n == 0 {
 		return false, nil
 	}
-	// The scan has ended: the state saved before it is no longer needed.
-	if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
-		return false, err
+	// The scan has ended. What becomes of the state saved before it depends on how.
+	switch out.Recovery {
+	case recoveryLost:
+		// Nothing could be put back. The scan and the project say so; see scansnap.MarkLost.
+		if err := scansnap.MarkLost(ctx, tx, scan.ID, scan.ProjectID); err != nil {
+			return false, err
+		}
+		if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
+			return false, err
+		}
+	case recoveryUnrestored:
+		// The run could not put the state back; this is the second try, in this transaction. An
+		// error leaves the scan running: Finalize is tried again, and after that the scheduler
+		// takes the scan over.
+		lost, err := scansnap.Abandon(ctx, tx, scan.ID, scan.ProjectID)
+		if err != nil {
+			return false, fmt.Errorf("put back the state before the scan: %w", err)
+		}
+		if lost {
+			out.Recovery = recoveryLost
+			if err := scansnap.MarkLost(ctx, tx, scan.ID, scan.ProjectID); err != nil {
+				return false, err
+			}
+		}
+		// The restore removed this scan's events, the one that reports its failure among them.
+		if err := scansnap.RecordFailure(ctx, tx, scan.ID, scan.ProjectID, out.State, out.Error); err != nil {
+			return false, err
+		}
+	default:
+		// Decisions people made about alerts and findings of an interrupted run go to the alerts
+		// and findings this run wrote in their place.
+		carried, err := scansnap.Reattach(ctx, tx, scan.ID, scan.ProjectID)
+		if err != nil {
+			return false, err
+		}
+		if carried != (scansnap.Carried{}) {
+			note, _ := json.Marshal(map[string]int{"closures_carried": carried.Closures, "closures_not_carried": carried.ClosuresDropped,
+				"triage_carried": carried.Triage, "triage_not_carried": carried.TriageDropped})
+			if _, err := tx.Exec(ctx, `UPDATE scans SET stats = stats || $2::jsonb WHERE id = $1`, scan.ID, note); err != nil {
+				return false, err
+			}
+		}
+		if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
+			return false, err
+		}
 	}
-	usable := out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED"
+	usable := (out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED") && out.Recovery == ""
 	if err := q.MarkProjectScanned(ctx, db.MarkProjectScannedParams{BaselineDone: usable, ID: scan.ProjectID}); err != nil {
 		return false, err
 	}
@@ -1734,6 +1785,12 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		var matched []db.ListEventsRow
 		for _, e := range events {
 			if e.Baseline && !project.NotifyBaseline {
+				continue
+			}
+			// A scan that could not go back to the state before it sends that it failed, and why.
+			// The changes its interrupted run stored are incomplete and were compared with a state
+			// that can no longer be vouched for: they stay on the scan's page and are not sent.
+			if out.Recovery == recoveryLost && e.Type != "SCAN_FAILED" {
 				continue
 			}
 			if !notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {

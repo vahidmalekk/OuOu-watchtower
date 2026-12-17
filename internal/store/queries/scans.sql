@@ -56,10 +56,6 @@ RETURNING id, project_id;
 -- name: RequestScanCancel :execrows
 UPDATE scans SET cancel_requested = true WHERE id = $1 AND state = 'RUNNING';
 
--- name: CancelQueuedScan :execrows
-UPDATE scans SET state = 'CANCELLED', finished_at = now(), error = 'Cancelled before it started.'
-WHERE id = $1 AND state = 'QUEUED';
-
 -- name: GetScan :one
 SELECT s.*, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1;
 
