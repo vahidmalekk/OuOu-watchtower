@@ -72,11 +72,24 @@ test('both channels were notified exactly once, with the real changes', async ()
 
   const got = (await sinkRequests(page)).filter((r) => r.body.includes('changes in Acme Lab'))
   expect(got.map((r) => r.path).sort()).toEqual(['/hooks/mattermost-lab-secret', '/telegram/bot123456789:LABlabLABlabLABlabLABlabLABlabLAB/sendMessage'])
+  const hostLines = ['New assets (1)', 'New subdomain staging.acme-lab.test', 'Assets no longer active (1)', 'vpn.acme-lab.test no longer exists in DNS', 'IP address changes (1)', 'api.acme-lab.test now resolves to 192.0.2.99 (was 192.0.2.20)']
+  const recordLines = ['DNS records added (1)', 'DNS records removed (1)']
   for (const r of got) {
-    for (const line of ['New assets (1)', 'New subdomain staging.acme-lab.test', 'Assets no longer active (1)', 'vpn.acme-lab.test no longer exists in DNS', 'IP address changes (1)', 'api.acme-lab.test now resolves to 192.0.2.99 (was 192.0.2.20)', 'DNS records added (1)', 'DNS records removed (1)']) {
-      expect(r.body, `${r.path} should mention: ${line}`).toContain(line)
-    }
     expect(r.body).not.toContain('SCAN_COMPLETED')
+    if (r.path.startsWith('/hooks/')) {
+      // Mattermost: everything in the one digest.
+      for (const line of [...hostLines, ...recordLines]) expect(r.body, `${r.path} should mention: ${line}`).toContain(line)
+      continue
+    }
+    // Telegram sends each host that changed as a message of its own (a card with report buttons,
+    // added after this test was written); the digest keeps the rest and says that the cards follow.
+    const digest = JSON.parse(r.body).text as string
+    for (const line of [...recordLines, '3 host(s) follow as separate messages']) expect(digest, `Telegram digest should mention: ${line}`).toContain(line)
+    const cards = (await sinkRequests(page)).filter((c) => c.path === r.path && c.body !== r.body).map((c) => JSON.parse(c.body).text as string)
+    const card = (host: string) => cards.find((t) => t.includes(`<code>${host}</code>`)) ?? ''
+    expect(card('staging.acme-lab.test'), 'card of the new subdomain').toContain('New subdomain')
+    expect(card('vpn.acme-lab.test'), 'card of the host that is gone').toContain('no longer exists in DNS')
+    expect(card('api.acme-lab.test'), 'card of the host whose address changed').toContain('now resolves to 192.0.2.99 (was 192.0.2.20)')
   }
 })
 
