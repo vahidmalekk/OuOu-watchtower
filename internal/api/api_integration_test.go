@@ -1088,6 +1088,13 @@ func TestProjectsScopeToolsCredentialsAndChannels(t *testing.T) {
 	admin.want(409, "POST", "/api/v1/assets/"+third+"/promote", nil) // already in scope
 	admin.want(409, "POST", "/api/v1/assets/"+ins("subdomain", "x.legacy-excluded.example.net", "excluded")+"/promote", nil)
 	admin.want(422, "POST", "/api/v1/assets/"+ins("ip_address", "198.51.100.77", "out_of_scope")+"/promote", nil)
+	// The name is a target already (added in the project form) while its asset is still out of scope:
+	// promoting it is not an error. It used to answer 500, because the duplicate ended the transaction.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO targets (id, project_id, type, value, include_subdomains) VALUES (gen_random_uuid(), $1, 'subdomain', 'dup.customer.hosting-provider.net', false)`, pid); err != nil {
+		t.Fatal(err)
+	}
+	e.pool.Exec(ctx, `UPDATE scans SET state='COMPLETED', finished_at=now() WHERE state IN ('QUEUED','RUNNING')`)
+	admin.want(200, "POST", "/api/v1/assets/"+ins("subdomain", "dup.customer.hosting-provider.net", "out_of_scope")+"/promote", nil)
 	admin.want(422, "POST", "/api/v1/assets/"+ins("subdomain", "co.uk", "out_of_scope")+"/promote", nil) // a public suffix can never be a target
 	admin.want(404, "POST", "/api/v1/assets/00000000-0000-7000-8000-000000000000/promote", nil)
 	// A second promotion while that scan is still queued adds the target but does not stack a scan.

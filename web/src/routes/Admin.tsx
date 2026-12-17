@@ -47,7 +47,7 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
   return (
     <Card
       title={tool.name}
-      description={<>{tool.module_name} · {tool.intrusiveness === 0 ? 'passive' : 'active (DNS queries)'} · {tool.license} licence</>}
+      description={<>{tool.module_name} · {['passive', 'active (DNS queries)', 'active (connects to the hosts)', 'active (vulnerability and service checks)'][tool.intrusiveness] ?? 'active'} · {tool.license} licence</>}
       actions={
         <div className="flex items-center gap-3">
           <StatusBadge status={tool.enabled ? 'active' : 'disabled'} label={tool.enabled ? 'Enabled' : 'Disabled'} />

@@ -244,9 +244,16 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 			open = append(open, c.h)
 		}
 	}
-	if asked := x.askedWildcards(ctx, p, open, m); len(asked) > 0 {
-		for i, c := range hits {
-			wild[i] = wild[i] || matchesAskedWildcard(c.h, c.f, asked)
+	asked, answered := x.askedWildcards(ctx, p, open, m)
+	for i, c := range hits {
+		switch {
+		case wild[i]:
+		case !answered && parentZone(c.h) != p.input:
+			// The question about the zone did not get through. Whether the name is real is then
+			// not known, and an unconfirmed name is not stored: the next scan asks again.
+			wild[i] = true
+		default:
+			wild[i] = matchesAskedWildcard(c.h, c.f, asked)
 		}
 	}
 
@@ -307,7 +314,9 @@ func matchesLocalWildcard(host string, f tools.Finding, local map[string]map[str
 // every zone that holds one of names (a guessed name that resolved and was not recognised as a
 // wildcard answer yet), two made-up names in that zone are looked up; what they resolve to is the
 // zone's wildcard answer. The domain itself is left out: the check at the start of the scan covers it.
-func (x *run) askedWildcards(ctx context.Context, p *plan, names []string, m *multi) map[string]map[string]bool {
+//
+// answered is false when the lookup did not complete; then nothing is known about any of the zones.
+func (x *run) askedWildcards(ctx context.Context, p *plan, names []string, m *multi) (zones map[string]map[string]bool, answered bool) {
 	seed := p.input
 	probe := map[string]string{} // made-up name -> its zone
 	var hosts []string
@@ -327,7 +336,7 @@ func (x *run) askedWildcards(ctx context.Context, p *plan, names []string, m *mu
 	}
 	out := map[string]map[string]bool{}
 	if len(hosts) == 0 {
-		return out
+		return out, true
 	}
 	state, res, _, _, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
 		return tools.DnsxExistInvocation(x.Cfg.BinDir, dir, hosts, tools.WithResolvers(x.cfg["dnsx"], x.authFor(seed)))
@@ -357,7 +366,7 @@ func (x *run) askedWildcards(ctx context.Context, p *plan, names []string, m *mu
 		x.count("wildcard_zones_asked", len(out))
 		x.mu.Unlock()
 	}
-	return out
+	return out, state == "COMPLETED"
 }
 
 // matchesAskedWildcard reports whether everything a name resolved to is the wildcard answer of the
@@ -416,7 +425,8 @@ func (x *run) runPermute(ctx context.Context, p *plan) {
 		return tools.AlterxInvocation(x.Cfg.BinDir, dir, input, cfg)
 	}, func(line []byte) bool {
 		h, ok := candidate(string(line), p.input, set)
-		if !ok || seen[h] {
+		// A name in the project's exclusions is never asked about, by any step.
+		if !ok || seen[h] || x.scope.ClassifyHost(h) != scope.InScope {
 			return false
 		}
 		seen[h] = true
@@ -540,7 +550,7 @@ func (x *run) runAIGuess(ctx context.Context, p *plan) {
 			continue
 		}
 		h, ok := candidate(line, p.input, set)
-		if !ok || seen[h] {
+		if !ok || seen[h] || x.scope.ClassifyHost(h) != scope.InScope { // excluded names are never asked about
 			refused++
 			continue
 		}

@@ -745,7 +745,7 @@ func (s *Server) handlePromoteAsset(w http.ResponseWriter, r *http.Request, p *P
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	q := s.q.WithTx(tx)
 	// Always "this name only": promoting one third-party hostname must not pull in everything beneath it.
-	if err := q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: a.ProjectID, Type: "subdomain", Value: t.Value, IncludeSubdomains: false}); err != nil && !isUniqueViolation(err) {
+	if _, err := q.InsertTargetIfAbsent(ctx, db.InsertTargetIfAbsentParams{ID: uuid.Must(uuid.NewV7()), ProjectID: a.ProjectID, Type: "subdomain", Value: t.Value, IncludeSubdomains: false}); err != nil {
 		s.internalError(w, r, "add target", err)
 		return
 	}

@@ -70,3 +70,29 @@ func TestGuessedNamesUnderAWildcardSubZoneAreDiscarded(t *testing.T) {
 		}
 	}
 }
+
+// A name in the project's exclusions is never asked about, also when a guessing step proposes it.
+func TestGuessedNamesInTheExclusionsAreNeverQueried(t *testing.T) {
+	h := newHarness(t)
+	p := h.project("ExclGuess", 1, 3, []string{"shop.test"}, []string{"dev.shop.test"}, nil)
+	testdb.Put(t, h.bin, "subfinder.jsonl", `{"host":"www.shop.test","input":"shop.test","sources":["crtsh"]}`+"\n")
+	testdb.Put(t, h.bin, "alterx.txt", "dev.shop.test\nold.dev.shop.test\nwww2.shop.test\n")
+	testdb.Put(t, h.bin, "records.jsonl", rec("shop.test", "a", "203.0.113.1")+rec("www.shop.test", "a", "203.0.113.2")+
+		rec("www2.shop.test", "a", "203.0.113.3")+rec("dev.shop.test", "a", "203.0.113.4")+rec("old.dev.shop.test", "a", "203.0.113.5"))
+	s := h.scan(p.ID)
+	if s.State != "COMPLETED" {
+		t.Fatalf("scan: %s %s", s.State, s.Stats)
+	}
+	for _, q := range strings.Fields(h.file("dnsx.queried")) {
+		if q == "old.dev.shop.test" {
+			t.Errorf("%s was asked about although dev.shop.test is excluded", q)
+		}
+	}
+	hosts := h.assets(p.ID, "subdomain")
+	if _, ok := hosts["old.dev.shop.test"]; ok {
+		t.Error("an excluded name proposed by alterx was stored")
+	}
+	if a, ok := hosts["www2.shop.test"]; !ok || a.Verification != "verified" {
+		t.Errorf("www2.shop.test: %+v", a)
+	}
+}

@@ -164,6 +164,9 @@ type Querier interface {
 	InsertProjectTool(ctx context.Context, arg InsertProjectToolParams) error
 	InsertScanDelivery(ctx context.Context, arg InsertScanDeliveryParams) (int64, error)
 	InsertTarget(ctx context.Context, arg InsertTargetParams) error
+	// For adding one target inside a transaction: a duplicate is not an error, and must not be one,
+	// because PostgreSQL ends a transaction at the first error in it.
+	InsertTargetIfAbsent(ctx context.Context, arg InsertTargetIfAbsentParams) (int64, error)
 	InsertTestDelivery(ctx context.Context, arg InsertTestDeliveryParams) (NotificationDelivery, error)
 	InsertToolExecution(ctx context.Context, arg InsertToolExecutionParams) error
 	InsertVulnerabilitySighting(ctx context.Context, arg InsertVulnerabilitySightingParams) error

@@ -47,6 +47,12 @@ DELETE FROM targets WHERE project_id = $1;
 -- name: InsertTarget :exec
 INSERT INTO targets (id, project_id, type, value, include_subdomains) VALUES ($1, $2, $3, $4, $5);
 
+-- name: InsertTargetIfAbsent :execrows
+-- For adding one target inside a transaction: a duplicate is not an error, and must not be one,
+-- because PostgreSQL ends a transaction at the first error in it.
+INSERT INTO targets (id, project_id, type, value, include_subdomains) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (project_id, type, value) DO NOTHING;
+
 -- name: ListTargets :many
 SELECT * FROM targets WHERE project_id = $1 ORDER BY type, value;
 

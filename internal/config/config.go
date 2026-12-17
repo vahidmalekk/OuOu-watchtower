@@ -289,8 +289,16 @@ func (c Config) Validate() error {
 	if c.Auth.Argon2MemoryKiB < 8*1024 || c.Auth.Argon2MemoryKiB > 1024*1024 {
 		bad("auth.argon2_memory_kib must be between 8192 and 1048576")
 	}
-	if c.Auth.Argon2Iterations < 1 || c.Auth.Argon2Parallelism < 1 {
-		bad("auth.argon2_iterations and argon2_parallelism must be at least 1")
+	// The upper limits are the ones the password check accepts: a hash made with more would be
+	// refused at every sign-in.
+	if c.Auth.Argon2Iterations < 1 || c.Auth.Argon2Iterations > 16 || c.Auth.Argon2Parallelism < 1 || c.Auth.Argon2Parallelism > 255 {
+		bad("auth.argon2_iterations must be between 1 and 16 and auth.argon2_parallelism between 1 and 255")
+	}
+	if c.Auth.AuthRatePerMinute < 1 {
+		bad("auth.auth_rate_per_minute must be at least 1 (0 would refuse every sign-in)")
+	}
+	if c.Auth.MaxAPITokensPerUser < 0 {
+		bad("auth.max_api_tokens_per_user must not be negative")
 	}
 	if c.Auth.MaxConcurrentHashes < 1 {
 		bad("auth.max_concurrent_hashes must be at least 1")
