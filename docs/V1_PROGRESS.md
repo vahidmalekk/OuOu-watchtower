@@ -19,13 +19,23 @@ Resume from here after an interruption. Started 2026-12-17 08:45 UTC.
   and performance reports. It worked from the archive of commit `8fd5b86`.
 - The 213 findings of the eight reviewers (`reports/reviewer-reports/` in that archive).
 
-## Done
+## Done (first session, closed 2026-12-17)
 
 | Commit | What | Evidence |
 |---|---|---|
-| `d01b268` | Blockers 1 and 2: lost or incomplete saved state fails the scan and resets the starting point; state that cannot be saved stops the scan before it starts; a refused restore changes nothing and is retried; saved state is durable (migration 0023); sources and relationships restored; closures and triage carried over a restart; cancel of a requeued scan restores; scheduler-failed scan leaves an alert | `tmp/evidence/red/01..03`, `green/01` |
-| `87e6d96` | Blocker 5: CSV export refused over the limit, broken download on a failure part-way, audit after the fact with row counts. Blocker 3: strict upgrade test (`internal/migrate/upgrade_test.go`, `scripts/validate-upgrade.sh`). Blocker 4 (part): executable bits | `red/04`, `green/04`, `green/05` |
-| (next commit) | Second pass over recovery, from the re-check: ownership of a scan by worker and attempt; advisory lock instead of the scan row lock while saving state (lease renewal was blocked); scheduler fallback when a restore fails; a cancel request survives the loss of the worker; a hand-back from before the upgrade is noticed; Finalize bounded and lease renewed between retries | `red/06`, `green/06` |
+| `d01b268` | Blockers 1 and 2: lost or incomplete saved state fails the scan and resets the starting point; state that cannot be saved stops the scan before it starts; a refused restore changes nothing and is retried; saved state is durable (migration 0023); sources and relationships restored; closures and triage carried over a restart; cancel of a requeued scan restores; scheduler-failed scan leaves an alert | `red/01..03`, `green/01` |
+| `87e6d96` | Blocker 5 (CSV export), blocker 3 (strict upgrade test), executable bits | `red/04`, `green/04`, `green/05` |
+| `2109e96` | Recovery second pass: ownership by attempt, advisory lock, scheduler fallback, cancel survives a lost worker, pre-upgrade hand-back, bounded Finalize | `red/06`, `green/06` |
+| `5a23ec2` | Executable bits restored (dropped by mistake in `2109e96`) | `git ls-files -s scripts` |
+| `f0ed887` | Scope: httpx/Nuclei deny excluded and internal addresses; only hosts resolved in this scan are probed; excluded name servers unused; brute force skips excluded names; no guessing after a failed wildcard check | `red/07`, `red/08`, `green/07`, `green/08`, `tools/httpx-nuclei-help.txt` |
+| `5c9d515` | Findings resolved only by checks that could have found them; hosts that just stopped answering skipped | `red/09`, `green/09` |
+| `d269d5d` | Incomplete DNS answers keep stored addresses; address-change wording; verification after records; events written although the scan stops; test database 1 GB | `red/10`, `green/10` |
+| `48365ce` | Panic recovery in scans, step goroutines and worker loops; reserved ranges in the outbound policy | `red/11`, `red/12`, `green/11`, `green/12` |
+
+| `71c5525` | Final P0 review finding C-1: migration 0023 invalidates states saved before it | `red/14`, `green/14` |
+
+Final checks of the session are in `tmp/evidence/final/` and summarised in
+`docs/REMAINING_FINDINGS.md`.
 
 ## The re-check of all 213 findings
 
@@ -51,6 +61,7 @@ remained, or a test was missing.
 ## Work queue, in order (tick off here)
 
 1. [x] Recovery second pass (N1, N2, N4-N6 of report 01; W-17, W-18 of report 04; DB-07).
+   [x] Part of 2-4 done in this session (see the table above); what is left is in docs/REMAINING_FINDINGS.md.
 2. [ ] Scope safety in the pipeline: PL-04 + N1 (httpx deny list always, excluded ranges in it,
        Nuclei redirect and local-network options: verify flags on the pinned binaries), PL-03
        (addresses confirmed in this scan), N2 (name servers in excluded ranges), PL-05 brute force,

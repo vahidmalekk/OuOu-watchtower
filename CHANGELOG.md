@@ -4,7 +4,42 @@ There are no releases yet. Until the first one this file lists what changed on `
 running an installation needs to know when they update. The full history, with what was verified
 and what was not, is in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
-## Unreleased — engineering review of 2026-12-17
+## Unreleased — v1.0 hardening, first session (2026-12-17)
+
+Schema version 23 (migration 0023). Take a backup before updating.
+
+### Changed behaviour
+
+- **A scan that cannot vouch for the project's state does not produce a result.** When a scan is
+  interrupted and the state saved before it is gone or incomplete, the scan fails, changes nothing
+  more, sends only that it failed, and the project's next scan sets a new starting point (it reports
+  no changes). The scan's page and the API show this (`recovery`: `restored` or `lost`). A scan that
+  cannot save the state before it does not start.
+- **Decisions people made survive a restart.** An alert closed, or a finding triaged, while an
+  interrupted scan waited to run again is carried over to the alert or finding the next run writes.
+- **Cancelling a scan that waits to run again** puts the project back to the state before it.
+- **Exports are complete or visibly failed.** More than 50,000 matching assets: the export is
+  refused with the number. A failure part-way ends the download as broken. The audit log records the
+  outcome and the number of rows after the export has ended.
+- **Probes never contact an excluded or internal address**, also through a redirect or a fresh DNS
+  answer (httpx and Nuclei enforce it). A host that did not resolve in a scan is not probed on its
+  old address. A name server in the exclusions is not used. Guessing steps do not run when the
+  wildcard check failed.
+- **A finding is resolved only by checks that could have found it** (severity, template and address
+  covered), and not while its host is not answering.
+- Address changes read "also resolves to …" and "no longer resolves to …".
+- Notifications and AI requests refuse reserved address ranges (documentation, 6to4, Teredo, …).
+
+### Fixed
+
+- A scan that ran again after an interruption counted every source twice.
+- A run whose lease had expired could end or hand back the run of the same scan that took over.
+- Saving a large project's state blocked lease renewal, so such scans were given up for ever.
+- A cancel asked for while the scan's worker was gone was lost; the scan ran again in full.
+- An incomplete DNS answer erased the host's stored addresses.
+- A panic in a scan or a background job ended the whole worker.
+
+## Engineering review of 2026-12-17 (branch review/overnight-2026-12-17)
 
 Schema version 22 (migrations 0020 to 0022). Migrations only go forward: take a backup before
 updating (`scripts/backup.sh`).
