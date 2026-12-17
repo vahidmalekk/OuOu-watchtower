@@ -31,12 +31,17 @@ SET triage = sqlc.arg(triage), triage_note = sqlc.arg(note), triage_by = sqlc.na
 WHERE id = sqlc.arg(id);
 
 -- name: MissVulnerabilities :many
--- Open findings on the hosts that were just checked, which this scan did not report again.
+-- Open findings on the hosts that were just checked, which this scan did not report again. Only
+-- findings the check could have found count: at an address it was given (endpoints; NULL: any), of
+-- a severity it looked for (severities; NULL: any), from a template it ran (not excluded_ids).
 UPDATE vulnerabilities SET misses = misses + 1
 WHERE project_id = sqlc.arg(project_id) AND status = 'open' AND asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
   AND last_scan_id IS DISTINCT FROM sqlc.arg(scan_id)::uuid
   -- Each checker only speaks for its own findings: the service scan's are named "nmap/…".
   AND (template_id LIKE 'nmap/%') = sqlc.arg(from_service_scan)::bool
+  AND (sqlc.narg(endpoints)::text[] IS NULL OR endpoint = ANY(sqlc.narg(endpoints)::text[]))
+  AND (sqlc.narg(severities)::text[] IS NULL OR severity = ANY(sqlc.narg(severities)::text[]))
+  AND NOT (template_id = ANY(COALESCE(sqlc.narg(excluded_ids)::text[], '{}')))
 RETURNING id, asset_id, template_id, name, severity, matched_at, misses, generation;
 
 -- name: ResolveVulnerability :exec

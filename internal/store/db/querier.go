@@ -244,7 +244,9 @@ type Querier interface {
 	// A host that answered before did not answer in this scan. What is stored about its last answer
 	// stays as it is until enough scans in a row have gone without one.
 	MissHostHTTP(ctx context.Context, assetID uuid.UUID) error
-	// Open findings on the hosts that were just checked, which this scan did not report again.
+	// Open findings on the hosts that were just checked, which this scan did not report again. Only
+	// findings the check could have found count: at an address it was given (endpoints; NULL: any), of
+	// a severity it looked for (severities; NULL: any), from a template it ran (not excluded_ids).
 	MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error)
 	NextScheduledScan(ctx context.Context) (time.Time, error)
 	NucleiTemplateFacets(ctx context.Context) ([]NucleiTemplateFacetsRow, error)

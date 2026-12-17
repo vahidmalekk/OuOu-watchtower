@@ -445,6 +445,9 @@ WHERE project_id = $1 AND status = 'open' AND asset_id = ANY($2::uuid[])
   AND last_scan_id IS DISTINCT FROM $3::uuid
   -- Each checker only speaks for its own findings: the service scan's are named "nmap/…".
   AND (template_id LIKE 'nmap/%') = $4::bool
+  AND ($5::text[] IS NULL OR endpoint = ANY($5::text[]))
+  AND ($6::text[] IS NULL OR severity = ANY($6::text[]))
+  AND NOT (template_id = ANY(COALESCE($7::text[], '{}')))
 RETURNING id, asset_id, template_id, name, severity, matched_at, misses, generation
 `
 
@@ -453,6 +456,9 @@ type MissVulnerabilitiesParams struct {
 	AssetIds        []uuid.UUID
 	ScanID          uuid.UUID
 	FromServiceScan bool
+	Endpoints       []string
+	Severities      []string
+	ExcludedIds     []string
 }
 
 type MissVulnerabilitiesRow struct {
@@ -466,13 +472,18 @@ type MissVulnerabilitiesRow struct {
 	Generation int32
 }
 
-// Open findings on the hosts that were just checked, which this scan did not report again.
+// Open findings on the hosts that were just checked, which this scan did not report again. Only
+// findings the check could have found count: at an address it was given (endpoints; NULL: any), of
+// a severity it looked for (severities; NULL: any), from a template it ran (not excluded_ids).
 func (q *Queries) MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error) {
 	rows, err := q.db.Query(ctx, missVulnerabilities,
 		arg.ProjectID,
 		arg.AssetIds,
 		arg.ScanID,
 		arg.FromServiceScan,
+		arg.Endpoints,
+		arg.Severities,
+		arg.ExcludedIds,
 	)
 	if err != nil {
 		return nil, err

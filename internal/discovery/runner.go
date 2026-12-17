@@ -159,6 +159,9 @@ type run struct {
 	// wildcardUnknown: the question whether the domains answer for any name did not get through.
 	// Nothing then tells a real name from a wildcard's answer, so no step guesses names.
 	wildcardUnknown bool
+	// httpBlackout: no host answered the HTTP probe although some did before. That is taken for a
+	// fault of the probe; what the hosts answered last stays, and no host is checked against it.
+	httpBlackout bool
 	// resolvedNow holds the hosts whose addresses were looked up in this scan. Only these are
 	// probed: the address a host had in an earlier scan may belong to someone else by now.
 	resolvedNow map[uuid.UUID]bool
@@ -3545,6 +3548,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 	}
 	if !anyUp && wasUp {
 		x.warn("no host answered HTTP although some did before; treated as a probe failure, nothing was changed")
+		x.httpBlackout = true
 		return
 	}
 	for _, r := range rows {
@@ -3895,11 +3899,19 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 	var ids []uuid.UUID
 	for _, r := range rows {
 		switch target, isAlias := aliasOf[r.ID]; {
+		case x.httpBlackout:
+			skipped["no host answered the HTTP probe in this scan"] = append(skipped["no host answered the HTTP probe in this scan"], r.ID)
+			continue
 		case r.HttpCheckedAt == nil:
 			skipped["not probed for HTTP yet"] = append(skipped["not probed for HTTP yet"], r.ID)
 			continue
 		case r.HttpUp == nil || !*r.HttpUp:
 			skipped["does not answer HTTP"] = append(skipped["does not answer HTTP"], r.ID)
+			continue
+		case r.HttpMisses > 0:
+			// It did not answer in the latest probe, and is not yet counted as down (repeated-miss
+			// rule). Checking it would find nothing and count its findings as no longer there.
+			skipped["did not answer HTTP in the latest probe"] = append(skipped["did not answer HTTP in the latest probe"], r.ID)
 			continue
 		case isAlias && r.CdnName == "":
 			reason := "alias of " + truncate(target, 120) + ", which is outside the project's scope (third-party hosting)"
@@ -4039,7 +4051,14 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 		x.warn("%d finding(s) were reported but could not be stored; no finding is counted as no longer reported in this scan", x.counters["findings_not_stored"])
 		return
 	}
-	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false})
+	// The findings this check could have reported: at the addresses it was given (or recorded per
+	// host), of the severities and from the templates the policy selected.
+	endpoints := append([]string{}, targets...)
+	for _, r := range byHost {
+		endpoints = append(endpoints, r.Value)
+	}
+	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false,
+		Endpoints: endpoints, Severities: policy.Severities, ExcludedIds: policy.ExcludeIDs})
 	if err != nil {
 		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())
 		return
