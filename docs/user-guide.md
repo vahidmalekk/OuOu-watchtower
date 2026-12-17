@@ -38,13 +38,22 @@ ship inside the worker image; nothing is installed by hand.
     sent: up to 200 known host names of that domain, nothing else. Untick it in a project (or
     disable it here) if host names must not go to the AI provider during scans. Hosts it finds are
     listed as "found by ai-subdomains" with the provider's name.
+- **Subdomain Center** asks the public service of that name for the subdomains it knows of a
+  domain. It sends the domain name and nothing else. It is **off unless you tick it in a project**:
+  the adapter expects a JSON list of names, as the service is used elsewhere, and has not yet been
+  tried against the real service. If its step fails, the scan
+  continues with the other sources. The address is `worker.subdomaincenter_url`.
 - **TLD brute force** looks for a project's root domains under other endings: for `example.com` it
   asks DNS whether `example.net`, `example.org`, `example.co.uk` and so on are registered (they have
   name servers, while a made-up name under the same ending has none). It is **off unless you tick it
-  in a project**, because of what it does with a hit: **a found domain that shares a name server
-  with a root domain of the project is added to that project as a root domain automatically** and is
-  scanned with every tool the project ticked, starting in the scan that finds it. The project form
-  says so when you tick it.
+  in a project**, because of what it does with a hit: **a found domain that is on exactly the same
+  name servers as a root domain you entered is added to that project as a root domain
+  automatically** and is scanned with every tool the project ticked, starting in the scan that
+  finds it. The project form says so when you tick it.
+  - "The same name servers" means the whole set, compared with domains a person put into the
+    project; a domain this step added itself is never the reason for adding another. Name servers
+    that registrars and parking services give to everyone (for example those of large registrars)
+    never count as yours. So a domain you own that is hosted elsewhere is not added: add it by hand.
   - Found domains on other name servers are named in the step's result and not added: in a real run
     for one name, 20 other domains were registered and only 2 of them were on the owner's name
     servers; the rest were parked or belonged to other companies. "Add only domains on the project's
@@ -464,6 +473,20 @@ behind a CDN at the previous scan and still is, different A or AAAA records rais
 and no message; the Assets page still shows the current addresses. A host that moves onto a CDN, or
 off one (its own server becomes reachable directly), is reported as before.
 
+**A closed port or a site that stopped answering is reported after repeated misses.** One scan in
+which a port is not found, or a site does not answer, proves little: the host may have been busy or
+the path to it interrupted. The closure is reported when the same thing was seen in as many scans
+in a row as the project's "Inactive after" setting says (3 unless you changed it), the rule that
+already held for a name that stops resolving. Until then the port stays in the host's list. Set
+"Inactive after" to 1 in a project to be told at the first miss. A port that opens, and a site that
+starts answering, are reported at once.
+
+**A scan that was interrupted repeats cleanly.** When a worker stops in the middle of a scan
+(a restart, an update, a crash), the scan runs again from the beginning, from the state the project
+had before it. It reports what an uninterrupted scan would have reported, once. Alerts that the
+interrupted run had already raised are written again by the new run; if you had closed one of them
+in between, it is open again.
+
 In projects that permit vulnerability checks:
 
 - A **new subdomain** is announced together with its Nuclei report — every finding on it, whatever its
@@ -539,6 +562,7 @@ memory per container. A worker derives its scan slots from its own CPU and memor
 
 **Back up both volumes together**: `pgdata` (database) and `secrets` (database passwords and the master
 key). Without the master key the stored API keys and notification secrets cannot be decrypted.
+[`operations.md`](operations.md) has the procedure for backup, restore, upgrade and the usual faults.
 
 ### Worker usage limits (Workers page)
 

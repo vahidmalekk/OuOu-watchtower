@@ -86,8 +86,8 @@ server { listen 80 default_server; server_name _; root /srv/site; }
 server { listen 80; server_name secret-admin.YOURDOMAIN; root /srv/hidden; }
 server { listen 8080; server_name _; root /srv/staging; }
 EOF
-# Put your real domain into the file (replace mybench.xyz with it):
-sed -i "s/YOURDOMAIN/mybench.xyz/" nginx.conf
+# Put your real domain into the file (replace bench.example with it):
+sed -i "s/YOURDOMAIN/bench.example/" nginx.conf
 ```
 
 ### 1.5 Services
@@ -140,7 +140,7 @@ docker start bench-web
 | I-1 | Open the interface with `http://`. | Sent to `https://`. A certificate warning once is normal with the built-in certificate. |
 | I-2 | Enter a wrong password 10 times, then the right one. | Login is refused for a while (at most 15 minutes). Audit Logs shows the failed logins. |
 | I-3 | Create a viewer and an operator. Try the admin pages and starting a scan as each. | Viewer: reads only. Operator: starts scans and manages notifications, cannot open AI Providers, API Credentials or Audit Logs. |
-| I-4 | Open **Tools**. | 15 tools, each **Installed** with a version. |
+| I-4 | Open **Tools**. | Every tool is listed; each that is a program shows **Installed** with a version. |
 | I-5 | From outside: `nmap -Pn -p 22,80,443,5432,8080,8443,8090 WT_IP` | Only the web interface ports (and SSH) are open. 5432 and 8090 are closed or filtered. |
 | I-6 | Try to create a project with `co.uk`, `10.0.0.0/8`, `127.0.0.1`, `example.com; rm -rf /`. | Each is refused with a clear message. |
 

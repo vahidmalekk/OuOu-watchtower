@@ -36,13 +36,34 @@ what is done, what is running, and what comes next. It is updated as the work go
 
 ## Findings and fixes
 
-(filled in as the work proceeds — see `docs/FULL_ENGINEERING_REVIEW.md` for the final table)
+The final tables are in `docs/FULL_ENGINEERING_REVIEW.md` (issues, coverage, documents),
+`docs/TEST_REPORT.md`, `docs/PERFORMANCE_REPORT.md` and `docs/PRODUCTION_READINESS.md`.
+
+State at 12-17 00:45 UTC:
+
+- 19 commits on the branch on top of `6c72eb9`; the working tree is clean apart from `tmp/`.
+- 213 findings in code and deployment; 38 fixed in full, 9 in part; the rest listed as open.
+- Full Go suite at the last code commit (`c018f88`): 17 packages, 206 tests, all pass. Type check
+  and production build of the front end pass. Migrations 0020-0022 applied to a copy with data.
+- Second pass over the changes done; what it found is in section 9 of the review.
 
 ## Blocked or skipped
 
-- 12-16: pushing the false-positive fix to GitHub was blocked by the session's permission check twice.
-  The fix is committed on the review branch (da4d6a1) and is running on the live server from its
-  working tree; it is not on GitHub.
+- Pushing the false-positive fix to GitHub: refused by the session's permission check. The fix is
+  commit da4d6a1 on this branch and runs on the live server from its working tree; it is not on
+  GitHub.
+- Benchmark at 10,000 and 100,000 hosts, the browser suite and the lab test: deferred, because a
+  scan was running on the host during the whole review.
+- `govulncheck`: the vulnerability database answered 403 from this host.
+- Subdomain Center against the real service: the request was refused by the permission check.
+- Writing files on the reviewer's own machine was refused; all edits were made in this checkout.
+
+## What comes next
+
+1. When no scan is running: `WATCHTOWER_BENCH_SIZES=1000,10000,100000 sh scripts/bench.sh baseline`,
+   then the index work in `docs/PERFORMANCE_REPORT.md`, measured before and after.
+2. The open P1 and P2 findings of the review, section 4.
+3. The owner's decisions, section 10 of the review.
 
 ## Added by the owner during the review (12-17)
 
