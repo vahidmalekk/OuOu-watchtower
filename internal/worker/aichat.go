@@ -48,7 +48,7 @@ func (w *Worker) aiChatLoop(ctx context.Context) {
 				go func() {
 					defer wg.Done()
 					defer func() { <-slots }()
-					w.aiChatOne(ctx, m)
+					w.safely("an assistant answer", func() bool { w.aiChatOne(ctx, m); return true })
 				}()
 			}
 		}

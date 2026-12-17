@@ -128,6 +128,8 @@ type Form = {
   status: string
   targets: string
   includeSubdomains: boolean
+  /** Subdomain targets stored as "the name only" (added with "Scan this"); they keep that on save. */
+  nameOnly: string[]
   exclusions: string
   tools: Record<string, boolean>
   ownPolicy: boolean
@@ -190,6 +192,11 @@ const toolKind = ['passive', 'dns', 'active', 'vulnerability checks']
 
 function toForm(p: Project | undefined, meta: Meta): Form {
   const tools: Record<string, boolean> = {}
+  // "Include subdomains" is stored per target. A name added with "Scan this" covers only itself, and
+  // one tick-box for the whole list must not change that: such targets are remembered here and keep
+  // their setting when the form is saved. The tick-box applies to all other subdomain targets.
+  const subTargets = p?.targets.filter((t) => t.type === 'subdomain') ?? []
+  const nameOnly = subTargets.filter((t) => !t.include_subdomains).map((t) => t.value.toLowerCase())
   // A tool the project is not yet permitted to run starts unticked; ticking it grants the permission.
   const level = p?.max_intrusiveness ?? 1
   for (const t of meta.tools) tools[t.id] = t.intrusiveness <= level && (p ? (p.tools[t.id] ?? t.default_enabled) : t.default_enabled)
@@ -209,7 +216,8 @@ function toForm(p: Project | undefined, meta: Meta): Form {
     timezone: p?.timezone ?? 'UTC',
     status: p?.status ?? 'active',
     targets: p?.targets.map((t) => t.value).join('\n') ?? '',
-    includeSubdomains: p ? p.targets.filter((t) => t.type === 'subdomain').every((t) => t.include_subdomains) : true,
+    includeSubdomains: subTargets.length === 0 || nameOnly.length < subTargets.length,
+    nameOnly,
     exclusions: p?.exclusions.join('\n') ?? '',
     tools,
     schedule: preset,
@@ -293,7 +301,7 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
     scan_interval_seconds: intervalSeconds(f),
     inactive_after_misses: Number(f.misses),
     notify_baseline: f.notifyBaseline,
-    targets: lines(f.targets).map((value) => ({ value, include_subdomains: f.includeSubdomains })),
+    targets: lines(f.targets).map((value) => ({ value, include_subdomains: f.includeSubdomains && !f.nameOnly.includes(value.toLowerCase().replace(/\.$/, '')) })),
     exclusions: lines(f.exclusions),
     tools: f.tools,
     vuln_policy: f.ownPolicy && f.tools.nuclei ? { severities: Object.entries(f.polSeverities).filter(([, on]) => on).map(([k]) => k), include_tags: lines(f.polInclude), exclude_tags: lines(f.polExclude), exclude_templates: lines(f.polDisabled) } : null,
@@ -453,6 +461,13 @@ function Wizard({ meta, project }: { meta: Meta; project?: Project }) {
                 </label>
                 <CheckField label="Include subdomains of subdomain targets" checked={f.includeSubdomains} onChange={(e) => set('includeSubdomains', e.target.checked)} />
               </div>
+              {f.includeSubdomains && f.nameOnly.some((n) => lines(f.targets).some((v) => v.toLowerCase().replace(/\.$/, '') === n)) && (
+                <p className="text-[0.8125rem] text-muted">
+                  Kept as the name only, without what is beneath it (added with &ldquo;Scan this&rdquo;):{' '}
+                  <span className="font-mono text-text">{f.nameOnly.filter((n) => lines(f.targets).some((v) => v.toLowerCase().replace(/\.$/, '') === n)).join(', ')}</span>. To include the names beneath one of them, remove it
+                  from the list, save, and add it again.
+                </p>
+              )}
               <div className="rounded-md border border-border p-4">
                 <TextAreaField
                   label="Exclusions"

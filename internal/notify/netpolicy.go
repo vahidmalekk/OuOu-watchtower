@@ -50,6 +50,19 @@ func ParseAllow(s string) ([]netip.Prefix, error) {
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
+// reserved are further ranges no notification or AI request may reach: "this network", IETF
+// protocol assignments, documentation and benchmark ranges, the reserved space above 240.0.0.0
+// (with the broadcast address), the deprecated site-local IPv6 range, and IPv6 ranges that carry an
+// IPv4 address inside (6to4, Teredo, IPv4-compatible, local-use NAT64), through which an internal
+// IPv4 address could be reached.
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("fec0::/10"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("::/96"),
+}
+
 // Permitted reports whether a connection to addr is allowed.
 func (p *Policy) Permitted(addr netip.Addr) error {
 	addr = addr.Unmap().WithZone("")
@@ -73,6 +86,11 @@ func (p *Policy) Permitted(addr netip.Addr) error {
 		return &BlockedError{"carrier-grade NAT address"}
 	case nat64.Contains(addr):
 		return &BlockedError{"NAT64 address"}
+	}
+	for _, r := range reserved {
+		if r.Contains(addr) {
+			return &BlockedError{"reserved address range " + r.String()}
+		}
 	}
 	return nil
 }

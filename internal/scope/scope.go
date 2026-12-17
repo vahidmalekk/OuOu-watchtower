@@ -395,6 +395,19 @@ func (s *Scope) Addresses(limit int) (single, ranged []string, truncated bool, i
 	return single, ranged, false, ipv6
 }
 
+// ExcludedNetworks returns the excluded addresses and ranges, for programs that enforce a deny
+// list themselves.
+func (s *Scope) ExcludedNetworks() []string {
+	out := make([]string, 0, len(s.exAddrs)+len(s.exPrefix))
+	for _, a := range s.exAddrs {
+		out = append(out, a.String())
+	}
+	for _, p := range s.exPrefix {
+		out = append(out, p.String())
+	}
+	return out
+}
+
 // Seeds returns the domains that subdomain enumeration may start from.
 func (s *Scope) Seeds() []string {
 	var out []string

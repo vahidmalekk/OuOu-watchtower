@@ -29,8 +29,28 @@ func DSN(c config.Database, user, password string) string {
 	return u.String()
 }
 
+// APISession are the session settings of the API server's connections. The API has a small pool and
+// answers people: a statement that runs for most of a minute (a deep page of a large list, a wide
+// search) would hold a connection long after its request was given up, and ten of them would leave
+// none for signing in or for the readiness check. So a statement is ended by the database after 25
+// seconds, a little before the server's own write timeout, and a transaction left open is ended too.
+var APISession = map[string]string{
+	"application_name":                    "watchtower-api",
+	"statement_timeout":                   "25000",
+	"idle_in_transaction_session_timeout": "60000",
+}
+
+// WorkerSession are the session settings of a worker's connections. A worker's statements are
+// allowed to take their time (restoring the state before a scan of a large project is one
+// statement per table), but a transaction that is left open for minutes is a fault.
+var WorkerSession = map[string]string{
+	"application_name":                    "watchtower-worker",
+	"idle_in_transaction_session_timeout": "300000",
+}
+
 // Open creates a bounded pool and waits (up to wait) for the database to accept connections.
-func Open(ctx context.Context, dsn string, c config.Database, wait time.Duration) (*pgxpool.Pool, error) {
+// session holds PostgreSQL settings for every connection of the pool (APISession, WorkerSession).
+func Open(ctx context.Context, dsn string, c config.Database, wait time.Duration, session map[string]string) (*pgxpool.Pool, error) {
 	pc, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse database configuration: invalid connection settings")
@@ -42,6 +62,9 @@ func Open(ctx context.Context, dsn string, c config.Database, wait time.Duration
 	pc.HealthCheckPeriod = 30 * time.Second
 	pc.ConnConfig.RuntimeParams["application_name"] = "watchtower"
 	pc.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	for k, v := range session {
+		pc.ConnConfig.RuntimeParams[k] = v
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return nil, fmt.Errorf("create database pool: %w", err)

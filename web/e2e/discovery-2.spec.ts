@@ -41,7 +41,7 @@ test('second scan detects the new subdomain, the moved address and the vanished 
   await page.goto('/assets?type=subdomain&status=inactive')
   const table = page.getByRole('region', { name: 'Assets table' })
   await expect(table.getByRole('button', { name: 'vpn.acme-lab.test', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await table.getByRole('button', { name: 'vpn.acme-lab.test' }).click()
   const detail = page.getByRole('dialog', { name: 'vpn.acme-lab.test' })
   await expect(detail.getByText('Inactive').first()).toBeVisible()
@@ -55,7 +55,14 @@ test('both channels were notified exactly once, with the real changes', async ()
   await page.goto('/notifications')
   const history = page.getByRole('region', { name: 'Delivery history table' })
   await expect(history.getByText(/\d+ changes in Acme Lab/)).toHaveCount(2, { timeout: 30_000 })
-  await expect(history.getByText('Delivered')).toHaveCount(4, { timeout: 30_000 }) // 2 tests + 2 scan digests
+  // Every message was delivered: the two test messages, the two scan digests counted above, and the
+  // Telegram channel's card for each new subdomain (one message per host, a feature added after
+  // this test was written, so the total is no longer a fixed four).
+  await expect.poll(async () => {
+    const rows = (await history.getByRole('row').count()) - 1
+    const delivered = await history.getByText('Delivered', { exact: true }).count()
+    return rows >= 4 && delivered === rows
+  }, { message: 'every row of the delivery history says Delivered', timeout: 30_000 }).toBe(true)
   await history.getByRole('button', { name: /Show the message sent to SecOps Mattermost/ }).first().click()
   const msg = page.getByRole('dialog', { name: 'Message' })
   await expect(msg).toContainText('WATCHTOWER | 5 changes in Acme Lab')
@@ -65,11 +72,24 @@ test('both channels were notified exactly once, with the real changes', async ()
 
   const got = (await sinkRequests(page)).filter((r) => r.body.includes('changes in Acme Lab'))
   expect(got.map((r) => r.path).sort()).toEqual(['/hooks/mattermost-lab-secret', '/telegram/bot123456789:LABlabLABlabLABlabLABlabLABlabLAB/sendMessage'])
+  const hostLines = ['New assets (1)', 'New subdomain staging.acme-lab.test', 'Assets no longer active (1)', 'vpn.acme-lab.test no longer exists in DNS', 'IP address changes (1)', 'api.acme-lab.test now resolves to 192.0.2.99 (was 192.0.2.20)']
+  const recordLines = ['DNS records added (1)', 'DNS records removed (1)']
   for (const r of got) {
-    for (const line of ['New assets (1)', 'New subdomain staging.acme-lab.test', 'Assets no longer active (1)', 'vpn.acme-lab.test no longer exists in DNS', 'IP address changes (1)', 'api.acme-lab.test now resolves to 192.0.2.99 (was 192.0.2.20)', 'DNS records added (1)', 'DNS records removed (1)']) {
-      expect(r.body, `${r.path} should mention: ${line}`).toContain(line)
-    }
     expect(r.body).not.toContain('SCAN_COMPLETED')
+    if (r.path.startsWith('/hooks/')) {
+      // Mattermost: everything in the one digest.
+      for (const line of [...hostLines, ...recordLines]) expect(r.body, `${r.path} should mention: ${line}`).toContain(line)
+      continue
+    }
+    // Telegram sends each host that changed as a message of its own (a card with report buttons,
+    // added after this test was written); the digest keeps the rest and says that the cards follow.
+    const digest = JSON.parse(r.body).text as string
+    for (const line of [...recordLines, '3 host(s) follow as separate messages']) expect(digest, `Telegram digest should mention: ${line}`).toContain(line)
+    const cards = (await sinkRequests(page)).filter((c) => c.path === r.path && c.body !== r.body).map((c) => JSON.parse(c.body).text as string)
+    const card = (host: string) => cards.find((t) => t.includes(`<code>${host}</code>`)) ?? ''
+    expect(card('staging.acme-lab.test'), 'card of the new subdomain').toContain('New subdomain')
+    expect(card('vpn.acme-lab.test'), 'card of the host that is gone').toContain('no longer exists in DNS')
+    expect(card('api.acme-lab.test'), 'card of the host whose address changed').toContain('now resolves to 192.0.2.99 (was 192.0.2.20)')
   }
 })
 
@@ -88,14 +108,17 @@ test('overview reflects real activity: last scan, next scan, growth and sources'
   await expect(activity.getByRole('link', { name: 'Acme Lab' })).toBeVisible() // last finished scan
   await expect(activity.getByText('Completed')).toBeVisible()
   await expect(activity.getByText(/\(in 5h \d+m\)/)).toBeVisible() // Wild Lab's next scheduled run
-  await expect(page.getByRole('img', { name: /subdomains first seen in the last 30 days/ })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Discovery sources' }).getByText('dnsx-bruteforce')).toBeVisible()
+  await expect(page.getByRole('img', { name: /new subdomains? in the last 30 days/ })).toBeVisible()
+  // The "Discovery sources" card was replaced by the chart of new open ports (10 December 2026).
+  await expect(page.getByRole('img', { name: /new open ports? in the last 30 days/i })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Recent changes table' }).getByText(/staging\.acme-lab\.test/).first()).toBeVisible()
   await expect(page.getByRole('region', { name: 'Platform health' }).getByText('Operational')).toHaveCount(6)
   // The chart has an equivalent table.
-  await page.getByRole('button', { name: 'Show as table' }).click()
-  await expect(page.getByRole('region', { name: 'New subdomains per day table' }).getByRole('row')).toHaveCount(2)
-  await page.getByRole('button', { name: 'Show chart' }).click()
+  // (There are two charts now; this is the one of new subdomains, which lists all 30 days.)
+  const growth = page.getByRole('region', { name: 'New subdomains per day', exact: true })
+  await growth.getByRole('button', { name: 'Show as table' }).click()
+  await expect(page.getByRole('region', { name: 'New subdomains per day table' }).getByRole('row')).toHaveCount(31)
+  await growth.getByRole('button', { name: 'Show chart' }).click()
   await audit(page, '44-overview')
   await page.goto('/projects')
   await audit(page, '45-projects')

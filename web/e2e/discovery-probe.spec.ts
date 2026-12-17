@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { audit, nav, open, runScan } from './lab'
+import { audit, nav, open, runScan, expectEveryStepCompleted } from './lab'
 
 // Active probing, end to end, with the REAL httpx and naabu binaries against listeners inside the
 // closed lab network: web.probe-lab.test (nginx on 80 and 8080) and db.probe-lab.test (a TCP
@@ -49,7 +49,10 @@ test('a project must opt in to active probing', async () => {
   await page.getByLabel(/^naabu/).check()
   await page.getByLabel(/^httpx/).check()
   await expect(page.getByText('This project will actively probe its targets')).toBeVisible()
-  await page.getByLabel(/^Subfinder/).uncheck()
+  // Nothing outside the lab is contacted: the passive sources go off (see the file's header).
+  for (const tool of [/^Subfinder/, /^crt\.sh/, /^Wayback Machine/, /^Amass/, /^alterx/, /^AI subdomain guesses/]) {
+    await page.getByLabel(tool).uncheck()
+  }
   await audit(page, '50-wizard-active-probing')
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel(/^Manual only/).check()
@@ -68,7 +71,7 @@ test('scan: ports, HTTP status and technologies appear in the asset list', async
   const runs = page.getByRole('region', { name: 'Tool runs table' })
   await expect(runs.getByText('scan open ports', { exact: true })).toBeVisible()
   await expect(runs.getByText('probe HTTP', { exact: true })).toBeVisible()
-  await expect(runs.getByText('Completed')).toHaveCount(6)
+  await expectEveryStepCompleted(runs, ['wildcard check', 'resolve hostnames', 'scan open ports', 'probe HTTP'])
   await expect(runs.getByText('v2.8.0')).toBeVisible()
   await expect(runs.getByText('v1.13.1')).toBeVisible()
   await audit(page, '51-scan-with-probing')
@@ -88,39 +91,39 @@ test('scan: ports, HTTP status and technologies appear in the asset list', async
   await audit(page, '52-assets-with-profiles')
 
   // Filter by technology and by service.
-  await page.getByLabel('Technology or service').selectOption('nginx')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await page.getByLabel('Technology', { exact: true }).selectOption('nginx')
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await expect(table.getByRole('button', { name: 'web.probe-lab.test', exact: true })).toBeVisible()
   await expect(page).toHaveURL(/service=nginx/)
-  await page.getByLabel('Technology or service').selectOption('postgresql')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await page.getByLabel('Technology', { exact: true }).selectOption('postgresql')
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await expect(table.getByRole('button', { name: 'db.probe-lab.test', exact: true })).toBeVisible()
-  await page.getByLabel('Technology or service').selectOption('')
+  await page.getByLabel('Technology', { exact: true }).selectOption('')
   await page.getByLabel('Open port').fill('8080')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await expect(table.getByRole('button', { name: 'web.probe-lab.test', exact: true })).toBeVisible()
   await page.getByLabel('Open port').fill('')
   // Filter by HTTP status: an exact code, or a class.
-  await page.getByLabel('HTTP status code').fill('200')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await page.getByLabel('Status code', { exact: true }).fill('200')
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await expect(table.getByRole('button', { name: 'web.probe-lab.test', exact: true })).toBeVisible()
   await expect(page).toHaveURL(/http_status=200/)
-  await page.getByLabel('HTTP status code').fill('2xx')
+  await page.getByLabel('Status code', { exact: true }).fill('2xx')
   await expect(page).toHaveURL(/http_status=2xx/)
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
-  await page.getByLabel('HTTP status code').fill('404')
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
+  await page.getByLabel('Status code', { exact: true }).fill('404')
   await expect(page).toHaveURL(/http_status=404/)
   await expect(table.getByRole('button', { name: 'web.probe-lab.test', exact: true })).toHaveCount(0)
-  await page.getByLabel('HTTP status code').fill('')
+  await page.getByLabel('Status code', { exact: true }).fill('')
   await expect(page).not.toHaveURL(/http_status/)
   await page.getByLabel('HTTP', { exact: true }).selectOption('up')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await page.getByLabel('HTTP', { exact: true }).selectOption('')
   await page.getByLabel('Hosting').selectOption('yes')
   await expect(page.getByText('No assets match these filters')).toBeVisible() // nothing in the lab is behind a CDN
   await page.getByLabel('Hosting').selectOption('')
   await page.getByLabel('Search').fill('10.213.77.91')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible() // search by exact IP address
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible() // search by exact IP address
   await page.getByLabel('Search').fill('probe-lab')
 
   // Detail view.

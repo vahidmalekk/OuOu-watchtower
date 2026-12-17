@@ -24,11 +24,12 @@ type FlowNode = {
 }
 
 /** Tools that look for subdomains run side by side; they share one column. */
-const ENUMERATION = new Set(['subfinder', 'crtsh', 'wayback', 'amass', 'dnsx-bruteforce'])
+const ENUMERATION = new Set(['subfinder', 'crtsh', 'subdomaincenter', 'wayback', 'amass', 'dnsx-bruteforce'])
 
 const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   subfinder: { title: 'Subfinder', icon: Globe },
   crtsh: { title: 'crt.sh', icon: Globe },
+  subdomaincenter: { title: 'Subdomain Center', icon: Globe },
   wayback: { title: 'Wayback Machine', icon: Globe },
   amass: { title: 'Amass', icon: Globe },
   'dnsx-bruteforce': { title: 'DNS brute force', icon: Globe },
@@ -222,8 +223,9 @@ export function ScanWorkflow({ scan, execs, now, onOpen }: { scan: Scan; execs: 
             return (
               <li key={n.key} className="absolute" style={{ left: x, top: y, width: W, height: H }}>
                 {exec ? (
-                  <button type="button" className={cls} aria-label={`${n.label}. Show its output.`} title={n.label} onClick={() => onOpen(exec)}>
+                  <button type="button" className={cls} title={n.label} onClick={() => onOpen(exec)}>
                     {body}
+                    <span className="sr-only">. {n.label}. Show its output.</span>
                   </button>
                 ) : (
                   <div className={cls} title={n.label}>

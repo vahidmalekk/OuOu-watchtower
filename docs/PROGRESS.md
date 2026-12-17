@@ -2,14 +2,17 @@
 
 Read this first in every session. Strategy and milestones: `ROADMAP.md`. Rules: `CLAUDE.md`.
 
-## Current state (2026-12-07)
+## Current state (2026-12-17)
 
-| Milestone | Status |
-|---|---|
-| 1 — Foundation | Done |
-| 2 — End-to-end discovery | **Done and deployed on the development host** |
-| 3 — Hardening and release readiness | Not started (next) |
-| 4 — Further discovery modules | Not started |
+Schema version 22, 17 tools in the registry, 74 API operations. Foundation and discovery are built;
+hardening for production is under way. `ROADMAP.md` lists what is done and what comes next, and
+`docs/PRODUCTION_READINESS.md` what is and is not ready, with evidence. The sections below are a
+log in the order things were built: an entry describes the state on its date, and later entries
+supersede earlier ones (for example: TLS, address targets, Nmap and Git commits are listed as
+missing in early entries and were added later).
+
+The last entry of the log is the engineering review of 2026-12-17:
+`docs/FULL_ENGINEERING_REVIEW.md`.
 
 The owner changed the strategy on 2026-12-07: discovery first, no approval gate between phases.
 
@@ -835,6 +838,34 @@ its lists when a scan ended; a settings hint showed "undefined"; the scan page c
   which the first version did not read, so the light theme drew nothing. **Not verified:**
   Safari and Firefox; the browser e2e suite (its axe check of the sign-in page) was not re-run.
 
+- **2026-12-16, owner report — guessed names under a wildcard sub-zone, asked directly:** the
+  owner's other installation announced dozens of alterx variations (`0-…`, `0.…`) as new
+  subdomains. Measured with dnsx from this server: the domain itself does not answer for made-up
+  names, but three zones below it do, on the addresses in the alerts. The rule added earlier the
+  same day infers such a zone from three or more guesses landing on one address; a zone with one
+  or two guesses in a batch slips through, and so does a zone whose earlier guesses are known
+  names by now. Now, for every zone that holds a guessed name that resolved and was not yet
+  recognised as a wildcard answer, two made-up names in that zone are looked up
+  (`askedWildcards` in `internal/discovery/variations.go`); a guess whose answer is the zone's
+  wildcard answer is discarded. It applies to alterx and to the AI guesses; one more dnsx run per
+  step, two queries per zone. The replayed dnsx of the tests can be told which zones answer for
+  any name (`wildcard.zones`). **Verified:** a pipeline test with two guesses in such a zone
+  (fewer than the share rule needs) that are discarded while a name with its own address in the
+  same zone and a name reported by a passive source are kept; the full Go suite. **Not
+  verified:** a real scan after the change. **Limits:** names stored by earlier scans stay in the
+  inventory (nothing removes them); a real host that has the same address as its zone's wildcard
+  answer cannot be told apart by DNS and is found only through a passive source; the DNS brute
+  force with multi-label words of the operator's own is not covered.
+
+- **2026-12-17 — engineering review (review branch, not merged or deployed):** restart recovery
+  (a scan that runs again starts from the state saved before it; migration 0020), repeated-miss rule
+  for closed ports and unanswered sites (0022), longer notification retries (0021), excluded
+  addresses not probed, stricter TLD brute force ownership test, storable finding texts, bounded
+  metric label, lease and finalize robustness, project form scope fix, Subdomain Center source,
+  backup script, operations guide, benchmark, rewritten architecture and database documents.
+  Findings, evidence, what was verified and what was not: `docs/FULL_ENGINEERING_REVIEW.md`,
+  `docs/TEST_REPORT.md`, `docs/PERFORMANCE_REPORT.md`, `docs/PRODUCTION_READINESS.md`.
+
 ## Known limitations (also listed in ROADMAP "Deliberately left out")
 
 **Verification gaps — things that work in tests but were not exercised against the real world**
@@ -911,5 +942,5 @@ per-project schedules (ADR-0013), one notification digest per scan (ADR-0014).
 
 ## Next step
 
-Milestone 3, item 1: a live run on a domain the owner names, with real API keys and a real Mattermost
-or Telegram destination.
+See "Next: hardening for production" in `ROADMAP.md`: finish the open findings of the engineering
+review, then run what has only been written (restore drill, browser suite, CI, the large benchmark).

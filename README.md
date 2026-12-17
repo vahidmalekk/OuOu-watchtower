@@ -9,8 +9,11 @@ It runs well-known reconnaissance tools (Subfinder, Amass, dnsx, alterx, naabu, 
 worker and a headless browser in a container of its own, normalises their output into one asset inventory in PostgreSQL, and shows it in a web interface.
 
 > **Status: early development.** The discovery, monitoring and vulnerability-assessment workflow works
-> end to end and is covered by tests, but there is no tagged release and it has not been hardened for
-> production. What is and is not verified is written down in [`docs/PROGRESS.md`](docs/PROGRESS.md).
+> end to end and is covered by tests, but there is no tagged release and it is not production-ready.
+> **Blocker for a production release: backup and restore have never been demonstrated** (the script
+> and the procedure exist; no restore has been carried out). What is and is not verified is written
+> down in [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) and
+> [`docs/REMAINING_FINDINGS.md`](docs/REMAINING_FINDINGS.md).
 
 > **Only use Watchtower against assets you own or have written permission to assess.**
 
@@ -290,17 +293,28 @@ The full walkthrough is in [`docs/user-guide.md`](docs/user-guide.md).
 
 ## Operating it
 
-**Back up two Docker volumes together**: `pgdata` (the database) and `secrets` (the encryption key).
-A database restored without its key cannot decrypt stored API keys and notification secrets.
+[`docs/operations.md`](docs/operations.md) is the full guide: backup, restore, upgrade, rollback,
+monitoring, log fields, troubleshooting and upkeep. In short:
+
+**Back up the database and the `secrets` volume together.** A database restored without its
+encryption key cannot decrypt stored API keys and notification secrets.
 
 ```sh
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > watchtower.sql.gz
+scripts/backup.sh /path/outside/this/host
 ```
 
-**Upgrade**: `git pull && docker compose up -d --build`. Database migrations run automatically before
-the API and the worker start.
+The result holds the key and the data it protects: keep it off the host and encrypted. **No restore
+has been carried out yet, by the project or in its tests**: run the restore drill in the operations
+guide on a separate machine before you rely on a backup, and expect to correct steps of it (known
+problems are listed in [`docs/REMAINING_FINDINGS.md`](docs/REMAINING_FINDINGS.md)).
 
-**Logs**: `docker compose logs -f api worker`. They are structured JSON and never contain secrets.
+**Upgrade**: take a backup, then `git pull && docker compose up -d --build`. Database migrations run
+automatically before the API and the worker start, and only go forward: going back means restoring
+the backup. Scans that are running are interrupted and start again from the state before they began.
+
+**Logs**: `docker compose logs -f api worker`. They are structured JSON. Secrets are removed before a
+line is written; the one exception is the one-time setup code, which is printed on purpose until the
+first administrator exists.
 
 **Nuclei templates** are kept in the `tooldata` volume, updated before each vulnerability check and on a
 timer, and can be updated by hand on the *Tools → Nuclei templates* page.
@@ -351,6 +365,10 @@ Repository layout:
 | [`docs/user-guide.md`](docs/user-guide.md) | Using the product, troubleshooting. |
 | [`docs/benchmark.md`](docs/benchmark.md) | Test plan for checking an installation with one domain and one VPS. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Components, data flow, design choices. |
+| [`docs/operations.md`](docs/operations.md) | Backup, restore, upgrade, rollback, monitoring, logs, troubleshooting. |
+| [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) | What is ready, what is not, with evidence. |
+| [`docs/FULL_ENGINEERING_REVIEW.md`](docs/FULL_ENGINEERING_REVIEW.md) | The engineering review of 2026-12-17: findings, fixes, what remains. |
+| [`docs/PERFORMANCE_REPORT.md`](docs/PERFORMANCE_REPORT.md), [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) | Measurements and test results. |
 | [`docs/database.md`](docs/database.md) | Schema and migrations. |
 | [`docs/threat-model.md`](docs/threat-model.md) | Threats considered and how each is handled. |
 | [`docs/adr/`](docs/adr) | Decision records. |
@@ -368,10 +386,28 @@ Repository layout:
   not detected.
 - Amass and crt.sh run without API keys.
 - One worker is the tested setup.
-- Do not restart or update Watchtower while a scan runs: a scan that is restarted in the middle
-  compares against its own half-finished results and can report changes that did not happen.
-- A port or site that is unreachable for one scan is reported as a change on that scan and again
-  when it returns.
+- A scan that is interrupted (restart, upgrade, lost worker) starts again from the beginning. It
+  reports what an uninterrupted scan would have reported, but the work is repeated, so upgrade
+  between scans when you can. If the state saved before the scan is gone, the scan fails instead,
+  and the project's next scan sets a new starting point and reports no changes.
+- Backup and restore have not been demonstrated (see above).
+- The worker, and the programs it starts, can read every secret, including the database owner's
+  password: all services share one secrets volume.
+- An administrator account can be kept locked by repeated wrong passwords, and there is no reset
+  command.
+- One CSV export holds at most 50,000 assets; a larger one is refused with the number, so narrow the
+  filters.
+- With "follow redirects" on, the HTTP probe follows a redirect to another public host outside the
+  project (never to an excluded or internal address).
+- A port that is no longer found, or a site that no longer answers, is reported after the project's
+  "inactive after" number of scans in a row (default 3), not on the first scan. Until then the port
+  stays in the host's list. Set the project to 1 to be told on the first miss.
+- Schedules are intervals per project; there are no cron expressions.
+- Roles apply to the whole installation: every signed-in user sees every project.
+- History is never deleted (observations, events, tool runs, deliveries); there is no retention job.
+- IPv6 targets are accepted but not scanned; hosts behind a CDN or WAF are never port-scanned.
+- Only linux/amd64 images have been built.
+- The browser test suite has not been re-run since 2026-12-07 and no longer matches the interface.
 - The raw request and response of a Nuclei check are not stored, so an AI opinion on a finding is
   formed from the finding's details and the host's profile, not from the page the scanner saw.
 - alterx tries a random selection of the variations it can build, so two scans do not try the same
@@ -450,7 +486,7 @@ or check shows the provider's reason in place and affects nothing else.
 
 ### What has and has not been verified
 
-The request and answer formats of all four providers, the safeguards above and the behaviour
+The request and answer formats of all five providers, the safeguards above and the behaviour
 without a provider are covered by tests against stand-in servers. Against the real services, only
 "an invalid key is refused" was checked, and only for Claude. No answer from a real model has been
 evaluated here, so the quality of answers, verdicts and name guesses is unmeasured. Claude is called

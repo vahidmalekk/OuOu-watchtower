@@ -54,6 +54,10 @@ func TestInvalidValuesRejected(t *testing.T) {
 		"WATCHTOWER_SERVER_TRUSTED_PROXIES":   "not-a-cidr",
 		"WATCHTOWER_AUTH_PASSWORD_MIN_LENGTH": "4",
 		"WATCHTOWER_LOG_LEVEL":                "loud",
+		// More iterations than the password check accepts would make every sign-in fail.
+		"WATCHTOWER_AUTH_ARGON2_ITERATIONS": "20",
+		// Zero would refuse every sign-in and the first-run setup.
+		"WATCHTOWER_AUTH_AUTH_RATE_PER_MINUTE": "0",
 	} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, val)

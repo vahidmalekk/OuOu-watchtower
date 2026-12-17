@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
 )
@@ -69,6 +70,12 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 		s.lastTick.Store(time.Now().UnixNano()) // another process is scheduling right now; the loop is alive
 		return nil
 	}
+	// The scheduler runs on the API's connections, whose statements are cut off after a short time
+	// for the sake of people waiting for a page. Putting a large project back into the state before
+	// a failed scan may take longer and must not be cut off: it would be tried again at every pass.
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
+		return err
+	}
 	q := db.New(tx)
 
 	// 1. Scans whose worker stopped renewing its lease: retry, or fail when attempts are used up.
@@ -84,6 +91,44 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 		return err
 	}
 	for _, f := range failed {
+		// What the lost runs stored was never reported in full (no scan result, no notification).
+		// The project goes back to the state before the scan, so that the next scan compares with a
+		// state that was reported, and reports what this one found. In a savepoint: a failure here
+		// must not undo the rest of this pass.
+		const gaveUp = "The worker running this scan stopped responding and the retry limit was reached."
+		if sp, err := tx.Begin(ctx); err == nil {
+			lost, err := scansnap.Abandon(ctx, sp, f.ID, f.ProjectID)
+			text := gaveUp + " The project was put back to the state before the scan."
+			if err == nil && lost {
+				// Nothing could be put back: the scan and the project say so (scansnap.MarkLost).
+				text = gaveUp + " " + scansnap.LostText
+				err = scansnap.MarkLost(ctx, sp, f.ID, f.ProjectID)
+			}
+			if err == nil {
+				// After the restore, which removes the scan's events: the failure is an alert.
+				err = scansnap.RecordFailure(ctx, sp, f.ID, f.ProjectID, "FAILED", text)
+			}
+			if err != nil {
+				// The project could not be put back. The scan is failed for good and nothing will
+				// visit it again, so it must not be left looking like an ordinary failure with a
+				// half-changed project behind it: the project loses its starting point, which the
+				// next scan sets anew, and the saved rows go. If even that cannot be written, the
+				// whole pass is undone and tried again at the next one.
+				_ = sp.Rollback(ctx)
+				s.Log.Error("could not restore the state before a failed scan", "scan_id", f.ID.String(), "error", err.Error())
+				if err := scansnap.MarkLost(ctx, tx, f.ID, f.ProjectID); err != nil {
+					return err
+				}
+				if err := scansnap.RecordFailure(ctx, tx, f.ID, f.ProjectID, "FAILED", gaveUp+" "+scansnap.LostText); err != nil {
+					return err
+				}
+				if err := scansnap.Drop(ctx, tx, f.ID); err != nil {
+					return err
+				}
+			} else if err := sp.Commit(ctx); err != nil {
+				return err
+			}
+		}
 		_ = q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "FAILED", Detail: "The worker stopped responding.", ScanID: f.ID})
 		s.Log.Error("scan failed: worker lost and retry limit reached", "scan_id", f.ID.String(), "project_id", f.ProjectID.String())
 	}

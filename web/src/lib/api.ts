@@ -141,6 +141,8 @@ export interface Scan {
   cancel_requested: boolean
   current_step: string
   error: string
+  /** What happened when the scan was interrupted: not interrupted, started again from the saved state, or that state was lost. */
+  recovery: '' | 'restored' | 'lost'
   stats: { events?: Record<string, number>; warnings?: string[]; [k: string]: unknown }
   created_at: string
   started_at: string | null

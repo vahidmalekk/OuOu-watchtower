@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -107,6 +108,10 @@ type scanDTO struct {
 	// Progress is the share of planned tool executions that have ended (0–100). It is derived
 	// from real execution state, never from elapsed time.
 	Progress int `json:"progress"`
+	// Recovery says what happened when the scan was interrupted: "" (it was not), "restored" (it
+	// started again from the state saved before it) or "lost" (that state was gone: the scan failed
+	// and the next scan of the project sets a new starting point).
+	Recovery string `json:"recovery"`
 }
 
 func progressOf(state string, done, total int32) int {
@@ -123,7 +128,7 @@ func progressOf(state string, done, total int32) int {
 }
 
 func toScanDTO(s db.ListScansRow) scanDTO {
-	return scanDTO{ID: s.ID, ProjectID: s.ProjectID, ProjectName: s.ProjectName, Trigger: s.Trigger, State: s.State, IsBaseline: s.IsBaseline,
+	return scanDTO{Recovery: s.Recovery, ID: s.ID, ProjectID: s.ProjectID, ProjectName: s.ProjectName, Trigger: s.Trigger, State: s.State, IsBaseline: s.IsBaseline,
 		Attempt: s.Attempt, CancelRequested: s.CancelRequested, CurrentStep: s.CurrentStep, Error: s.Error, Stats: rawOrEmpty(s.Stats),
 		CreatedAt: s.CreatedAt, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, ToolsTotal: s.ToolsTotal, ToolsDone: s.ToolsDone,
 		Progress: progressOf(s.State, s.ToolsDone, s.ToolsTotal)}
@@ -240,7 +245,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request, _ *Princi
 	dto := scanDTO{ID: scan.ID, ProjectID: scan.ProjectID, ProjectName: scan.ProjectName, Trigger: scan.Trigger, State: scan.State,
 		IsBaseline: scan.IsBaseline, Attempt: scan.Attempt, CancelRequested: scan.CancelRequested, CurrentStep: scan.CurrentStep, Error: scan.Error,
 		Stats: rawOrEmpty(scan.Stats), CreatedAt: scan.CreatedAt, StartedAt: scan.StartedAt, FinishedAt: scan.FinishedAt,
-		ToolsTotal: total, ToolsDone: done, Progress: progressOf(scan.State, done, total)}
+		ToolsTotal: total, ToolsDone: done, Progress: progressOf(scan.State, done, total), Recovery: scan.Recovery}
 	writeJSON(w, http.StatusOK, map[string]any{"scan": dto, "tool_executions": out, "server_time": time.Now().UTC()})
 }
 
@@ -258,8 +263,13 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request, p *Pri
 		s.internalError(w, r, "load scan", err)
 		return
 	}
-	n, err := s.q.CancelQueuedScan(ctx, id)
-	if err == nil && n == 0 {
+	// A queued scan is cancelled on the spot; one that has run before and waits to run again is
+	// put back to the state before it (scansnap.CancelQueued). A running scan is asked to stop.
+	var n int64
+	cancelled, err := scansnap.CancelQueued(ctx, s.pool, id)
+	if cancelled {
+		n = 1
+	} else if err == nil {
 		n, err = s.q.RequestScanCancel(ctx, id)
 	}
 	if err != nil {
@@ -511,41 +521,109 @@ func csvSafe(v string) string {
 	return v
 }
 
-const exportLimit = 50000
+// An export holds at most exportLimit rows and is read from the database exportPage rows at a time.
+const (
+	exportLimit = 50000
+	exportPage  = 1000
+)
 
+// handleExportAssets writes the assets that match the filters as CSV.
+//
+// An export is complete or it is visibly not. It is refused before anything is sent when it would
+// hold more rows than an export may, or when the first rows cannot be read. Once rows are going
+// out, the answer's status can no longer be changed, so a failure then (the database, or the client
+// going away) ends the connection without the end-of-data mark: the browser reports a failed
+// download instead of saving a short file. The audit record is written when the export has ended,
+// with what happened and how many rows left the server.
 func (s *Server) handleExportAssets(w http.ResponseWriter, r *http.Request, p *Principal) {
 	f, ok := s.assetFilters(r)
 	if !ok {
 		badQuery(w, r)
 		return
 	}
-	s.audit(r, s.q, p, "asset.export", "", "", "success", map[string]any{"query": r.URL.RawQuery})
+	ctx := r.Context()
+	// The audit record must be written also when the client has gone away.
+	detached := r.WithContext(context.WithoutCancel(ctx))
+	// The query string is the client's: only a bounded part of it goes into the audit log.
+	query := r.URL.RawQuery
+	if len(query) > 1000 {
+		query = query[:1000] + "…"
+	}
+	failed := func(sent int, reason string) {
+		s.audit(detached, s.q, p, "asset.export", "", "", "failure", map[string]any{"query": query, "rows_sent": sent, "error": reason})
+	}
+	total, err := s.q.CountAssets(ctx, db.CountAssetsParams{ProjectID: f.ProjectID, Type: f.Type, Status: f.Status, ScopeStatus: f.ScopeStatus,
+		Verification: f.Verification, Search: f.Search, Tool: f.Tool, SeenSince: f.SeenSince,
+		Service: f.Service, Port: f.Port, Cdn: f.Cdn, HttpUp: f.HttpUp, HttpStatusRe: f.HttpStatusRe})
+	if err != nil {
+		failed(0, "could not count the assets")
+		s.internalError(w, r, "count assets for export", err)
+		return
+	}
+	if total > exportLimit {
+		failed(0, fmt.Sprintf("%d assets match; an export holds at most %d", total, exportLimit))
+		writeProblem(w, r, http.StatusUnprocessableEntity, fmt.Sprintf("This export would hold %s assets. One export holds at most %s. "+
+			"Narrow the filters, for example to one project or one type, and export in parts.", thousands(total), thousands(exportLimit)), nil)
+		return
+	}
+	f.Before, f.RowLimit = nil, exportPage
+	rows, err := s.q.ListAssets(ctx, f)
+	if err != nil {
+		failed(0, "could not read the assets")
+		s.internalError(w, r, "list assets for export", err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="watchtower-assets.csv"`)
+	// How many rows the file holds when it is complete, for clients that want to check.
+	w.Header().Set("X-Watchtower-Export-Rows", strconv.FormatInt(total, 10))
 	cw := csv.NewWriter(w)
+	sent := 0
+	abort := func(reason string, err error) {
+		s.log.Error("asset export ended before it was complete", "rows_sent", sent, "reason", reason, "error", fmt.Sprint(err))
+		failed(sent, reason)
+		panic(http.ErrAbortHandler) // closes the connection without ending the body
+	}
 	_ = cw.Write([]string{"project", "type", "value", "status", "verification", "scope", "first_seen_utc", "last_seen_utc", "sources",
 		"ip_addresses", "cdn", "http_status", "open_ports", "technologies"})
-	f.Before, f.RowLimit = nil, 1000
-	written := 0
-	for written < exportLimit {
-		rows, err := s.q.ListAssets(r.Context(), f)
-		if err != nil || len(rows) == 0 {
-			break
-		}
+	for {
 		for _, a := range rows {
 			_ = cw.Write([]string{csvSafe(a.ProjectName), a.Type, csvSafe(a.Value), a.Status, a.Verification, a.ScopeStatus,
 				a.FirstSeenAt.UTC().Format(time.RFC3339), a.LastSeenAt.UTC().Format(time.RFC3339), strings.Join(a.Tools, " "),
 				strings.Join(a.Ips, " "), csvSafe(a.CdnName), httpCell(a), portsCell(a.Ports), csvSafe(strings.Join(a.Tech, "; "))})
-			written++
 		}
 		cw.Flush()
-		last := rows[len(rows)-1].ID
-		f.Before = &last
-		if len(rows) < 1000 {
+		if err := cw.Error(); err != nil {
+			abort("the download was interrupted", err)
+		}
+		sent += len(rows)
+		if len(rows) < exportPage {
 			break
 		}
+		last := rows[len(rows)-1].ID
+		f.Before = &last
+		if rows, err = s.q.ListAssets(ctx, f); err != nil {
+			if ctx.Err() != nil {
+				abort("the download was interrupted", err)
+			}
+			abort("could not read the assets", err)
+		}
+		// Assets found by a scan while the export runs are newer than its first row and are not
+		// part of it; this guards against the export growing past its limit all the same.
+		if len(rows) > 0 && sent >= exportLimit {
+			abort("more assets than an export holds", nil)
+		}
 	}
-	cw.Flush()
+	s.audit(detached, s.q, p, "asset.export", "", "", "success", map[string]any{"query": query, "rows": sent})
+}
+
+// thousands writes a count the way the interface does: 50,001.
+func thousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func httpCell(a db.ListAssetsRow) string {
@@ -745,7 +823,7 @@ func (s *Server) handlePromoteAsset(w http.ResponseWriter, r *http.Request, p *P
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	q := s.q.WithTx(tx)
 	// Always "this name only": promoting one third-party hostname must not pull in everything beneath it.
-	if err := q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: a.ProjectID, Type: "subdomain", Value: t.Value, IncludeSubdomains: false}); err != nil && !isUniqueViolation(err) {
+	if _, err := q.InsertTargetIfAbsent(ctx, db.InsertTargetIfAbsentParams{ID: uuid.Must(uuid.NewV7()), ProjectID: a.ProjectID, Type: "subdomain", Value: t.Value, IncludeSubdomains: false}); err != nil {
 		s.internalError(w, r, "add target", err)
 		return
 	}
@@ -899,7 +977,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, _ *Prin
 	}
 	var last *scanDTO
 	if l, err := s.q.LastFinishedScan(ctx, nil); err == nil {
-		last = &scanDTO{ID: l.ID, ProjectID: l.ProjectID, ProjectName: l.ProjectName, Trigger: l.Trigger, State: l.State, IsBaseline: l.IsBaseline,
+		last = &scanDTO{Recovery: l.Recovery, ID: l.ID, ProjectID: l.ProjectID, ProjectName: l.ProjectName, Trigger: l.Trigger, State: l.State, IsBaseline: l.IsBaseline,
 			CreatedAt: l.CreatedAt, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt, Error: l.Error, Stats: rawOrEmpty(l.Stats), Progress: 100}
 	}
 	var next *time.Time

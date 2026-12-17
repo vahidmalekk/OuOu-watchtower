@@ -75,10 +75,7 @@ func ParseTemplate(rel string, raw []byte) (TemplateInfo, bool) {
 	id = clean(id)
 	t := TemplateInfo{Path: clean(rel), ID: id}
 	t.Name, _ = info["name"].(string)
-	t.Name = strings.TrimSpace(clean(t.Name))
-	if len(t.Name) > 300 {
-		t.Name = t.Name[:300]
-	}
+	t.Name = CleanText(t.Name, 300)
 	sev, _ := info["severity"].(string)
 	switch sev = strings.ToLower(strings.TrimSpace(sev)); sev {
 	case "info", "low", "medium", "high", "critical":
@@ -87,10 +84,7 @@ func ParseTemplate(rel string, raw []byte) (TemplateInfo, bool) {
 		t.Severity = "unknown"
 	}
 	t.Description, _ = info["description"].(string)
-	t.Description = strings.TrimSpace(clean(t.Description))
-	if len(t.Description) > 2000 {
-		t.Description = t.Description[:2000]
-	}
+	t.Description = CleanText(t.Description, 2000)
 	t.Tags = cleanAll(stringList(info["tags"], 40, 50))
 	for i := range t.Tags {
 		t.Tags[i] = strings.ToLower(t.Tags[i])

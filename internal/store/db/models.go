@@ -195,6 +195,8 @@ type HostProfile struct {
 	VulnTemplatesVersion string
 	PortServices         []byte
 	ServicesCheckedAt    *time.Time
+	PortMisses           []byte
+	HttpMisses           int32
 }
 
 type HostScreenshot struct {
@@ -382,6 +384,16 @@ type Scan struct {
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+	SnapshotAt      *time.Time
+	SnapshotRows    *int32
+	Recovery        string
+}
+
+type ScanSnapshot struct {
+	ScanID uuid.UUID
+	Kind   string
+	RowID  uuid.UUID
+	Data   []byte
 }
 
 type ScopeExclusion struct {

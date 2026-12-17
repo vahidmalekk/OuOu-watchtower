@@ -1,5 +1,15 @@
 # Testing, accessibility and performance strategy
 
+> **Status (2026-12-17).** This is the strategy as planned at the start; `docs/TEST_REPORT.md` says
+> what is actually tested and what the last runs showed. Differences from the plan: there are no
+> front-end unit tests (no Vitest), no linters or dependency scanners are configured (no ESLint,
+> gosec, Trivy; govulncheck could not reach its database from the development host), the Go
+> integration tests use a throwaway PostgreSQL container started by `scripts/dev.sh` (not
+> testcontainers), API tests are hand-written with a role matrix, the browser tests run the real
+> tools against a closed lab (`scripts/e2e.sh`, `tests/lab`), there is no deployment job in CI, and
+> the benchmark lives in `internal/api/bench_test.go` and `scripts/bench.sh` with results in
+> `docs/benchmarks/`. The remarks about a shared development host no longer apply.
+
 ## Test layers
 
 | Layer | Tooling | Scope |

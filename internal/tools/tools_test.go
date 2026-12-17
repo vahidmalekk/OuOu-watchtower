@@ -276,7 +276,7 @@ func TestProbeAdapters(t *testing.T) {
 	if errs != nil {
 		t.Fatal(errs)
 	}
-	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com", "web.example.com:8080"}, hcfg, []string{"192.0.2.53"}, false)
+	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com", "web.example.com:8080"}, hcfg, []string{"192.0.2.53"}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,14 +293,14 @@ func TestProbeAdapters(t *testing.T) {
 		t.Errorf("targets file: %q", b)
 	}
 	for _, bad := range [][]string{{"-o /tmp/x"}, {"web.example.com:99999"}, {"web.example.com:80;id"}, {"http://web.example.com"}, {"web.example.com:1-9"}} {
-		if _, err := HttpxInvocation("/b", dir, bad, hcfg, nil, false); err == nil {
+		if _, err := HttpxInvocation("/b", dir, bad, hcfg, nil, false, nil); err == nil {
 			t.Errorf("httpx target %q accepted", bad)
 		}
 		if _, err := NaabuInvocation("/b", dir, bad, Config{}); err == nil {
 			t.Errorf("naabu target %q accepted", bad)
 		}
 	}
-	if _, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, hcfg, []string{"8.8.8.8 -o x"}, false); err == nil {
+	if _, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, hcfg, []string{"8.8.8.8 -o x"}, false, nil); err == nil {
 		t.Error("unsafe resolver accepted")
 	}
 	if _, err := NaabuInvocation("/b", dir, []string{"web.example.com"}, Config{}); err == nil {
@@ -419,10 +419,10 @@ func TestNucleiPolicyAndStats(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	if _, err := NucleiInvocation("/bin", dir, dir, []string{"http://a.example.com"}, cfg, NucleiPolicy{Severities: []string{"high"}, ExcludeTags: []string{"x;rm"}}, nil); err == nil {
+	if _, err := NucleiInvocation("/bin", dir, dir, []string{"http://a.example.com"}, cfg, NucleiPolicy{Severities: []string{"high"}, ExcludeTags: []string{"x;rm"}}, nil, false, nil); err == nil {
 		t.Error("an invalid tag must stop the invocation")
 	}
-	if _, err := NucleiInvocation("/bin", dir, dir, []string{"http://a.example.com"}, cfg, NucleiPolicy{}, nil); err == nil {
+	if _, err := NucleiInvocation("/bin", dir, dir, []string{"http://a.example.com"}, cfg, NucleiPolicy{}, nil, false, nil); err == nil {
 		t.Error("a policy without severities must stop the invocation")
 	}
 	for _, line := range []string{`{"duration":"0:00:05","errors":"3","hosts":"1","matched":"2","percent":"41","requests":"1300","rps":"250","startedAt":"2026-12-07T19:00:00Z","templates":"7000","total":"3170"}`,
@@ -589,7 +589,7 @@ func TestHttpxFollowsRedirectsButNeverIntoInternalAddresses(t *testing.T) {
 	if !def.Bool("follow_redirects") {
 		t.Fatal("following redirects must be on by default")
 	}
-	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, false)
+	inv, err := HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,14 +603,16 @@ func TestHttpxFollowsRedirectsButNeverIntoInternalAddresses(t *testing.T) {
 		}
 	}
 	// A deployment that scans its own internal network has no deny list.
-	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, true)
+	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, def, nil, true, nil)
 	if a := strings.Join(inv.Args, " "); !strings.Contains(a, "-fr") || strings.Contains(a, "-deny") {
 		t.Errorf("internal probing allowed: %s", a)
 	}
-	// Switched off: the redirect itself is reported, and nothing needs denying.
+	// Switched off: the redirect itself is reported. The deny list stays: a name can resolve to a
+	// denied address when httpx asks, redirect or not (changed on 17 December 2026; this test used
+	// to expect no deny list here).
 	off, _ := Validate(httpxDescriptor, map[string]any{"follow_redirects": false})
-	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, off, nil, false)
-	if a := strings.Join(inv.Args, " "); strings.Contains(a, "-fr") || strings.Contains(a, "-deny") {
+	inv, _ = HttpxInvocation("/b", dir, []string{"web.example.com"}, off, nil, false, nil)
+	if a := strings.Join(inv.Args, " "); strings.Contains(a, "-fr") || !strings.Contains(a, "-deny ") {
 		t.Errorf("following switched off: %s", a)
 	}
 
@@ -665,7 +667,7 @@ func TestReverseLookupAdapter(t *testing.T) {
 func TestPlainHTTPOn443IsATarget(t *testing.T) {
 	dir := t.TempDir()
 	cfg, _ := Validate(httpxDescriptor, map[string]any{})
-	inv, err := HttpxInvocation("/b", dir, []string{"203.0.113.50", "203.0.113.50:8080", PlainHTTPTarget("203.0.113.50", 443), PlainHTTPTarget("web.example.com", 443)}, cfg, nil, false)
+	inv, err := HttpxInvocation("/b", dir, []string{"203.0.113.50", "203.0.113.50:8080", PlainHTTPTarget("203.0.113.50", 443), PlainHTTPTarget("web.example.com", 443)}, cfg, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +679,7 @@ func TestPlainHTTPOn443IsATarget(t *testing.T) {
 		t.Errorf("targets file:\n%s", got)
 	}
 	for _, bad := range []string{"http://web.example.com", "http://web.example.com:0", "http://web.example.com:443/admin", "https://web.example.com:443", "http://web example.com:443", "http://-o:443", "ftp://web.example.com:21"} {
-		if _, err := HttpxInvocation("/b", dir, []string{bad}, cfg, nil, false); err == nil {
+		if _, err := HttpxInvocation("/b", dir, []string{bad}, cfg, nil, false, nil); err == nil {
 			t.Errorf("%q accepted as a probe target", bad)
 		}
 	}

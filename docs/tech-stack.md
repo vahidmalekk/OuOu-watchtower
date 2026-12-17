@@ -1,5 +1,10 @@
 # Technology stack evaluation
 
+> **Status (2026-12-17).** Several choices listed here were not adopted: there is no generated API
+> code (handlers and the TypeScript client are hand-written), no cron library, no shadcn/ui, no
+> TanStack Table, React Hook Form, Zod or Recharts, no event stream, no linters or scanners in CI,
+> no testcontainers and no Vitest. What is used: `go.mod` and `web/package.json`.
+
 The proposed stack is sound. No replacement is recommended; the table records what was chosen inside
 each slot and why. Versions are pinned in Phase 1 against what is current then, not guessed here.
 

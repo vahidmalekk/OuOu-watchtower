@@ -262,12 +262,14 @@ func TestNetworkPolicyOfTheProviderClients(t *testing.T) {
 	_, err = Check(ctx, Client(or, 2*time.Second), or, "https://10.1.2.3", goodKey)
 	wantErr(t, err, "private address")
 	// A local provider may be on a private network or a public address; a hosted one only public.
-	for _, a := range []string{"10.1.2.3", "172.17.0.1", "192.168.1.20", "fd00::5", "203.0.113.7"} {
+	// (203.0.113.7 stood for "a public address" here until 17 December 2026; it is a documentation
+	// address, refused since then like the other reserved ranges.)
+	for _, a := range []string{"10.1.2.3", "172.17.0.1", "192.168.1.20", "fd00::5", "8.8.8.8"} {
 		if err := policyFor(ollama).Permitted(netip.MustParseAddr(a)); err != nil {
 			t.Errorf("ollama to %s refused: %v", a, err)
 		}
 	}
-	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "100.64.0.1", "0.0.0.0"} {
+	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "203.0.113.7"} {
 		if policyFor(ollama).Permitted(netip.MustParseAddr(a)) == nil {
 			t.Errorf("ollama to %s allowed", a)
 		}

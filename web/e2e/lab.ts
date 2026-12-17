@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, type Browser, type Page } from '@playwright/test'
+import { expect, type Browser, type Locator, type Page } from '@playwright/test'
 
 // Shared helpers for the discovery specs, which run against the closed DNS lab (deploy/lab).
 
@@ -64,4 +64,19 @@ export async function runScan(page: Page, project: string): Promise<void> {
   const bar = page.getByRole('progressbar', { name: new RegExp(`scan of ${project}`, 'i') })
   await expect(bar).toBeVisible({ timeout: 20_000 })
   await expect(page.getByRole('button', { name: 'Start scan' })).toBeEnabled({ timeout: 120_000 })
+}
+
+/**
+ * Every step of the scan completed: each named step has a row that says so, and every row of the
+ * tool-runs table does. (The tests used to count a fixed number of completed steps; scans gained
+ * steps since, such as finding the domains' own name servers, so the number told nothing.)
+ */
+export async function expectEveryStepCompleted(runs: Locator, steps: string[]) {
+  for (const step of steps) {
+    const row = runs.getByRole('row').filter({ has: runs.page().getByText(step, { exact: true }) })
+    await expect(row.getByText('Completed', { exact: true }), `step "${step}"`).toBeVisible()
+  }
+  const rows = (await runs.getByRole('row').count()) - 1 // without the header row
+  expect(rows, 'the scan ran no step').toBeGreaterThanOrEqual(steps.length)
+  await expect(runs.getByText('Completed', { exact: true })).toHaveCount(rows)
 }

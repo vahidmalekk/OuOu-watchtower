@@ -39,6 +39,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/ai"
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/shots"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
@@ -72,6 +73,8 @@ type Config struct {
 	CrtshURL string
 	// WaybackURL overrides where the Wayback Machine is reached (tests). Empty: the public service.
 	WaybackURL string
+	// SubdomainCenterURL overrides where subdomain.center is reached (tests). Empty: the public service.
+	SubdomainCenterURL string
 	// ScreenshotURL is the address of the screenshot service. Empty: the step is not run.
 	ScreenshotURL string
 	// NameServerPort overrides the port on which the domains' own name servers are asked (tests).
@@ -94,6 +97,9 @@ type Runner struct {
 	Limits func() (maxTools, maxHosts int, toolTimeout time.Duration)
 	// AIClient, when set, replaces the HTTP client used to reach an AI provider (tests).
 	AIClient func(ai.Descriptor, time.Duration) *http.Client
+	// OnStep, when set, is called with the name of each step as it begins (tests use it to stop a
+	// scan at a chosen point).
+	OnStep func(step string)
 }
 
 // Outcome is the result of a scan run.
@@ -101,6 +107,9 @@ type Outcome struct {
 	State string
 	Error string
 	Stats map[string]any
+	// Recovery is set when a run that was to start again could not go back to the state saved
+	// before the scan (recoveryLost, recoveryUnrestored). Finalize acts on it.
+	Recovery string
 }
 
 type plan struct {
@@ -146,6 +155,16 @@ type run struct {
 	counters  map[string]int
 	events    map[string]int
 	warnings  []string
+	recovery  string // see Outcome.Recovery
+	// wildcardUnknown: the question whether the domains answer for any name did not get through.
+	// Nothing then tells a real name from a wildcard's answer, so no step guesses names.
+	wildcardUnknown bool
+	// httpBlackout: no host answered the HTTP probe although some did before. That is taken for a
+	// fault of the probe; what the hosts answered last stays, and no host is checked against it.
+	httpBlackout bool
+	// resolvedNow holds the hosts whose addresses were looked up in this scan. Only these are
+	// probed: the address a host had in an earlier scan may belong to someone else by now.
+	resolvedNow map[uuid.UUID]bool
 	threshold int32
 }
 
@@ -179,6 +198,22 @@ func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
 		assets: map[string]db.Asset{}, seen: map[string]bool{}, wildcard: map[string]map[string]bool{}, auth: map[string][]string{},
 		counters: map[string]int{}, events: map[string]int{},
 		log: r.Log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())}
+	// Before anything is written: save the state this scan compares with, or, when this is not the
+	// scan's first run, put it back. A scan that can do neither does not run. See recover.go.
+	x.project.ID = scan.ProjectID // for the event that reports the failure
+	// Its cancellation was asked for while its worker was already gone, and the scan came back
+	// into the queue. It does not run again: it ends as cancelled, and Finalize puts the project
+	// back to the state before it, since nothing of what the earlier run stored was reported.
+	if scan.CancelRequested {
+		_ = x.Q.CloseOpenToolExecutions(context.WithoutCancel(ctx), db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Not run: the scan was cancelled.", ScanID: scan.ID})
+		return Outcome{State: "CANCELLED", Error: "Cancelled by a user. The project was put back to the state before this scan.",
+			Stats: map[string]any{"events": map[string]int{}, "warnings": []string{}}, Recovery: recoveryAbandon}
+	}
+	if err := x.rewind(ctx); err != nil {
+		out := x.outcome(ctx, nil, err)
+		out.Recovery = x.recovery
+		return out
+	}
 	plans, err := x.prepare(ctx)
 	if err != nil {
 		x.log.Error("scan could not be prepared", "error", err.Error())
@@ -350,6 +385,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	for _, s := range seeds {
 		add("subfinder", sub, s)
 		add("crtsh", crtsh, s)
+		if sc, ok := tools.Lookup("subdomaincenter"); ok {
+			add("subcenter", sc, s)
+		}
 		add("wayback", wayback, s)
 		add("amass", amass, s)
 		add("brute", brute, s)
@@ -439,6 +477,9 @@ func (x *run) redact(s string) string {
 }
 
 func (x *run) step(ctx context.Context, s string) {
+	if x.OnStep != nil {
+		x.OnStep(s)
+	}
 	_ = x.Q.SetScanStep(context.WithoutCancel(ctx), db.SetScanStepParams{CurrentStep: s, ID: x.scan.ID})
 }
 
@@ -472,6 +513,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 	}
 	// Enumeration tools are independent of each other: run them concurrently, bounded.
 	enum := append(append(append(append(byKind("subfinder"), byKind("crtsh")...), byKind("wayback")...), byKind("brute")...), byKind("amass")...)
+	enum = append(enum, byKind("subcenter")...)
 	if len(enum) > 0 && ctx.Err() == nil {
 		x.step(ctx, "Enumerating subdomains")
 		sem := make(chan struct{}, max(1, x.Cfg.MaxToolsPerScan))
@@ -485,6 +527,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 			go func(p *plan) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				defer x.guard(p)
 				if ctx.Err() != nil {
 					return
 				}
@@ -493,6 +536,8 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 					x.runSubfinder(ctx, p)
 				case "crtsh":
 					x.runCrtsh(ctx, p)
+				case "subcenter":
+					x.runSubdomainCenter(ctx, p)
 				case "wayback":
 					x.runWayback(ctx, p)
 				case "amass":
@@ -783,7 +828,8 @@ func (x *run) runWildcard(ctx context.Context, p *plan) {
 	state := m.final()
 	x.finish(ctx, p, state, m.res, answered, m.rejected, "")
 	if state != "COMPLETED" {
-		x.warn("wildcard DNS check did not complete; results may include wildcard matches")
+		x.wildcardUnknown = true
+		x.warn("the wildcard DNS check did not complete, so no names were guessed in this scan (brute force, variations, AI guesses): a guessed name could not be told apart from a wildcard's answer")
 		return
 	}
 	for s, set := range x.wildcard {
@@ -990,9 +1036,25 @@ func (x *run) runCrtsh(ctx context.Context, p *plan) {
 }
 
 func (x *run) runBrute(ctx context.Context, p *plan) {
-	words := tools.BruteWords(x.bruteCfg)
-	if len(words) == 0 {
+	if x.wildcardUnknown {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
+	all := tools.BruteWords(x.bruteCfg)
+	if len(all) == 0 {
 		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Nothing to try: the built-in word list is switched off and your own word list is empty.")
+		return
+	}
+	// A name in the project's exclusions is never asked about.
+	words := all[:0:0]
+	for _, w := range all {
+		if x.scope.ClassifyHost(w+"."+p.input) == scope.InScope {
+			words = append(words, w)
+		}
+	}
+	leftOut := len(all) - len(words)
+	if len(words) == 0 {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, fmt.Sprintf("Nothing to try: all %d words make names that are in the project's exclusions.", leftOut))
 		return
 	}
 	filtered := 0
@@ -1021,6 +1083,9 @@ func (x *run) runBrute(ctx context.Context, p *plan) {
 		detail := fmt.Sprintf("%d words tried.", len(words))
 		if len(own) > 0 {
 			detail = fmt.Sprintf("%d words tried at the domain's own name servers.", len(words))
+		}
+		if leftOut > 0 {
+			detail += fmt.Sprintf(" %d left out: they make names that are in the project's exclusions.", leftOut)
 		}
 		if filtered > 0 {
 			detail += fmt.Sprintf(" %d of the names that resolved only match the domain's wildcard answer (it answers for any name) and were discarded.", filtered)
@@ -1185,7 +1250,9 @@ func (x *run) event(ctx context.Context, typ, severity string, a *db.Asset, summ
 		}
 		return b
 	}
-	n, err := x.Q.InsertEvent(ctx, db.InsertEventParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Severity: severity,
+	// Not cancelled with the scan: the change it reports is already stored, and an event lost here
+	// would never be written (a cancelled or timed-out scan does not run again).
+	n, err := x.Q.InsertEvent(context.WithoutCancel(ctx), db.InsertEventParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: typ, Severity: severity,
 		AssetID: assetID, ScanID: &x.scan.ID, Summary: truncate(summary, 500), Previous: toJSON(prev), Current: toJSON(cur),
 		Source: toJSON(source), Baseline: baseline, DedupKey: hex.EncodeToString(sum[:])})
 	if err != nil {
@@ -1332,7 +1399,9 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 				}
 			}
 			sort.Strings(addrs)
-			_ = x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: addrs, CdnChecked: true, CdnName: truncate(cdnName, 60)})
+			if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: addrs, CdnChecked: true, CdnName: truncate(cdnName, 60)}); err == nil {
+				x.markResolved(asset.ID)
+			}
 			return
 		}
 		x.count("wildcard_passive_accepted", 1)
@@ -1351,9 +1420,6 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 		x.event(ctx, "ASSET_VERIFIED", "info", &asset, host+" verified by DNS resolution",
 			map[string]any{"verification": "unverified"}, map[string]any{"verification": "verified"}, map[string]any{"module": p.module, "tool": p.tool}, "")
 		x.count("newly_verified", 1)
-	}
-	if err := x.Q.MarkAssetVerified(ctx, asset.ID); err != nil {
-		x.log.Error("could not mark asset verified", "error", err.Error())
 	}
 	_ = x.Q.UpsertAssetSource(ctx, db.UpsertAssetSourceParams{AssetID: asset.ID, ToolID: p.tool, Provider: ""})
 	x.observe(ctx, p, asset, map[string]any{"records": f.Records, "status": f.Status})
@@ -1443,11 +1509,12 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			}
 		}
 	}
-	// Where the name points right now, and whether those addresses belong to a CDN or WAF.
-	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: keys(curIPs),
-		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
-		x.log.Error("could not store host addresses", "error", err.Error())
+	// The host is verified only now that its records are stored: a scan stopped in between leaves it
+	// unverified, and the next one takes a first look at it again instead of announcing every record.
+	if err := x.Q.MarkAssetVerified(ctx, asset.ID); err != nil {
+		x.log.Error("could not mark asset verified", "error", err.Error())
 	}
+	observedIPs := keys(curIPs)
 	// A stored record that a complete resolution no longer returns is counted as missing; it is
 	// only removed after the configured number of consecutive misses.
 	if completed {
@@ -1476,14 +1543,50 @@ func (x *run) applyResolution(ctx context.Context, p *plan, row db.ListResolvabl
 			curIPs[ip] = true
 		}
 	}
+	// Where the name points right now, and whether those addresses belong to a CDN or WAF. After a
+	// complete answer: what it returned (an address that is no longer returned is not probed while
+	// its removal is being confirmed; it may belong to someone else). After an incomplete answer:
+	// the addresses the host had as well, since the answer is no evidence that they are gone.
+	storeIPs := observedIPs
+	if !completed {
+		storeIPs = keys(curIPs)
+	}
+	sort.Strings(storeIPs)
+	if err := x.Q.UpsertHostAddresses(ctx, db.UpsertHostAddressesParams{AssetID: asset.ID, ProjectID: x.project.ID, Ips: storeIPs,
+		CdnChecked: true, CdnName: truncate(cdnName, 60)}); err != nil {
+		x.log.Error("could not store host addresses", "error", err.Error())
+	} else {
+		x.markResolved(asset.ID)
+	}
 	if cdnRotation && !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
 		x.count("cdn_address_rotations", 1)
 	} else if !hostFresh && len(prevIPs) > 0 && !sameSet(prevIPs, curIPs) {
 		prev, cur := keys(prevIPs), keys(curIPs)
-		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset,
-			fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", ")),
+		sort.Strings(prev)
+		sort.Strings(cur)
+		var added, gone []string
+		for _, ip := range cur {
+			if !prevIPs[ip] {
+				added = append(added, ip)
+			}
+		}
+		for _, ip := range prev {
+			if !curIPs[ip] {
+				gone = append(gone, ip)
+			}
+		}
+		summary := fmt.Sprintf("%s now resolves to %s (was %s)", host, strings.Join(cur, ", "), strings.Join(prev, ", "))
+		switch {
+		case len(gone) == 0:
+			summary = fmt.Sprintf("%s also resolves to %s (until now: %s)", host, strings.Join(added, ", "), strings.Join(prev, ", "))
+		case len(added) == 0:
+			summary = fmt.Sprintf("%s no longer resolves to %s (now: %s)", host, strings.Join(gone, ", "), strings.Join(cur, ", "))
+		}
+		x.event(ctx, "IP_ADDRESS_CHANGED", "medium", &asset, summary,
 			map[string]any{"addresses": prev}, map[string]any{"addresses": cur}, map[string]any{"module": p.module, "tool": p.tool},
-			strings.Join(prev, ",")+">"+strings.Join(cur, ","))
+			// With the scan in the key, a host that moves back and forth between the same addresses
+			// is reported every time it moves, not only the first time.
+			strings.Join(prev, ",")+">"+strings.Join(cur, ",")+"|"+x.scan.ID.String())
 	}
 }
 
@@ -1555,10 +1658,12 @@ func (x *run) runLiveness(ctx context.Context, p *plan, unresolved []db.ListReso
 			map[string]any{"status": "active"}, map[string]any{"status": "inactive"},
 			map[string]any{"module": p.module, "tool": p.tool, "missed_checks": n}, "")
 		// Its records go with it; the host event already tells the story.
-		if recs, err := x.Q.ListDNSRecordsForHost(ctx, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: h}); err == nil {
+		// (Not cancelled with the scan: an inactive host must not keep active records.)
+		bg := context.WithoutCancel(ctx)
+		if recs, err := x.Q.ListDNSRecordsForHost(bg, db.ListDNSRecordsForHostParams{ProjectID: x.project.ID, Host: h}); err == nil {
 			for _, r := range recs {
 				if r.Status == "active" {
-					_ = x.Q.DeactivateAsset(ctx, r.ID)
+					_ = x.Q.DeactivateAsset(bg, r.ID)
 				}
 			}
 		}
@@ -1584,9 +1689,10 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 		}
 	}
 	cause := context.Cause(ctx)
+	// Why the scan stopped comes first. Preparing a scan takes a while (it includes the TLD brute
+	// force and many database calls), and a shutdown or a cancel during it surfaces as an error of
+	// whatever call was running: that is an interrupted scan, not a failed one.
 	switch {
-	case prepErr != nil:
-		out.State, out.Error = "FAILED", prepErr.Error()
 	case errors.Is(cause, ErrShutdown):
 		out.State = StateReleased
 		return out
@@ -1597,6 +1703,8 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 		out.State, out.Error = "CANCELLED", "Cancelled by a user."
 	case ctx.Err() != nil:
 		out.State, out.Error = "TIMED_OUT", "The scan exceeded its time limit."
+	case prepErr != nil:
+		out.State, out.Error = "FAILED", prepErr.Error()
 	case completed == 0:
 		out.State, out.Error = "FAILED", "No tool completed successfully."
 	case failed > 0 || len(x.warnings) > 0:
@@ -1622,10 +1730,15 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 // Finalize persists a scan's outcome and, in the same transaction, queues the notifications it
 // produced (transactional outbox). It returns false if this worker no longer owns the scan.
 func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, out Outcome) (bool, error) {
-	ctx = context.WithoutCancel(ctx)
+	// Not cancelled with the scan or the worker, but not without an end either: a call on a dead
+	// connection must come back so that the caller can try again.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	if out.State == StateReleased {
-		n, err := r.Q.ReleaseScan(ctx, db.ReleaseScanParams{ID: scan.ID, WorkerID: workerID})
-		_ = r.Q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Interrupted: the worker stopped. The scan will run again.", ScanID: scan.ID})
+		n, err := r.Q.ReleaseScan(ctx, db.ReleaseScanParams{ID: scan.ID, WorkerID: workerID, Attempt: scan.Attempt})
+		if n == 1 { // only the run that owns the scan may touch its steps
+			_ = r.Q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Interrupted: the worker stopped. The scan will run again.", ScanID: scan.ID})
+		}
 		return n == 1, err
 	}
 	stats, _ := json.Marshal(out.Stats)
@@ -1635,14 +1748,63 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 	}
 	defer tx.Rollback(ctx)
 	q := r.Q.WithTx(tx)
-	n, err := q.FinishScan(ctx, db.FinishScanParams{State: out.State, Error: truncate(out.Error, 500), Stats: stats, ID: scan.ID, WorkerID: workerID})
+	n, err := q.FinishScan(ctx, db.FinishScanParams{State: out.State, Error: truncate(out.Error, 500), Stats: stats, ID: scan.ID, WorkerID: workerID, Attempt: scan.Attempt})
 	if err != nil {
 		return false, err
 	}
 	if n == 0 {
 		return false, nil
 	}
-	usable := out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED"
+	// The scan has ended. What becomes of the state saved before it depends on how.
+	switch out.Recovery {
+	case recoveryLost:
+		// Nothing could be put back. The scan and the project say so; see scansnap.MarkLost.
+		if err := scansnap.MarkLost(ctx, tx, scan.ID, scan.ProjectID); err != nil {
+			return false, err
+		}
+		if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
+			return false, err
+		}
+	case recoveryUnrestored, recoveryAbandon:
+		// The run did not put the state back (it could not, or the scan was cancelled before it
+		// ran again); it is done here, in this transaction. An error leaves the scan running:
+		// Finalize is tried again, and after that the scheduler takes the scan over.
+		lost, err := scansnap.Abandon(ctx, tx, scan.ID, scan.ProjectID)
+		if err != nil {
+			return false, fmt.Errorf("put back the state before the scan: %w", err)
+		}
+		if lost {
+			out.Recovery = recoveryLost
+			if err := scansnap.MarkLost(ctx, tx, scan.ID, scan.ProjectID); err != nil {
+				return false, err
+			}
+		}
+		// The restore removed this scan's events, the one that reports its failure among them.
+		// (A cancelled scan has no such event.)
+		if out.State == "FAILED" || out.State == "TIMED_OUT" {
+			if err := scansnap.RecordFailure(ctx, tx, scan.ID, scan.ProjectID, out.State, out.Error); err != nil {
+				return false, err
+			}
+		}
+	default:
+		// Decisions people made about alerts and findings of an interrupted run go to the alerts
+		// and findings this run wrote in their place.
+		carried, err := scansnap.Reattach(ctx, tx, scan.ID, scan.ProjectID)
+		if err != nil {
+			return false, err
+		}
+		if carried != (scansnap.Carried{}) {
+			note, _ := json.Marshal(map[string]int{"closures_carried": carried.Closures, "closures_not_carried": carried.ClosuresDropped,
+				"triage_carried": carried.Triage, "triage_not_carried": carried.TriageDropped})
+			if _, err := tx.Exec(ctx, `UPDATE scans SET stats = stats || $2::jsonb WHERE id = $1`, scan.ID, note); err != nil {
+				return false, err
+			}
+		}
+		if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
+			return false, err
+		}
+	}
+	usable := (out.State == "COMPLETED" || out.State == "PARTIALLY_COMPLETED") && out.Recovery == ""
 	if err := q.MarkProjectScanned(ctx, db.MarkProjectScannedParams{BaselineDone: usable, ID: scan.ProjectID}); err != nil {
 		return false, err
 	}
@@ -1707,6 +1869,12 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		var matched []db.ListEventsRow
 		for _, e := range events {
 			if e.Baseline && !project.NotifyBaseline {
+				continue
+			}
+			// A scan that could not go back to the state before it sends that it failed, and why.
+			// The changes its interrupted run stored are incomplete and were compared with a state
+			// that can no longer be vouched for: they stay on the scan's page and are not sent.
+			if out.Recovery == recoveryLost && e.Type != "SCAN_FAILED" {
 				continue
 			}
 			if !notify.Matches(ch.EventTypes, ch.MinSeverity, ch.VulnMinSeverity, e.Type, e.Severity) {
@@ -1927,6 +2095,7 @@ func (x *run) runScreenshots(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(r db.ListProbeHostsRow) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			sctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+15)*time.Second)
 			defer cancel()
@@ -2112,7 +2281,7 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 	type check struct{ zone, ip string }
 	var checks []check
 	seenCheck := map[check]bool{}
-	internal := 0
+	internal, excludedNS := 0, 0
 	for _, zone := range keys(setOfValues(zoneOf)) {
 		for _, n := range nsOf[zone] {
 			for _, ip := range addrOf[n] {
@@ -2123,6 +2292,11 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 				seenCheck[c] = true
 				if internalAddr(ip) && !x.Cfg.AllowInternalProbe {
 					internal++
+					continue
+				}
+				// Nor an address the project excluded: every later query of the scan would go there.
+				if a, err := netip.ParseAddr(ip); err == nil && x.scope.ClassifyAddr(a) == scope.Excluded {
+					excludedNS++
 					continue
 				}
 				checks = append(checks, c)
@@ -2138,6 +2312,7 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(c check) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			if tools.AnswersForZone(ctx, net.JoinHostPort(c.ip, fmt.Sprint(port)), c.zone, 3*time.Second) {
 				gmu.Lock()
@@ -2181,6 +2356,9 @@ func (x *run) runNameServers(ctx context.Context, p *plan) {
 	detail := "Name servers that answer for their zone — " + strings.Join(parts, "; ") + "."
 	if internal > 0 {
 		detail += fmt.Sprintf(" %d address(es) are internal and were not used.", internal)
+	}
+	if excludedNS > 0 {
+		detail += fmt.Sprintf(" %d address(es) are in the project's exclusions and were not used.", excludedNS)
 	}
 	if used == 0 {
 		detail += " The configured resolvers are used."
@@ -2483,6 +2661,7 @@ func (x *run) runVHosts(ctx context.Context, p *plan) {
 		sem <- struct{}{}
 		go func(t *vhostTarget) {
 			defer wg.Done()
+			defer x.guard(nil)
 			defer func() { <-sem }()
 			if tctx.Err() != nil {
 				mu.Lock()
@@ -2656,6 +2835,22 @@ func internalAddr(ip string) bool {
 // probeHosts returns the hostnames that may be actively probed: in scope, verified, active, and not
 // pointing at an internal address (an external-attack-surface tool must not scan the network it
 // runs in unless the operator explicitly allows it).
+// markResolved records that a host's addresses were looked up in this scan (see resolvedNow).
+func (x *run) markResolved(id uuid.UUID) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.resolvedNow == nil {
+		x.resolvedNow = map[uuid.UUID]bool{}
+	}
+	x.resolvedNow[id] = true
+}
+
+func (x *run) wasResolved(id uuid.UUID) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.resolvedNow[id]
+}
+
 func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 	rows, err := x.Q.ListProbeHosts(ctx, x.project.ID)
 	if err != nil {
@@ -2670,10 +2865,25 @@ func (x *run) probeHosts(ctx context.Context) ([]db.ListProbeHostsRow, error) {
 			}
 		} else if x.scope.ClassifyHost(r.Value) != scope.InScope {
 			continue
+		} else if !x.wasResolved(r.ID) {
+			// Its addresses are those of an earlier scan, and may belong to someone else by now.
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "did not resolve in this scan", AssetID: r.ID})
+			x.count("probe_skipped_not_resolved", 1)
+			continue
 		}
-		internal := false
+		// An address or range in the project's exclusions must never be touched, whatever name
+		// points at it: a hostname that resolves there is not probed, by address or by name.
+		internal, excluded := false, false
 		for _, ip := range r.Ips {
 			internal = internal || internalAddr(ip)
+			if a, err := netip.ParseAddr(ip); err == nil && x.scope.ClassifyAddr(a) == scope.Excluded {
+				excluded = true
+			}
+		}
+		if excluded && r.Type != "ip_address" {
+			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "resolves to an address in the project's exclusions", AssetID: r.ID})
+			x.count("probe_skipped_excluded_address", 1)
+			continue
 		}
 		if internal && !x.Cfg.AllowInternalProbe {
 			_ = x.Q.SetHostPortsSkipped(ctx, db.SetHostPortsSkippedParams{Reason: "resolves to an internal address", AssetID: r.ID})
@@ -2787,7 +2997,7 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			x.log.Error("could not store an address", "error", err.Error())
 			continue
 		}
-		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(nil, "", ports), AssetID: a.ID}); err != nil {
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(nil, "", ports), PortMisses: []byte("{}"), AssetID: a.ID}); err != nil {
 			x.log.Error("could not store open ports", "error", err.Error())
 		}
 		list := make([]string, len(ports))
@@ -2809,6 +3019,11 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			ports = append(ports, port)
 		}
 		sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+		// A port that was open and was not found this time is not closed yet: one scan that misses
+		// it may only mean that the host was unreachable or blocked the scanner for a while. It stays
+		// in the list, with a count, until the project's number of scans in a row has missed it; only
+		// then is it reported as closed. See confirmedClosed.
+		misses := map[string]int{}
 		if r.PortsCheckedAt != nil { // not the first look at this host: report what changed
 			a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
 			prev := map[int32]bool{}
@@ -2816,24 +3031,56 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 				prev[port] = true
 			}
 			src := map[string]any{"module": p.module, "tool": p.tool}
-			for _, port := range ports {
+			closed, kept, counts := confirmedClosed(r.Ports, found[host], r.PortMisses, int(x.threshold))
+			misses = counts
+			seen := append([]int32(nil), ports...)
+			ports = append(ports, kept...)
+			sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+			for _, port := range seen {
 				if !prev[port] {
 					x.portOpened = append(x.portOpened, openedPort{asset: a, host: host, port: port, before: r.Ports, after: ports, source: src})
 				}
 			}
-			for _, port := range r.Ports {
-				if !found[host][port] {
-					x.event(ctx, "PORT_CLOSED", "low", &a, fmt.Sprintf("Port %d is no longer open on %s", port, host),
-						map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
+			for _, port := range closed {
+				summary := fmt.Sprintf("Port %d is no longer open on %s", port, host)
+				if x.threshold > 1 {
+					summary += fmt.Sprintf(" (not found by %d scans in a row)", x.threshold)
 				}
+				x.event(ctx, "PORT_CLOSED", "low", &a, summary,
+					map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
 			}
+			x.count("ports_missed_unconfirmed", len(kept))
 		}
-		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(r.Tech, "", ports), AssetID: r.ID}); err != nil {
+		rawMisses, _ := json.Marshal(misses)
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(r.Tech, "", ports), PortMisses: rawMisses, AssetID: r.ID}); err != nil {
 			x.log.Error("could not store open ports", "error", err.Error())
 		}
 		x.count("open_ports", len(ports))
 	}
 	x.count("hosts_port_scanned", len(targets))
+}
+
+// confirmedClosed decides what to do with the ports that were open before (prev) and were not found
+// by this scan (found holds what was). misses is the stored count per port; threshold is how many
+// scans in a row must miss a port before it counts as closed. It returns the ports to report as
+// closed now, the ports to keep in the list for the time being, and the new counts.
+func confirmedClosed(prev []int32, found map[int32]bool, misses []byte, threshold int) (closed, kept []int32, counts map[string]int) {
+	before := map[string]int{}
+	_ = json.Unmarshal(misses, &before)
+	counts = map[string]int{}
+	for _, port := range prev {
+		if found[port] {
+			continue // seen again: its count starts over
+		}
+		key := fmt.Sprint(port)
+		if n := before[key] + 1; n >= threshold {
+			closed = append(closed, port)
+		} else {
+			counts[key] = n
+			kept = append(kept, port)
+		}
+	}
+	return closed, kept, counts
 }
 
 type openedPort struct {
@@ -3069,6 +3316,7 @@ func (x *run) runServices(ctx context.Context, p *plan) {
 						Extracted: []string{truncate(v.Evidence, 700)}, ScanID: &x.scan.ID, TemplatesVersion: "", EngineVersion: x.versions[p.tool], Endpoint: at})
 					if err != nil {
 						x.log.Error("could not store vulnerability", "error", err.Error())
+						x.count("findings_not_stored", 1)
 						continue
 					}
 					_ = x.Q.InsertVulnerabilitySighting(bg, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: ""})
@@ -3093,6 +3341,12 @@ func (x *run) runServices(ctx context.Context, p *plan) {
 	ids := make([]uuid.UUID, 0, len(checked))
 	for id := range checked {
 		ids = append(ids, id)
+	}
+	// A finding that was reported but could not be stored would look like one that was not reported.
+	// Rather than count it as gone, nothing is counted as gone in this scan.
+	if x.counters["findings_not_stored"] > 0 {
+		x.warn("%d finding(s) were reported but could not be stored; no finding is counted as no longer reported in this scan", x.counters["findings_not_stored"])
+		return
 	}
 	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: true})
 	if err != nil {
@@ -3306,7 +3560,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 	}
 	results := map[string][]tools.Finding{}
 	state, _ := x.runTool(ctx, p, func(dir string) (tools.Invocation, error) {
-		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe)
+		return tools.HttpxInvocation(x.Cfg.BinDir, dir, targets, cfg, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe, x.scope.ExcludedNetworks())
 	}, func(line []byte) bool {
 		f, ok := tools.ParseHttpxLine(line)
 		if !ok {
@@ -3332,6 +3586,7 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 	}
 	if !anyUp && wasUp {
 		x.warn("no host answered HTTP although some did before; treated as a probe failure, nothing was changed")
+		x.httpBlackout = true
 		return
 	}
 	for _, r := range rows {
@@ -3406,7 +3661,22 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 			src := map[string]any{"module": p.module, "tool": p.tool}
 			switch {
 			case prevUp && !up:
-				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s stopped answering HTTP (was %d)", r.Value, prevStatus),
+				// No answer in one scan may only mean that the host was unreachable for a moment. What
+				// is stored about its last answer stays until enough scans in a row got none; then it
+				// is reported, once.
+				if int(r.HttpMisses)+1 < int(x.threshold) {
+					if err := x.Q.MissHostHTTP(ctx, r.ID); err != nil {
+						x.log.Error("could not count a missing HTTP answer", "error", err.Error())
+					}
+					x.count("http_missed_unconfirmed", 1)
+					x.count("hosts_http_up", 1) // still counted as answering until confirmed otherwise
+					continue
+				}
+				summary := fmt.Sprintf("%s stopped answering HTTP (was %d)", r.Value, prevStatus)
+				if x.threshold > 1 {
+					summary = fmt.Sprintf("%s stopped answering HTTP (was %d; no answer in %d scans in a row)", r.Value, prevStatus, x.threshold)
+				}
+				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, summary,
 					map[string]any{"up": true, "status": prevStatus}, map[string]any{"up": false}, src, "down|"+x.scan.ID.String())
 			case !prevUp && up:
 				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s now answers HTTP (%d)", r.Value, *status),
@@ -3667,11 +3937,19 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 	var ids []uuid.UUID
 	for _, r := range rows {
 		switch target, isAlias := aliasOf[r.ID]; {
+		case x.httpBlackout:
+			skipped["no host answered the HTTP probe in this scan"] = append(skipped["no host answered the HTTP probe in this scan"], r.ID)
+			continue
 		case r.HttpCheckedAt == nil:
 			skipped["not probed for HTTP yet"] = append(skipped["not probed for HTTP yet"], r.ID)
 			continue
 		case r.HttpUp == nil || !*r.HttpUp:
 			skipped["does not answer HTTP"] = append(skipped["does not answer HTTP"], r.ID)
+			continue
+		case r.HttpMisses > 0:
+			// It did not answer in the latest probe, and is not yet counted as down (repeated-miss
+			// rule). Checking it would find nothing and count its findings as no longer there.
+			skipped["did not answer HTTP in the latest probe"] = append(skipped["did not answer HTTP in the latest probe"], r.ID)
 			continue
 		case isAlias && r.CdnName == "":
 			reason := "alias of " + truncate(target, 120) + ", which is outside the project's scope (third-party hosting)"
@@ -3743,7 +4021,7 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 	defer nucleiMu.Unlock()
 	var last tools.NucleiStats
 	state, _ := x.runToolT(ctx, p, time.Duration(cfg.Int("max_minutes"))*time.Minute, func(dir string) (tools.Invocation, error) {
-		inv, err := tools.NucleiInvocation(x.Cfg.BinDir, dir, home, targets, cfg, policy, x.cfg["dnsx"].List("resolvers"))
+		inv, err := tools.NucleiInvocation(x.Cfg.BinDir, dir, home, targets, cfg, policy, x.cfg["dnsx"].List("resolvers"), x.Cfg.AllowInternalProbe, x.scope.ExcludedNetworks())
 		inv.OnStderr = func(line []byte) {
 			if st, ok := tools.ParseNucleiStats(line); ok {
 				last = st
@@ -3769,6 +4047,7 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 			ScanID: &x.scan.ID, TemplatesVersion: tplVersion, EngineVersion: x.versions[p.tool], Endpoint: findingEndpoint(v.MatchedAt, f.Host)})
 		if err != nil {
 			x.log.Error("could not store vulnerability", "error", err.Error())
+			x.count("findings_not_stored", 1)
 			return false
 		}
 		_ = x.Q.InsertVulnerabilitySighting(ctx, db.InsertVulnerabilitySightingParams{VulnerabilityID: row.ID, ScanID: x.scan.ID, TemplatesVersion: tplVersion})
@@ -3806,7 +4085,18 @@ func (x *run) runNuclei(ctx context.Context, p *plan, httpState string) {
 		x.log.Error("could not record checked hosts", "error", err.Error())
 	}
 	x.count("hosts_vuln_checked", len(ids))
-	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false})
+	if x.counters["findings_not_stored"] > 0 {
+		x.warn("%d finding(s) were reported but could not be stored; no finding is counted as no longer reported in this scan", x.counters["findings_not_stored"])
+		return
+	}
+	// The findings this check could have reported: at the addresses it was given (or recorded per
+	// host), of the severities and from the templates the policy selected.
+	endpoints := append([]string{}, targets...)
+	for _, r := range byHost {
+		endpoints = append(endpoints, r.Value)
+	}
+	missed, err := x.Q.MissVulnerabilities(bg, db.MissVulnerabilitiesParams{ProjectID: x.project.ID, AssetIds: ids, ScanID: x.scan.ID, FromServiceScan: false,
+		Endpoints: endpoints, Severities: policy.Severities, ExcludedIds: policy.ExcludeIDs})
 	if err != nil {
 		x.log.Error("could not update unreported vulnerabilities", "error", err.Error())
 		return

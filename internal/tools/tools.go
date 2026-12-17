@@ -48,7 +48,7 @@ var Modules = []Module{
 	{ModulePortScan, "Port scanning", "Finds open TCP ports on verified hostnames that are not behind a CDN or WAF. Runs only in projects that permit active probing."},
 	{ModuleHTTPProbe, "HTTP probing and technology detection", "Checks which hostnames answer HTTP, with status, title, web server and recognised technologies. Runs only in projects that permit active probing."},
 	{ModuleVHost, "Virtual host scanning", "Looks for sites that a web server serves under a name DNS does not point at it. Runs only in projects that permit active probing."},
-	{ModuleScreenshot, "Screenshots", "Takes a picture of every web page that answers, for a quick look at what each host serves. Runs only in projects that permit active probing."},
+	{ModuleScreenshot, "Web page screenshots", "Takes a picture of every web page that answers, for a quick look at what each host serves. Runs only in projects that permit active probing."},
 	{ModuleServiceScan, "Service identification", "Finds out what runs on open ports that are not web servers and checks those services for misconfigurations. Runs only in projects that permit vulnerability checks."},
 	{ModuleVulnScan, "Vulnerability checks", "Updates the Nuclei templates, then checks every in-scope hostname that answers HTTP for known vulnerabilities and misconfigurations. Runs only in projects that permit vulnerability checks."},
 }
@@ -98,7 +98,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, alterxDescriptor, aiSubdomainsDescriptor, tldBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, subdomainCenterDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, alterxDescriptor, aiSubdomainsDescriptor, tldBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.

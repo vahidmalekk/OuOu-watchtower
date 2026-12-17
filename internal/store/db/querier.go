@@ -21,7 +21,6 @@ type Querier interface {
 	AssetSummary(ctx context.Context, projectID *uuid.UUID) ([]AssetSummaryRow, error)
 	// For a step that ran before its row existed: moves the start back by how long the step took.
 	BackdateToolExecution(ctx context.Context, arg BackdateToolExecutionParams) error
-	CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error)
 	// Recent changes. What a project's first scan found is its starting point, not a change.
 	ChatEvents(ctx context.Context, arg ChatEventsParams) ([]ChatEventsRow, error)
 	// Recent changes of every project. What a project's first scan found is its starting point, not a change.
@@ -47,6 +46,8 @@ type Querier interface {
 	// A worker takes one opinion to write. One whose worker stopped is taken again after its lease.
 	ClaimAIReview(ctx context.Context) (AiReview, error)
 	ClaimDelivery(ctx context.Context) (NotificationDelivery, error)
+	// cancel_requested is not cleared: a cancel that was asked for while the scan's worker was already
+	// gone still holds when the scan is claimed again, and the run that claims it ends it at once.
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
 	ClaimTelegramPoll(ctx context.Context) (NotificationChannel, error)
@@ -164,6 +165,9 @@ type Querier interface {
 	InsertProjectTool(ctx context.Context, arg InsertProjectToolParams) error
 	InsertScanDelivery(ctx context.Context, arg InsertScanDeliveryParams) (int64, error)
 	InsertTarget(ctx context.Context, arg InsertTargetParams) error
+	// For adding one target inside a transaction: a duplicate is not an error, and must not be one,
+	// because PostgreSQL ends a transaction at the first error in it.
+	InsertTargetIfAbsent(ctx context.Context, arg InsertTargetIfAbsentParams) (int64, error)
 	InsertTestDelivery(ctx context.Context, arg InsertTestDeliveryParams) (NotificationDelivery, error)
 	InsertToolExecution(ctx context.Context, arg InsertToolExecutionParams) error
 	InsertVulnerabilitySighting(ctx context.Context, arg InsertVulnerabilitySightingParams) error
@@ -237,7 +241,12 @@ type Querier interface {
 	MarkDeliveryFailed(ctx context.Context, arg MarkDeliveryFailedParams) error
 	MarkProjectScanned(ctx context.Context, arg MarkProjectScannedParams) error
 	MarkTelegramSubscriberDelivered(ctx context.Context, arg MarkTelegramSubscriberDeliveredParams) error
-	// Open findings on the hosts that were just checked, which this scan did not report again.
+	// A host that answered before did not answer in this scan. What is stored about its last answer
+	// stays as it is until enough scans in a row have gone without one.
+	MissHostHTTP(ctx context.Context, assetID uuid.UUID) error
+	// Open findings on the hosts that were just checked, which this scan did not report again. Only
+	// findings the check could have found count: at an address it was given (endpoints; NULL: any), of
+	// a severity it looked for (severities; NULL: any), from a template it ran (not excluded_ids).
 	MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error)
 	NextScheduledScan(ctx context.Context) (time.Time, error)
 	NucleiTemplateFacets(ctx context.Context) ([]NucleiTemplateFacetsRow, error)
@@ -254,6 +263,8 @@ type Querier interface {
 	ReleaseAIReview(ctx context.Context, id uuid.UUID) error
 	// Graceful shutdown: hand the scan back without consuming an attempt.
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
+	// A run owns its scan as this worker in this attempt. The attempt is part of it because one worker
+	// can hold the same scan twice: a run whose lease ran out, and the run that claimed the scan again.
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
 	ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error)
 	RequestAICheck(ctx context.Context, provider string) (*time.Time, error)

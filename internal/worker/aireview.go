@@ -47,7 +47,7 @@ func (w *Worker) aiReviewLoop(ctx context.Context) {
 				go func() {
 					defer wg.Done()
 					defer func() { <-slots }()
-					w.aiReviewOne(ctx, r)
+					w.safely("an AI review", func() bool { w.aiReviewOne(ctx, r); return true })
 				}()
 			}
 		}

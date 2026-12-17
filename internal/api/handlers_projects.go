@@ -320,7 +320,7 @@ func (s *Server) projectDTO(ctx context.Context, p db.Project, full bool) (proje
 		out.ActiveScan = &d
 	}
 	if last, err := s.q.LastFinishedScan(ctx, &p.ID); err == nil {
-		d := scanDTO{ID: last.ID, ProjectID: last.ProjectID, ProjectName: last.ProjectName, Trigger: last.Trigger, State: last.State,
+		d := scanDTO{Recovery: last.Recovery, ID: last.ID, ProjectID: last.ProjectID, ProjectName: last.ProjectName, Trigger: last.Trigger, State: last.State,
 			IsBaseline: last.IsBaseline, CreatedAt: last.CreatedAt, StartedAt: last.StartedAt, FinishedAt: last.FinishedAt, Error: last.Error,
 			Stats: rawOrEmpty(last.Stats), Progress: 100}
 		out.LastScan = &d

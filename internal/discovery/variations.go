@@ -236,6 +236,26 @@ func (x *run) checkCandidates(ctx context.Context, p *plan, names []string, prov
 		}
 	}
 	x.mu.Unlock()
+	// The share rule above needs several guesses in one zone. A zone with one or two guesses, or one
+	// whose earlier guesses are known names by now, is settled by asking: see askedWildcards.
+	var open []string
+	for i, c := range hits {
+		if !wild[i] {
+			open = append(open, c.h)
+		}
+	}
+	asked, answered := x.askedWildcards(ctx, p, open, m)
+	for i, c := range hits {
+		switch {
+		case wild[i]:
+		case !answered && parentZone(c.h) != p.input:
+			// The question about the zone did not get through. Whether the name is real is then
+			// not known, and an unconfirmed name is not stored: the next scan asks again.
+			wild[i] = true
+		default:
+			wild[i] = matchesAskedWildcard(c.h, c.f, asked)
+		}
+	}
 
 	for i, c := range hits {
 		if wild[i] {
@@ -290,6 +310,92 @@ func matchesLocalWildcard(host string, f tools.Finding, local map[string]map[str
 	return n > 0
 }
 
+// askedWildcards finds out, by asking, which zones below the step's domain answer for any name. For
+// every zone that holds one of names (a guessed name that resolved and was not recognised as a
+// wildcard answer yet), two made-up names in that zone are looked up; what they resolve to is the
+// zone's wildcard answer. The domain itself is left out: the check at the start of the scan covers it.
+//
+// answered is false when the lookup did not complete; then nothing is known about any of the zones.
+func (x *run) askedWildcards(ctx context.Context, p *plan, names []string, m *multi) (zones map[string]map[string]bool, answered bool) {
+	seed := p.input
+	probe := map[string]string{} // made-up name -> its zone
+	var hosts []string
+	seen := map[string]bool{}
+	for _, h := range names {
+		zone := parentZone(h)
+		if zone == "" || zone == seed || seen[zone] || !strings.HasSuffix(zone, "."+seed) {
+			continue
+		}
+		seen[zone] = true
+		for i := 0; i < 2; i++ {
+			if r := randomLabel() + "." + zone; len(r) <= 253 && tools.IsSafeHost(r) {
+				probe[r] = zone
+				hosts = append(hosts, r)
+			}
+		}
+	}
+	out := map[string]map[string]bool{}
+	if len(hosts) == 0 {
+		return out, true
+	}
+	state, res, _, _, _ := x.invoke(ctx, p, x.Cfg.ToolTimeout, func(dir string) (tools.Invocation, error) {
+		return tools.DnsxExistInvocation(x.Cfg.BinDir, dir, hosts, tools.WithResolvers(x.cfg["dnsx"], x.authFor(seed)))
+	}, func(line []byte) bool {
+		f, ok := tools.ParseDnsxLine(line)
+		if !ok {
+			return false
+		}
+		h, err := scope.CanonicalHost(f.Host)
+		zone, ours := probe[h]
+		if err != nil || !ours {
+			return false
+		}
+		for _, t := range []string{"A", "AAAA", "CNAME"} {
+			for _, v := range f.Records[t] {
+				if out[zone] == nil {
+					out[zone] = map[string]bool{}
+				}
+				out[zone][strings.ToLower(strings.TrimSuffix(v, "."))] = true
+			}
+		}
+		return false
+	})
+	m.add(state, res, 0)
+	if len(out) > 0 {
+		x.mu.Lock()
+		x.count("wildcard_zones_asked", len(out))
+		x.mu.Unlock()
+	}
+	return out, state == "COMPLETED"
+}
+
+// matchesAskedWildcard reports whether everything a name resolved to is the wildcard answer of the
+// zone it sits in, as askedWildcards found it.
+func matchesAskedWildcard(host string, f tools.Finding, zones map[string]map[string]bool) bool {
+	set := zones[parentZone(host)]
+	if len(set) == 0 {
+		return false
+	}
+	n := 0
+	for _, t := range []string{"A", "AAAA"} {
+		for _, v := range f.Records[t] {
+			n++
+			if !set[strings.ToLower(v)] {
+				return false
+			}
+		}
+	}
+	if n > 0 {
+		return true
+	}
+	for _, v := range f.Records["CNAME"] {
+		if set[strings.ToLower(strings.TrimSuffix(v, "."))] {
+			return true
+		}
+	}
+	return false
+}
+
 func wildcardNote(n int) string {
 	if n == 0 {
 		return ""
@@ -299,6 +405,10 @@ func wildcardNote(n int) string {
 
 // runPermute builds variations of the known names with alterx and keeps the ones that exist.
 func (x *run) runPermute(ctx context.Context, p *plan) {
+	if x.wildcardUnknown {
+		x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, "Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
 	cfg := x.cfg["alterx"]
 	known, set, err := x.knownUnder(ctx, p.input)
 	if err != nil {
@@ -319,7 +429,8 @@ func (x *run) runPermute(ctx context.Context, p *plan) {
 		return tools.AlterxInvocation(x.Cfg.BinDir, dir, input, cfg)
 	}, func(line []byte) bool {
 		h, ok := candidate(string(line), p.input, set)
-		if !ok || seen[h] {
+		// A name in the project's exclusions is never asked about, by any step.
+		if !ok || seen[h] || x.scope.ClassifyHost(h) != scope.InScope {
 			return false
 		}
 		seen[h] = true
@@ -367,6 +478,10 @@ Rules:
 // goes wrong with the provider, the step ends as skipped: the scan carries on as if it were absent.
 func (x *run) runAIGuess(ctx context.Context, p *plan) {
 	skip := func(why string) { x.finish(ctx, p, "SKIPPED", tools.Result{}, 0, 0, why+" This step is optional; the scan continues without it.") }
+	if x.wildcardUnknown {
+		skip("Not run: the wildcard DNS check did not complete, so a guessed name could not be told apart from a wildcard's answer.")
+		return
+	}
 	cfg := x.cfg["ai-subdomains"]
 	rows, err := x.Q.ListAIProviders(ctx)
 	if err != nil {
@@ -443,7 +558,7 @@ func (x *run) runAIGuess(ctx context.Context, p *plan) {
 			continue
 		}
 		h, ok := candidate(line, p.input, set)
-		if !ok || seen[h] {
+		if !ok || seen[h] || x.scope.ClassifyHost(h) != scope.InScope { // excluded names are never asked about
 			refused++
 			continue
 		}

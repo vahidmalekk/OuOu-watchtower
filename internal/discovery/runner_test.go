@@ -23,6 +23,7 @@ import (
 
 	"github.com/watchtower-easm/watchtower/internal/discovery"
 	"github.com/watchtower-easm/watchtower/internal/notify"
+	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/secretbox"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/testdb"
@@ -67,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.runner = &discovery.Runner{Pool: pool, Q: h.q, Box: box, Log: slog.New(slog.NewJSONHandler(io.MultiWriter(h.logs), nil)),
 		Installed: func() map[string]tools.Installation { return installed },
-		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin), WaybackURL: testdb.FakeWayback(t, bin), ScreenshotURL: shotsURL}}
+		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin), SubdomainCenterURL: testdb.FakeSubdomainCenter(t, bin), WaybackURL: testdb.FakeWayback(t, bin), ScreenshotURL: shotsURL}}
 	return h
 }
 
@@ -89,7 +90,12 @@ func (h *harness) project(name string, intrusive int32, misses int32, targets []
 		}
 	}
 	for _, v := range exclusions {
-		if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: "domain", Value: v}); err != nil {
+		// As the API stores them: an address, a range, a name pattern or a domain.
+		e, err := scope.ParseExclusion(v)
+		if err != nil {
+			h.t.Fatalf("exclusion %q: %v", v, err)
+		}
+		if err := h.q.InsertExclusion(ctx, db.InsertExclusionParams{ID: uuid.Must(uuid.NewV7()), ProjectID: p.ID, Kind: e.Kind, Value: e.Value}); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -370,7 +376,7 @@ func TestScanLifecycleAndChangeDetection(t *testing.T) {
 	if err := h.pool.QueryRow(ctx, `SELECT body, event_count FROM notification_deliveries WHERE scan_id=$1`, s2.ID).Scan(&body, &count); err != nil {
 		t.Fatalf("scan 2 should queue exactly one notification: %v", err)
 	}
-	if count != 3 || !strings.Contains(body, "New subdomain staging.acme.test") || !strings.Contains(body, "api.acme.test now resolves to 192.0.2.20, 192.0.2.99 (was 192.0.2.20)") ||
+	if count != 3 || !strings.Contains(body, "New subdomain staging.acme.test") || !strings.Contains(body, "api.acme.test also resolves to 192.0.2.99 (until now: 192.0.2.20)") ||
 		strings.Contains(body, "SHODAN") || strings.Contains(body, "SCAN_COMPLETED") {
 		t.Errorf("notification (count=%d):\n%s", count, body)
 	}
@@ -593,12 +599,14 @@ func TestRepeatedProcessingIsIdempotent(t *testing.T) {
 		t.Errorf("an unchanged scan altered state: assets %d→%d, sources %d→%d, events %d→%d", assets, a, sources, s, events, e)
 	}
 	// A worker that crashed after finishing and is retried: running the very same scan again adds nothing.
+	// (Since 17 December 2026 such a run finds its saved state gone, fails as "lost" and changes nothing;
+	// in practice it cannot happen, because a stored result ends the scan for every worker.)
 	if _, err := h.pool.Exec(ctx, `UPDATE scans SET state='RUNNING', worker_id='test-worker', finished_at=NULL WHERE id=$1`, s3.ID); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := h.q.GetScan(ctx, s3.ID)
-	out := h.runner.Run(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, IsBaseline: again.IsBaseline, TimeoutSeconds: 60})
-	if owned, err := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "test-worker", out); err != nil || !owned {
+	out := h.runner.Run(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, IsBaseline: again.IsBaseline, TimeoutSeconds: 60, Attempt: again.Attempt})
+	if owned, err := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, Attempt: again.Attempt}, "test-worker", out); err != nil || !owned {
 		t.Fatalf("finalize retry: %v %v", owned, err)
 	}
 	if e := h.one(`SELECT count(*) FROM events WHERE project_id=$1 AND type NOT LIKE 'SCAN_%'`, p.ID); e != events {
@@ -608,7 +616,7 @@ func TestRepeatedProcessingIsIdempotent(t *testing.T) {
 		t.Errorf("SCAN_COMPLETED recorded %d times for one scan", n)
 	}
 	// A worker that lost its lease must not overwrite the result.
-	if owned, _ := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID}, "another-worker", out); owned {
+	if owned, _ := h.runner.Finalize(ctx, db.Scan{ID: again.ID, ProjectID: again.ProjectID, Attempt: again.Attempt}, "another-worker", out); owned {
 		t.Error("a worker that does not own the scan finalized it")
 	}
 }
@@ -796,9 +804,9 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"web.corp.test","url":"http://web.corp.test","status_code":503,"title":"Service Unavailable","webserver":"nginx/1.30.6","tech":["Nginx:1.30.6"],"failed":false}`+"\n"+
 		`{"input":"edge.corp.test","url":"https://edge.corp.test","status_code":403,"cdn":true,"cdn_name":"cloudflare","failed":false}`+"\n")
 	s2 := h.scan(p.ID)
+	// Port 5432 was not found: with "inactive after 3" one scan is not enough to call it closed.
 	wantEq(t, "scan 2 events", h.events(p.ID, &s2.ID, true), []string{
 		"HTTP_STATUS_CHANGED web.corp.test",
-		"PORT_CLOSED web.corp.test",
 		"PORT_OPENED web.corp.test",
 		"SCAN_COMPLETED",
 	})
@@ -807,8 +815,8 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	if summary != "Port 6379 is now open on web.corp.test (usually redis)" {
 		t.Errorf("PORT_OPENED summary: %q", summary)
 	}
-	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || *w.HttpStatus != 503 || !contains(w.Services, "redis") || contains(w.Services, "postgresql") {
-		t.Errorf("web after scan 2: ports=%v status=%v services=%v", w.Ports, *w.HttpStatus, w.Services)
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 5432 6379 8080]" || *w.HttpStatus != 503 || !contains(w.Services, "redis") || string(w.PortMisses) != `{"5432": 1}` {
+		t.Errorf("web after scan 2: ports=%v status=%v services=%v misses=%s", w.Ports, *w.HttpStatus, w.Services, w.PortMisses)
 	}
 
 	// ---- third scan: the scanner finds nothing at all → a scanner failure, not "everything closed" ----
@@ -818,8 +826,8 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	if s3.State != "PARTIALLY_COMPLETED" || !strings.Contains(string(s3.Stats), "scanner failure") || !strings.Contains(string(s3.Stats), "probe failure") {
 		t.Errorf("scan 3: %s %s", s3.State, s3.Stats)
 	}
-	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || !*w.HttpUp {
-		t.Errorf("an empty probe result must not wipe what is known: ports=%v up=%v", w.Ports, *w.HttpUp)
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 5432 6379 8080]" || !*w.HttpUp || string(w.PortMisses) != `{"5432": 1}` || w.HttpMisses != 0 {
+		t.Errorf("an empty probe result must not wipe what is known, nor count as a miss: ports=%v up=%v misses=%s http_misses=%d", w.Ports, *w.HttpUp, w.PortMisses, w.HttpMisses)
 	}
 	for _, e := range h.events(p.ID, &s3.ID, true) {
 		if strings.HasPrefix(e, "PORT_") || strings.HasPrefix(e, "HTTP_") {
@@ -1417,7 +1425,7 @@ func TestTelegramChannelGetsOneCardPerNewSubdomain(t *testing.T) {
 		rec("api.cards.test", "a", "192.0.2.3")+rec("shop.cards.test", "a", "192.0.2.4")+rec("later.cards.test", "a", "192.0.2.5"))
 	h.scan(p.ID)
 	cards = bodies(tgCards, "asset")
-	if all := strings.Join(cards, "\n"); len(cards) != 5 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "www.cards.test now resolves to 192.0.2.99 (was 192.0.2.2, 192.0.2.99)") || !strings.Contains(all, "<code>192.0.2.5</code>") {
+	if all := strings.Join(cards, "\n"); len(cards) != 5 || !strings.Contains(all, "<code>later.cards.test</code>") || !strings.Contains(all, "www.cards.test no longer resolves to 192.0.2.2 (now: 192.0.2.99)") || !strings.Contains(all, "<code>192.0.2.5</code>") {
 		t.Errorf("the name that now resolves should get its card, and the host whose address changed again its own message: %v", cards)
 	}
 	h.scan(p.ID)

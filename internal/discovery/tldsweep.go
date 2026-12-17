@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/watchtower-easm/watchtower/internal/scansnap"
 	"github.com/watchtower-easm/watchtower/internal/scope"
 	"github.com/watchtower-easm/watchtower/internal/store/db"
 	"github.com/watchtower-easm/watchtower/internal/tools"
@@ -202,25 +203,47 @@ sweep:
 		}
 		return out
 	}
+	// What counts as "the project's own name servers": the complete name-server set of a root domain
+	// that a person entered. Three things are deliberately left out, because each would let a
+	// stranger's domain in:
+	//   - a domain this step added itself in an earlier scan (one wrong addition must not vouch for
+	//     the next);
+	//   - a partial match (two unrelated customers of one DNS provider often share one server name);
+	//   - name servers that a registrar or a parking service gives to every customer.
+	nsKey := func(h string) string {
+		ns := nsOf(h)
+		if len(ns) == 0 {
+			return ""
+		}
+		for _, v := range ns {
+			if sharedNameServer(v) {
+				return ""
+			}
+		}
+		sort.Strings(ns)
+		return strings.Join(ns, ",")
+	}
 	ownNS := map[string]bool{}
 	for _, r := range ownRoots {
-		for _, v := range nsOf(r) {
-			ownNS[v] = true
+		if a, err := x.Q.GetAssetByKey(ctx, db.GetAssetByKeyParams{ProjectID: x.project.ID, Type: "root_domain", Value: r}); err == nil {
+			var attrs map[string]any
+			if json.Unmarshal(a.Attributes, &attrs) == nil && attrs["found_by"] == tldToolID {
+				continue
+			}
+		}
+		if k := nsKey(r); k != "" {
+			ownNS[k] = true
 		}
 	}
 	sameOnly := true
 	if v, set := own["same_owner_only"].(bool); set {
 		sameOnly = v
 	}
-	shares := map[string]bool{}
 	var others []string // registered, but nothing ties them to this project
 	if sameOnly {
 		var kept []string
 		for _, h := range found {
-			for _, v := range nsOf(h) {
-				shares[h] = shares[h] || ownNS[v]
-			}
-			if shares[h] {
+			if k := nsKey(h); k != "" && ownNS[k] {
 				kept = append(kept, h)
 			} else {
 				others = append(others, h)
@@ -239,11 +262,17 @@ sweep:
 			left = append(left, h)
 			continue
 		}
-		if err := x.Q.InsertTarget(ctx, db.InsertTargetParams{ID: uuid.Must(uuid.NewV7()), ProjectID: x.project.ID, Type: scope.TypeRootDomain,
+		targetID := uuid.Must(uuid.NewV7())
+		if err := x.Q.InsertTarget(ctx, db.InsertTargetParams{ID: targetID, ProjectID: x.project.ID, Type: scope.TypeRootDomain,
 			Value: h, IncludeSubdomains: true}); err != nil {
 			x.log.Error("could not add a domain found by the TLD brute force as a target", "domain", h, "error", err.Error())
 			left = append(left, h)
 			continue
+		}
+		// Should this scan have to start again, the target is taken out with everything else the
+		// interrupted run did, and the next run finds and announces the domain as this one does.
+		if err := scansnap.NoteAddedTarget(ctx, x.Pool, x.scan.ID, targetID); err != nil {
+			x.log.Error("could not note a target added by the TLD brute force", "error", err.Error())
 		}
 		st = append(st, scope.Target{Type: scope.TypeRootDomain, Value: h, IncludeSubdomains: true})
 		added = append(added, h)
@@ -289,10 +318,10 @@ sweep:
 			plural(len(left), "more is", "more are"), limit, tldMaxTargets, nameList(left))
 	}
 	if len(others) > 0 && len(ownNS) == 0 {
-		o.detail += fmt.Sprintf(" %s registered, but the name servers of the project's own domains could not be read, so nothing could be compared and none was added: %s.",
+		o.detail += fmt.Sprintf(" %s registered, but there is nothing to compare with: the name servers of the domains you entered could not be read, or they are ones a registrar or parking service gives to all its customers. None was added: %s.",
 			plural(len(others), "other domain is", "other domains are"), nameList(others))
 	} else if len(others) > 0 {
-		o.detail += fmt.Sprintf(" %s registered but on other name servers than this project's domains, so most likely someone else's, and not added: %s. (The setting \"Add only domains on the project's own name servers\" under Tools decides this.)",
+		o.detail += fmt.Sprintf(" %s registered but not on the same set of name servers as a domain you entered, so most likely someone else's, and not added: %s. (The setting \"Add only domains on the project's own name servers\" under Tools decides this.)",
 			plural(len(others), "other domain is", "other domains are"), nameList(others))
 	}
 	if excluded > 0 {
@@ -308,6 +337,26 @@ sweep:
 		o.detail += " Some queries failed; lower the rate limit or raise the attempts in dnsx's settings if domains are missing."
 	}
 	return p
+}
+
+// sharedNameServers are suffixes of name servers that a registrar, a parking service or a web-site
+// builder gives to all of its customers. Two domains on such servers have the same servers without
+// having the same owner, so they are never taken as evidence of one. The list is not complete; it
+// covers the large ones seen in practice.
+var sharedNameServers = []string{
+	"afternic.com", "sedoparking.com", "parkingcrew.net", "bodis.com", "dns-parking.com", "above.com", "parklogic.com",
+	"dan.com", "undeveloped.com", "hugedomains.com", "namebrightdns.com", "uniregistrymarket.link",
+	"registrar-servers.com", "namecheaphosting.com", "domaincontrol.com", "name-services.com", "worldnic.com",
+	"hichina.com", "dnspod.net", "googledomains.com", "squarespacedns.com", "wixdns.net", "wordpress.com",
+}
+
+func sharedNameServer(ns string) bool {
+	for _, s := range sharedNameServers {
+		if ns == s || strings.HasSuffix(ns, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordTLD writes the outcome of the sweep to its tool execution row, which exists only now.

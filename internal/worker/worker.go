@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"log/slog"
 	"net/http"
 	"os"
@@ -135,7 +137,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, box *secretbox.Box, log *slog.Lo
 	w.runner = &discovery.Runner{Pool: pool, Q: w.q, Box: box, Log: w.log, Installed: w.installedSnapshot, WorkerID: w.ID,
 		Cfg: discovery.Config{BinDir: cfg.Worker.BinDir, ToolTimeout: cfg.Worker.ToolTimeout,
 			MaxToolsPerScan: cfg.Worker.MaxToolsPerScan, MaxHostsPerScan: cfg.Worker.MaxHostsPerScan,
-			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL, WaybackURL: cfg.Worker.WaybackURL, ScreenshotURL: cfg.Worker.ScreenshotURL}}
+			AllowInternalProbe: cfg.Worker.AllowInternalProbe, ToolDataDir: cfg.Worker.ToolDataDir, CrtshURL: cfg.Worker.CrtshURL, SubdomainCenterURL: cfg.Worker.SubdomainCenterURL, WaybackURL: cfg.Worker.WaybackURL, ScreenshotURL: cfg.Worker.ScreenshotURL}}
 	w.runner.AIClient = func(d ai.Descriptor, timeout time.Duration) *http.Client { return w.aiClient(d, timeout) }
 	w.runner.Limits = func() (int, int, time.Duration) {
 		l := w.limits.Load()
@@ -355,6 +357,30 @@ func (w *Worker) claim(ctx context.Context) (db.Scan, bool) {
 	return scan, true
 }
 
+// runGuarded runs a scan and turns a panic into a failed scan, so that one bug cannot end the worker
+// with every other scan it runs.
+func (w *Worker) runGuarded(ctx context.Context, scan db.Scan, log *slog.Logger) (out discovery.Outcome) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("panic in a scan", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			out = discovery.Crashed()
+		}
+	}()
+	return w.runner.Run(ctx, scan)
+}
+
+// safely runs one unit of a background loop (a delivery, a Telegram poll, an AI request). A panic
+// is logged and the loop goes on; the unit's lease runs out and it is tried again later.
+func (w *Worker) safely(what string, fn func() bool) (more bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			w.log.Error("panic in "+what, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			more = false
+		}
+	}()
+	return fn()
+}
+
 func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	log := w.log.With("scan_id", scan.ID.String(), "project_id", scan.ProjectID.String())
 	// The scan context deliberately does not inherit cancellation from the worker context:
@@ -363,12 +389,15 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	ctx, stopTimer := context.WithTimeout(base, time.Duration(scan.TimeoutSeconds)*time.Second)
 	defer stopTimer()
 	defer cancel(nil)
+	// Keyed by scan and attempt: this worker can hold the same scan twice for a moment (a run whose
+	// lease ran out, and the run that claimed the scan again), and each must remove only itself.
+	key := fmt.Sprintf("%s/%d", scan.ID, scan.Attempt)
 	w.mu.Lock()
-	w.running[scan.ID.String()] = cancel
+	w.running[key] = cancel
 	w.mu.Unlock()
 	defer func() {
 		w.mu.Lock()
-		delete(w.running, scan.ID.String())
+		delete(w.running, key)
 		w.mu.Unlock()
 	}()
 	if parent.Err() != nil {
@@ -380,30 +409,41 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	go func() {
 		defer close(renewDone)
 		// Renew well inside the lease, and often enough that a user's cancel takes effect quickly.
-		t := time.NewTicker(min(w.cfg.Worker.LeaseDuration/3, 4*time.Second))
+		lease := w.cfg.Worker.LeaseDuration
+		every := min(lease/3, 4*time.Second)
+		t := time.NewTicker(every)
 		defer t.Stop()
-		failures := 0
+		// The lease was granted when the scan was claimed, a moment before this point.
+		renewed := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				cancelRequested, err := w.q.RenewScanLease(context.WithoutCancel(ctx), db.RenewScanLeaseParams{
-					LeaseSeconds: int32(w.cfg.Worker.LeaseDuration / time.Second), ID: scan.ID, WorkerID: w.ID})
+				// One renewal must not hang on a dead connection past the next one.
+				rctx, done := context.WithTimeout(context.WithoutCancel(ctx), every)
+				cancelRequested, err := w.q.RenewScanLease(rctx, db.RenewScanLeaseParams{
+					LeaseSeconds: int32(lease / time.Second), ID: scan.ID, WorkerID: w.ID, Attempt: scan.Attempt})
+				done()
 				switch {
 				case errors.Is(err, pgx.ErrNoRows):
 					cancel(discovery.ErrLeaseLost)
 					return
 				case err != nil:
-					if failures++; failures >= 3 {
-						cancel(discovery.ErrLeaseLost) // cannot prove we still own it: stop
+					// A failed renewal does not end the lease: it is ours until it runs out. A short
+					// database interruption must not cancel a scan that may have run for hours, so
+					// the scan goes on until shortly before the lease ends, and stops then because
+					// another worker may take it over.
+					if time.Since(renewed) > lease-2*every {
+						log.Warn("scan stopped: its lease could not be renewed in time", "error", err.Error())
+						cancel(discovery.ErrLeaseLost)
 						return
 					}
 				case cancelRequested:
 					cancel(discovery.ErrUserCancelled)
 					return
 				default:
-					failures = 0
+					renewed = time.Now()
 				}
 			}
 		}
@@ -411,10 +451,27 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 
 	log.Info("scan started", "attempt", scan.Attempt, "trigger", scan.Trigger, "baseline", scan.IsBaseline)
 	started := time.Now()
-	out := w.runner.Run(ctx, scan)
+	out := w.runGuarded(ctx, scan, log)
 	cancel(nil)
 	<-renewDone
+	// Saving the result is the one step that turns a finished scan into a reported one. A short
+	// database fault here would otherwise cost the whole scan (it would run again from the start,
+	// or fail without a notification), so it is tried again for a while. Before each further try
+	// the lease is renewed, so that the scan is not handed to another worker in the meantime; when
+	// the lease turns out to be gone, this run no longer owns the scan and stops.
 	owned, err := w.runner.Finalize(parent, scan, w.ID, out)
+	for wait, deadline := time.Second, time.Now().Add(w.cfg.Worker.LeaseDuration/2); err != nil && time.Now().Add(wait).Before(deadline); wait = min(2*wait, 5*time.Second) {
+		log.Warn("scan result could not be saved; trying again", "error", err.Error(), "state", out.State)
+		time.Sleep(wait)
+		rctx, done := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
+		_, rerr := w.q.RenewScanLease(rctx, db.RenewScanLeaseParams{LeaseSeconds: int32(w.cfg.Worker.LeaseDuration / time.Second), ID: scan.ID, WorkerID: w.ID, Attempt: scan.Attempt})
+		done()
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			owned, err = false, nil
+			break
+		}
+		owned, err = w.runner.Finalize(parent, scan, w.ID, out)
+	}
 	switch {
 	case err != nil:
 		log.Error("scan result could not be saved", "error", err.Error(), "state", out.State)
@@ -435,7 +492,7 @@ func (w *Worker) deliverLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			for i := 0; i < 20 && ctx.Err() == nil; i++ {
-				if !w.deliverOne(ctx) {
+				if !w.safely("a notification delivery", func() bool { return w.deliverOne(ctx) }) {
 					break
 				}
 			}
@@ -464,13 +521,20 @@ func (w *Worker) deliverOne(ctx context.Context) bool {
 		log.Warn("notification not delivered", "state", state, "attempt", d.Attempt, "error", msg)
 	}
 	ch, err := w.q.GetChannel(ctx, d.ChannelID)
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		fail("The channel no longer exists.", nil, false)
+		return true
+	case err != nil:
+		// The database could not be asked just now. That says nothing about the channel: try again.
+		fail("The channel could not be read from the database.", nil, true)
 		return true
 	}
 	secret, err := w.box.Open(ch.Secret, "channel:"+ch.ID.String())
 	if err != nil {
-		fail("The channel's secret could not be decrypted on this worker (master key missing or changed).", nil, false)
+		// Another worker may hold the right key, and a missing key file can be put back: the message
+		// is kept and tried again, not thrown away.
+		fail("The channel's secret could not be decrypted on this worker (master key missing or changed).", nil, true)
 		return true
 	}
 	var code *int32

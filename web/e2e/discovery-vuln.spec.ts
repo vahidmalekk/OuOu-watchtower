@@ -23,6 +23,7 @@ test.afterAll(async () => {
 test('Nuclei is installed', async () => {
   await nav(page, 'Tools')
   await expect(page.getByRole('heading', { name: 'Vulnerability checks' })).toBeVisible()
+  await page.getByRole('region', { name: 'Nuclei', exact: true }).getByRole('button', { name: 'Show details of Nuclei' }).click()
   await expect(page.getByRole('region', { name: 'Nuclei', exact: true }).getByText('v3.11.1 (as tested)')).toBeVisible({ timeout: 60_000 })
 })
 

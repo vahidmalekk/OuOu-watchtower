@@ -207,6 +207,35 @@ func (q *Queries) InsertTarget(ctx context.Context, arg InsertTargetParams) erro
 	return err
 }
 
+const insertTargetIfAbsent = `-- name: InsertTargetIfAbsent :execrows
+INSERT INTO targets (id, project_id, type, value, include_subdomains) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (project_id, type, value) DO NOTHING
+`
+
+type InsertTargetIfAbsentParams struct {
+	ID                uuid.UUID
+	ProjectID         uuid.UUID
+	Type              string
+	Value             string
+	IncludeSubdomains bool
+}
+
+// For adding one target inside a transaction: a duplicate is not an error, and must not be one,
+// because PostgreSQL ends a transaction at the first error in it.
+func (q *Queries) InsertTargetIfAbsent(ctx context.Context, arg InsertTargetIfAbsentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertTargetIfAbsent,
+		arg.ID,
+		arg.ProjectID,
+		arg.Type,
+		arg.Value,
+		arg.IncludeSubdomains,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listDueProjects = `-- name: ListDueProjects :many
 SELECT id, name, slug, description, tags, timezone, status, max_intrusiveness, scan_interval_seconds, next_scan_at, last_scan_at, inactive_after_misses, notify_baseline, baseline_done, created_by, created_at, updated_at, vuln_policy FROM projects
 WHERE status = 'active' AND scan_interval_seconds IS NOT NULL AND next_scan_at <= now()

@@ -9,6 +9,7 @@ This file holds the rules every session must follow. Read `docs/PROGRESS.md` fir
 |---|---|
 | Current status, what is done, what is next | `docs/PROGRESS.md` |
 | Architecture | `ARCHITECTURE.md` |
+| Running it: backup, restore, upgrade, logs | `docs/operations.md` |
 | Database design | `docs/database.md` |
 | Threat model | `docs/threat-model.md` |
 | Frontend + design system | `docs/frontend.md` |
@@ -53,7 +54,7 @@ on a host outside `/opt/watchtower` and Watchtower's own containers, volumes and
 ## Engineering rules
 
 - **Scope is a hard boundary.** Only explicitly authorized targets may be actively touched. A discovered
-  asset never becomes an active-scan input by itself. Every active tool input passes `scope.Authorize`.
+  asset never becomes an active-scan input by itself. Every active tool input is decided by `scope.Scope` (`ClassifyHost`, `ClassifyAddr`): in scope, not excluded by name, and not on an excluded or internal address.
   One exception, decided by the owner on 2026-12-16: the TLD brute force (`internal/discovery/tldsweep.go`),
   off unless a project ticks it, adds the domains it finds to that project as root-domain targets.
 - **No shell.** External tools run through `os/exec` with an argument array built by the adapter from
@@ -72,25 +73,27 @@ on a host outside `/opt/watchtower` and Watchtower's own containers, volumes and
 - **Outbound network I/O happens only in worker processes**, never in the API process (ADR-0006).
 - **No fake data** in any dashboard. Every number comes from a query.
 - **Errors are handled or returned**, never ignored. Dropped observations are counted and reported.
-- Layering: `domain` imports nothing internal; `store`, `tools`, `modules`, `notify` depend on `domain`
-  interfaces; `api` and `worker` wire things together. Modules never import the API, the frontend or
-  notification providers. No circular imports.
+- Layering: `scope`, `tools`, `secretbox`, `store` and `scansnap` import nothing that runs scans or
+  serves requests; `discovery` builds on them and on `notify` and `ai`; `api`, `worker` and
+  `scheduler` wire things together. Nothing imports `api`. No circular imports.
 - New infrastructure (Redis, Kafka, ClickHouse, Kubernetes, …) requires a measured need and an ADR.
 - Dependencies are pinned. Adding one needs a reason in the PR description.
 
 ## Conventions
 
 - Go: standard layout under `cmd/` and `internal/`; `log/slog` JSON logging with the standard ID fields
-  (`project_id`, `scan_id`, `job_id`, `worker_id`, `module_id`, `tool_id`, `event_id`, `correlation_id`).
+  (`project_id`, `scan_id`, `worker_id`, `module_id`, `tool_id`, `delivery_id`, `channel_id`, `correlation_id`).
 - SQL: hand-written, compiled with `sqlc` (`scripts/dev.sh sqlc`, then read the generated signatures
   before writing callers); migrations are forward-only numbered files in `migrations/`.
-- Package map: `scope` (canonicalisation, in/out of scope), `tools` (registry, exec engine, adapters),
-  `discovery` (scan pipeline, ingestion, change detection), `worker` (claims, leases, delivery loop),
-  `scheduler` (due schedules, lost-worker recovery), `notify` (formatting, providers, outbound network
-  policy), `secretbox` (envelope encryption), `api` (HTTP).
+- Package map: see the table in `ARCHITECTURE.md` section 2 (21 packages under `internal/`).
+- A scan that runs again starts from the state saved before its first run (`internal/scansnap`). A
+  scan step that writes to a table a scan compares with must be covered by that save and restore;
+  `TestRestoreBringsBackExactlyTheStateBeforeTheScan` fails when a column is missed.
+- Text from tools and scanned hosts goes through `tools.CleanText` (or `truncate` in `discovery`)
+  before it is stored: PostgreSQL refuses a NUL byte and half a character.
 - IDs: UUIDv7 generated in the application. Timestamps: `timestamptz`, always UTC.
 - API: `/api/v1`, OpenAPI 3.1 in `api/openapi.yaml` is the source of truth; errors are RFC 9457 problem
-  documents; lists use keyset (cursor) pagination.
+  documents; lists accept `offset` and return `total` (a `before` cursor also works).
 - Frontend: design tokens only (no raw colour values in components); every interactive component is
   keyboard-operable and has an accessible name; status is never colour-only.
 - Commits: Conventional Commits. Versioning: SemVer.

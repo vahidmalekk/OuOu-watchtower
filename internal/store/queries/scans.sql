@@ -7,10 +7,12 @@ ON CONFLICT (project_id) WHERE state IN ('QUEUED', 'RUNNING') DO NOTHING
 RETURNING *;
 
 -- name: ClaimScan :one
+-- cancel_requested is not cleared: a cancel that was asked for while the scan's worker was already
+-- gone still holds when the scan is claimed again, and the run that claims it ends it at once.
 UPDATE scans
 SET state = 'RUNNING', worker_id = sqlc.arg(worker_id)::text,
     lease_expires_at = now() + sqlc.arg(lease_seconds)::int * interval '1 second',
-    attempt = attempt + 1, started_at = COALESCE(started_at, now()), cancel_requested = false
+    attempt = attempt + 1, started_at = COALESCE(started_at, now())
 WHERE id = (
     SELECT s.id FROM scans s
     WHERE s.state = 'QUEUED'
@@ -21,8 +23,10 @@ WHERE id = (
 RETURNING *;
 
 -- name: RenewScanLease :one
+-- A run owns its scan as this worker in this attempt. The attempt is part of it because one worker
+-- can hold the same scan twice: a run whose lease ran out, and the run that claimed the scan again.
 UPDATE scans SET lease_expires_at = now() + sqlc.arg(lease_seconds)::int * interval '1 second'
-WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND state = 'RUNNING'
+WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND attempt = sqlc.arg(attempt)::int AND state = 'RUNNING'
 RETURNING cancel_requested;
 
 -- name: SetScanStep :exec
@@ -32,13 +36,13 @@ UPDATE scans SET current_step = sqlc.arg(current_step) WHERE id = sqlc.arg(id);
 UPDATE scans
 SET state = sqlc.arg(state), finished_at = now(), error = sqlc.arg(error), stats = sqlc.arg(stats),
     lease_expires_at = NULL, current_step = ''
-WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND state = 'RUNNING';
+WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND attempt = sqlc.arg(attempt)::int AND state = 'RUNNING';
 
 -- name: ReleaseScan :execrows
 -- Graceful shutdown: hand the scan back without consuming an attempt.
 UPDATE scans
 SET state = 'QUEUED', worker_id = NULL, lease_expires_at = NULL, attempt = GREATEST(attempt - 1, 0), current_step = ''
-WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND state = 'RUNNING';
+WHERE id = sqlc.arg(id) AND worker_id = sqlc.arg(worker_id)::text AND attempt = sqlc.arg(attempt)::int AND state = 'RUNNING';
 
 -- name: RequeueExpiredScans :many
 UPDATE scans
@@ -55,10 +59,6 @@ RETURNING id, project_id;
 
 -- name: RequestScanCancel :execrows
 UPDATE scans SET cancel_requested = true WHERE id = $1 AND state = 'RUNNING';
-
--- name: CancelQueuedScan :execrows
-UPDATE scans SET state = 'CANCELLED', finished_at = now(), error = 'Cancelled before it started.'
-WHERE id = $1 AND state = 'QUEUED';
 
 -- name: GetScan :one
 SELECT s.*, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1;

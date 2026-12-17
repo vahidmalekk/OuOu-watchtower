@@ -222,6 +222,17 @@ func (s *Server) Handler() http.Handler {
 	return h
 }
 
+// metricMethod is the request method as a metric label: one of a fixed set. The method is chosen by
+// the client, and every distinct label value is a time series that is kept for the life of the
+// process, so an unknown method is counted as OTHER.
+func metricMethod(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return m
+	}
+	return "OTHER"
+}
+
 // Routes lists the method+path patterns served under /api/v1 (used by the OpenAPI contract test).
 func Routes() []string {
 	return []string{
@@ -392,8 +403,9 @@ func (s *Server) observe(next http.Handler) http.Handler {
 		}
 		elapsed := time.Since(start)
 		if s.metrics != nil {
-			s.metrics.HTTPRequests.WithLabelValues(route, r.Method, fmt.Sprintf("%dxx", sw.status/100)).Inc()
-			s.metrics.HTTPDuration.WithLabelValues(route, r.Method).Observe(elapsed.Seconds())
+			method := metricMethod(r.Method)
+			s.metrics.HTTPRequests.WithLabelValues(route, method, fmt.Sprintf("%dxx", sw.status/100)).Inc()
+			s.metrics.HTTPDuration.WithLabelValues(route, method).Observe(elapsed.Seconds())
 		}
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			return

@@ -189,7 +189,14 @@ func NucleiTarget(raw string) (target, host string, ok bool) {
 
 // NucleiInvocation checks the given web addresses (as returned by NucleiTarget) with the templates
 // the policy selects.
-func NucleiInvocation(binDir, dir, home string, targets []string, cfg Config, pol NucleiPolicy, resolvers []string) (Invocation, error) {
+//
+// Nuclei must not reach an internal address (-lna, unless allowInternal) nor an address the project
+// excluded (-eh), whatever a name resolves to when it asks. Both are enforced by Nuclei itself
+// (options of v3.11.1, see its -h).
+func NucleiInvocation(binDir, dir, home string, targets []string, cfg Config, pol NucleiPolicy, resolvers []string, allowInternal bool, excluded []string) (Invocation, error) {
+	if _, err := denyList(excluded, true); err != nil {
+		return Invocation{}, errors.New("refusing to run nuclei: " + err.Error())
+	}
 	for _, t := range targets {
 		if clean, _, ok := NucleiTarget(t); !ok || clean != t {
 			return Invocation{}, errors.New("refusing to run nuclei: a target is not a plain web address")
@@ -228,6 +235,12 @@ func NucleiInvocation(binDir, dir, home string, targets []string, cfg Config, po
 		"-c", strconv.Itoa(cfg.Int("concurrency")),
 		"-bs", strconv.Itoa(cfg.Int("bulk_size")),
 		"-timeout", strconv.Itoa(cfg.Int("timeout_seconds"))}
+	if !allowInternal {
+		args = append(args, "-lna")
+	}
+	if len(excluded) > 0 {
+		args = append(args, "-eh", strings.Join(excluded, ","))
+	}
 	if len(pol.IncludeTags) > 0 {
 		args = append(args, "-tags", strings.Join(pol.IncludeTags, ","))
 	}
@@ -312,12 +325,10 @@ type VulnFinding struct {
 func capList(in []string, n, each int) []string {
 	out := make([]string, 0, min(len(in), n))
 	for _, s := range in {
-		s = strings.TrimSpace(s)
+		// These values come from the scanned host (extracted results) or from a template.
+		s = CleanText(s, each)
 		if s == "" || len(out) >= n {
 			continue
-		}
-		if len(s) > each {
-			s = s[:each]
 		}
 		out = append(out, s)
 	}

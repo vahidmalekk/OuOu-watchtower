@@ -27,24 +27,11 @@ func (q *Queries) BackdateToolExecution(ctx context.Context, arg BackdateToolExe
 	return err
 }
 
-const cancelQueuedScan = `-- name: CancelQueuedScan :execrows
-UPDATE scans SET state = 'CANCELLED', finished_at = now(), error = 'Cancelled before it started.'
-WHERE id = $1 AND state = 'QUEUED'
-`
-
-func (q *Queries) CancelQueuedScan(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelQueuedScan, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const claimScan = `-- name: ClaimScan :one
 UPDATE scans
 SET state = 'RUNNING', worker_id = $1::text,
     lease_expires_at = now() + $2::int * interval '1 second',
-    attempt = attempt + 1, started_at = COALESCE(started_at, now()), cancel_requested = false
+    attempt = attempt + 1, started_at = COALESCE(started_at, now())
 WHERE id = (
     SELECT s.id FROM scans s
     WHERE s.state = 'QUEUED'
@@ -52,7 +39,7 @@ WHERE id = (
     ORDER BY s.priority DESC, s.created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1)
-RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at
+RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows, recovery
 `
 
 type ClaimScanParams struct {
@@ -61,6 +48,8 @@ type ClaimScanParams struct {
 	MaxRunning   int32
 }
 
+// cancel_requested is not cleared: a cancel that was asked for while the scan's worker was already
+// gone still holds when the scan is claimed again, and the run that claims it ends it at once.
 func (q *Queries) ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error) {
 	row := q.db.QueryRow(ctx, claimScan, arg.WorkerID, arg.LeaseSeconds, arg.MaxRunning)
 	var i Scan
@@ -84,6 +73,9 @@ func (q *Queries) ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, err
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SnapshotAt,
+		&i.SnapshotRows,
+		&i.Recovery,
 	)
 	return i, err
 }
@@ -128,7 +120,7 @@ INSERT INTO scans (id, project_id, trigger, state, is_baseline, requested_by, ti
 VALUES ($1, $2, $3, 'QUEUED', $4, $5,
         $6, $7)
 ON CONFLICT (project_id) WHERE state IN ('QUEUED', 'RUNNING') DO NOTHING
-RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at
+RETURNING id, project_id, trigger, state, is_baseline, requested_by, priority, attempt, max_attempts, timeout_seconds, cancel_requested, worker_id, lease_expires_at, current_step, error, stats, created_at, started_at, finished_at, snapshot_at, snapshot_rows, recovery
 `
 
 type CreateScanParams struct {
@@ -173,6 +165,9 @@ func (q *Queries) CreateScan(ctx context.Context, arg CreateScanParams) (Scan, e
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SnapshotAt,
+		&i.SnapshotRows,
+		&i.Recovery,
 	)
 	return i, err
 }
@@ -223,7 +218,7 @@ const finishScan = `-- name: FinishScan :execrows
 UPDATE scans
 SET state = $1, finished_at = now(), error = $2, stats = $3,
     lease_expires_at = NULL, current_step = ''
-WHERE id = $4 AND worker_id = $5::text AND state = 'RUNNING'
+WHERE id = $4 AND worker_id = $5::text AND attempt = $6::int AND state = 'RUNNING'
 `
 
 type FinishScanParams struct {
@@ -232,6 +227,7 @@ type FinishScanParams struct {
 	Stats    []byte
 	ID       uuid.UUID
 	WorkerID string
+	Attempt  int32
 }
 
 func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) (int64, error) {
@@ -241,6 +237,7 @@ func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) (int64, 
 		arg.Stats,
 		arg.ID,
 		arg.WorkerID,
+		arg.Attempt,
 	)
 	if err != nil {
 		return 0, err
@@ -281,7 +278,7 @@ func (q *Queries) FinishToolExecution(ctx context.Context, arg FinishToolExecuti
 }
 
 const getScan = `-- name: GetScan :one
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id WHERE s.id = $1
 `
 
 type GetScanRow struct {
@@ -304,6 +301,9 @@ type GetScanRow struct {
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+	SnapshotAt      *time.Time
+	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 }
 
@@ -330,6 +330,9 @@ func (q *Queries) GetScan(ctx context.Context, id uuid.UUID) (GetScanRow, error)
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SnapshotAt,
+		&i.SnapshotRows,
+		&i.Recovery,
 		&i.ProjectName,
 	)
 	return i, err
@@ -361,7 +364,7 @@ func (q *Queries) InsertToolExecution(ctx context.Context, arg InsertToolExecuti
 }
 
 const lastFinishedScan = `-- name: LastFinishedScan :one
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name FROM scans s JOIN projects p ON p.id = s.project_id
 WHERE s.finished_at IS NOT NULL
   AND ($1::uuid IS NULL OR s.project_id = $1::uuid)
 ORDER BY s.finished_at DESC
@@ -388,6 +391,9 @@ type LastFinishedScanRow struct {
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+	SnapshotAt      *time.Time
+	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 }
 
@@ -414,6 +420,9 @@ func (q *Queries) LastFinishedScan(ctx context.Context, projectID *uuid.UUID) (L
 		&i.CreatedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.SnapshotAt,
+		&i.SnapshotRows,
+		&i.Recovery,
 		&i.ProjectName,
 	)
 	return i, err
@@ -461,7 +470,7 @@ func (q *Queries) LastToolErrors(ctx context.Context) ([]LastToolErrorsRow, erro
 }
 
 const listScans = `-- name: ListScans :many
-SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, p.name AS project_name,
+SELECT s.id, s.project_id, s.trigger, s.state, s.is_baseline, s.requested_by, s.priority, s.attempt, s.max_attempts, s.timeout_seconds, s.cancel_requested, s.worker_id, s.lease_expires_at, s.current_step, s.error, s.stats, s.created_at, s.started_at, s.finished_at, s.snapshot_at, s.snapshot_rows, s.recovery, p.name AS project_name,
        (SELECT count(*) FROM tool_executions t WHERE t.scan_id = s.id)::int AS tools_total,
        (SELECT count(*) FROM tool_executions t WHERE t.scan_id = s.id AND t.state NOT IN ('PENDING', 'RUNNING'))::int AS tools_done
 FROM scans s JOIN projects p ON p.id = s.project_id
@@ -500,6 +509,9 @@ type ListScansRow struct {
 	CreatedAt       time.Time
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
+	SnapshotAt      *time.Time
+	SnapshotRows    *int32
+	Recovery        string
 	ProjectName     string
 	ToolsTotal      int32
 	ToolsDone       int32
@@ -540,6 +552,9 @@ func (q *Queries) ListScans(ctx context.Context, arg ListScansParams) ([]ListSca
 			&i.CreatedAt,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.SnapshotAt,
+			&i.SnapshotRows,
+			&i.Recovery,
 			&i.ProjectName,
 			&i.ToolsTotal,
 			&i.ToolsDone,
@@ -598,17 +613,18 @@ func (q *Queries) ListToolExecutions(ctx context.Context, scanID uuid.UUID) ([]T
 const releaseScan = `-- name: ReleaseScan :execrows
 UPDATE scans
 SET state = 'QUEUED', worker_id = NULL, lease_expires_at = NULL, attempt = GREATEST(attempt - 1, 0), current_step = ''
-WHERE id = $1 AND worker_id = $2::text AND state = 'RUNNING'
+WHERE id = $1 AND worker_id = $2::text AND attempt = $3::int AND state = 'RUNNING'
 `
 
 type ReleaseScanParams struct {
 	ID       uuid.UUID
 	WorkerID string
+	Attempt  int32
 }
 
 // Graceful shutdown: hand the scan back without consuming an attempt.
 func (q *Queries) ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseScan, arg.ID, arg.WorkerID)
+	result, err := q.db.Exec(ctx, releaseScan, arg.ID, arg.WorkerID, arg.Attempt)
 	if err != nil {
 		return 0, err
 	}
@@ -617,7 +633,7 @@ func (q *Queries) ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64
 
 const renewScanLease = `-- name: RenewScanLease :one
 UPDATE scans SET lease_expires_at = now() + $1::int * interval '1 second'
-WHERE id = $2 AND worker_id = $3::text AND state = 'RUNNING'
+WHERE id = $2 AND worker_id = $3::text AND attempt = $4::int AND state = 'RUNNING'
 RETURNING cancel_requested
 `
 
@@ -625,10 +641,18 @@ type RenewScanLeaseParams struct {
 	LeaseSeconds int32
 	ID           uuid.UUID
 	WorkerID     string
+	Attempt      int32
 }
 
+// A run owns its scan as this worker in this attempt. The attempt is part of it because one worker
+// can hold the same scan twice: a run whose lease ran out, and the run that claimed the scan again.
 func (q *Queries) RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error) {
-	row := q.db.QueryRow(ctx, renewScanLease, arg.LeaseSeconds, arg.ID, arg.WorkerID)
+	row := q.db.QueryRow(ctx, renewScanLease,
+		arg.LeaseSeconds,
+		arg.ID,
+		arg.WorkerID,
+		arg.Attempt,
+	)
 	var cancel_requested bool
 	err := row.Scan(&cancel_requested)
 	return cancel_requested, err

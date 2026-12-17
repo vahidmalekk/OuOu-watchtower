@@ -1,5 +1,15 @@
 # Architecture Decision Records
 
+> **Status (2026-12-17).** Records 0001 to 0012 were written before the code and are amended by what
+> was built: processes coordinate through rows and polling, not `LISTEN/NOTIFY` (0001, 0007); the
+> queue is the `scans` table, there is no `internal/queue` (0002); observations are not partitioned
+> (0004); the master key comes from a file and there is no rotation command (0005); the outbound
+> policy is `internal/notify/netpolicy.go` (0006); the API contract test compares the document with
+> the hand-kept list `api.Routes()` (0010). Decisions taken since and not yet written up as records:
+> the screenshot service, the virtual-host scan, Nmap packaging, built-in TLS, AI calls from the
+> worker, the TLD brute force exception to the scope rule, worker limits in the database, alerts,
+> offset pagination, and the save and restore of the state before a scan (`internal/scansnap`).
+
 One file per decision, numbered, never deleted (superseded records link to their replacement).
 Status as of 2026-12-07: ADR-0001 to ADR-0009 were **accepted** by the owner with the Phase 0 approval
 (ADR-0006 with the amendment recorded in it). ADR-0010 is accepted but **not yet implemented**.

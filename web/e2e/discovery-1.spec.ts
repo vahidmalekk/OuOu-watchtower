@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { audit, LAB_DNS, LAB_SINK, nav, open, runScan, sinkRequests } from './lab'
+import { audit, LAB_DNS, LAB_SINK, nav, open, runScan, sinkRequests, expectEveryStepCompleted } from './lab'
 
 // End-to-end discovery, part 1: configure tools, credentials and notifications in the browser,
 // create a project for the lab zone, run the first (baseline) scan with the REAL dnsx binary
@@ -49,7 +49,12 @@ test('tools page shows the real, detected tools and validates settings', async (
   await dnsx.getByLabel('Concurrency').fill('10')
   await dnsx.getByRole('button', { name: 'Save settings' }).click()
   await expect(page.getByText('dnsx settings saved. They apply from the next scan.')).toBeVisible()
+  // Saving keeps the details open with what was saved.
+  await expect(dnsx.getByLabel('Resolvers')).toHaveValue(LAB_DNS)
+  // After a reload the details are closed again (each tool's details are behind its drop-down);
+  // opened, they show the stored settings.
   await page.reload()
+  await page.getByRole('region', { name: 'dnsx', exact: true }).getByRole('button', { name: 'Show details of dnsx', exact: true }).click()
   await expect(page.getByRole('region', { name: 'dnsx', exact: true }).getByLabel('Resolvers')).toHaveValue(LAB_DNS)
 
   // Disabling explains the effect first; the module stays usable through its other tool.
@@ -195,8 +200,12 @@ test('project wizard: targets are checked, scope and tools chosen, configuration
   await expect(page.getByLabel(/^naabu/)).not.toBeChecked()
   await expect(page.getByLabel(/^Nuclei/)).not.toBeChecked()
   await expect(page.getByText('This project will use: passive sources and dns resolution.')).toBeVisible()
-  // The lab zone exists only on the lab DNS server, so the passive tool has nothing to find: switch it off for this project.
-  await page.getByLabel(/^Subfinder/).uncheck()
+  // The lab zone exists only on the lab DNS server, so the passive sources have nothing to find, and
+  // they would contact services on the internet: switch them off for this project. (The sources added
+  // after this test was written are switched off too, so that the scan stays inside the lab.)
+  for (const tool of [/^Subfinder/, /^crt\.sh/, /^Wayback Machine/, /^Amass/, /^alterx/, /^AI subdomain guesses/]) {
+    await page.getByLabel(tool).uncheck()
+  }
   await expect(page.getByLabel(/^dnsx brute force/)).toBeChecked()
   await audit(page, '28-wizard-discovery')
   await page.getByRole('button', { name: 'Continue' }).click()
@@ -258,26 +267,26 @@ test('first scan: real dnsx against the lab DNS server, with live progress', asy
   await expect(page.getByRole('heading', { level: 1, name: 'Scan of Acme Lab' })).toBeVisible()
   await expect(page.getByText(/first \(baseline\) scan/)).toBeVisible()
   const runs = page.getByRole('region', { name: 'Tool runs table' })
-  for (const input of ['wildcard check', 'acme-lab.test', 'resolve hostnames', 'confirm missing names']) await expect(runs.getByText(input, { exact: true })).toBeVisible()
-  await expect(runs.getByText('Completed')).toHaveCount(4)
+  await expectEveryStepCompleted(runs, ["find the domains' own name servers", 'wildcard check', 'acme-lab.test', 'resolve hostnames', 'confirm missing names'])
   await expect(runs.getByText('v1.3.1').first()).toBeVisible()
   await expect(runs.getByText('subfinder')).toHaveCount(0) // disabled for this project
   await expect(page.getByRole('progressbar')).toHaveAttribute('value', '100')
   await audit(page, '32-scan-detail')
 
-  // The inventory, populated by the scan.
-  await page.goto('/assets')
+  // The inventory, populated by the scan (the list opens on all hosts, the root domain included; the
+  // subdomains are what this test is about).
+  await page.goto('/assets?type=subdomain')
   const table = page.getByRole('region', { name: 'Assets table' })
   for (const host of ['www.acme-lab.test', 'api.acme-lab.test', 'mail.acme-lab.test', 'vpn.acme-lab.test', 'dev.acme-lab.test', 'ns1.acme-lab.test']) {
     await expect(table.getByRole('button', { name: host, exact: true })).toBeVisible()
   }
-  await expect(page.getByText('Showing 6 of 6 assets')).toBeVisible()
+  await expect(page.getByText('1–6 of 6 assets')).toBeVisible()
   await expect(table.getByText('Verified')).toHaveCount(6)
   await audit(page, '33-assets')
 
   // Search, filters and the detail view.
   await page.getByLabel('Search').fill('api.')
-  await expect(page.getByText('Showing 1 of 1 assets')).toBeVisible()
+  await expect(page.getByText('1–1 of 1 assets')).toBeVisible()
   await table.getByRole('button', { name: 'api.acme-lab.test' }).click()
   const detail = page.getByRole('dialog', { name: 'api.acme-lab.test' })
   await expect(detail.getByText('dnsx-bruteforce').first()).toBeVisible()
@@ -320,7 +329,10 @@ test('a scheduled project gets its first scan automatically; wildcard DNS does n
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel('Authorized targets').fill('wild-lab.test')
   await page.getByRole('button', { name: 'Continue' }).click()
-  await page.getByLabel(/^Subfinder/).uncheck()
+  // Inside the lab only, as for Acme Lab: the passive sources go off.
+  for (const tool of [/^Subfinder/, /^crt\.sh/, /^Wayback Machine/, /^Amass/, /^alterx/, /^AI subdomain guesses/]) {
+    await page.getByLabel(tool).uncheck()
+  }
   await page.getByRole('button', { name: 'Continue' }).click()
   await page.getByLabel('Every 6 hours').check()
   await expect(page.getByText('The first scan starts right after the project is created, then every 6 hours')).toBeVisible()
@@ -343,7 +355,7 @@ test('a scheduled project gets its first scan automatically; wildcard DNS does n
   // address (not the wildcard answer) are assets.
   await expect(table.getByRole('button', { name: 'api.wild-lab.test', exact: true })).toBeVisible()
   await expect(table.getByRole('button', { name: 'ns1.wild-lab.test', exact: true })).toBeVisible()
-  await expect(page.getByText('Showing 2 of 2 assets')).toBeVisible()
+  await expect(page.getByText('1–2 of 2 assets')).toBeVisible()
   await page.goto('/scans')
   await page.getByRole('region', { name: 'Scans table' }).getByRole('link', { name: 'Wild Lab' }).first().click()
   await page.goto('/projects')

@@ -18,9 +18,11 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
   const [confirm, setConfirm] = useState(false)
   const [showError, setShowError] = useState(false)
   const [open, setOpen] = useState(false)
-  const [cfg, setCfg] = useState<Record<string, string | boolean>>(() =>
-    Object.fromEntries(tool.options.map((o) => [o.key, o.type === 'bool' ? Boolean(tool.config[o.key]) : o.type === 'list' ? ((tool.config[o.key] as string[]) ?? []).join('\n') : String(tool.config[o.key] ?? '')])),
-  )
+  // The form starts from the stored settings, and again each time the details are opened (another
+  // administrator may have changed them meanwhile).
+  const initial = () =>
+    Object.fromEntries(tool.options.map((o) => [o.key, o.type === 'bool' ? Boolean(tool.config[o.key]) : o.type === 'list' ? ((tool.config[o.key] as string[]) ?? []).join('\n') : String(tool.config[o.key] ?? '')]))
+  const [cfg, setCfg] = useState<Record<string, string | boolean>>(initial)
   const done = () => void qc.invalidateQueries({ queryKey: ['tools'] })
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api('PATCH', `/tools/${tool.id}`, { enabled }),
@@ -47,11 +49,11 @@ function ToolCard({ tool, admin }: { tool: Tool; admin: boolean }) {
   return (
     <Card
       title={tool.name}
-      description={<>{tool.module_name} · {tool.intrusiveness === 0 ? 'passive' : 'active (DNS queries)'} · {tool.license} licence</>}
+      description={<>{tool.module_name} · {['passive', 'active (DNS queries)', 'active (connects to the hosts)', 'active (vulnerability and service checks)'][tool.intrusiveness] ?? 'active'} · {tool.license} licence</>}
       actions={
         <div className="flex items-center gap-3">
           <StatusBadge status={tool.enabled ? 'active' : 'disabled'} label={tool.enabled ? 'Enabled' : 'Disabled'} />
-          <Button size="sm" aria-expanded={open} aria-controls={`tool-${tool.id}`} onClick={() => setOpen(!open)} aria-label={`${open ? 'Hide' : 'Show'} details of ${tool.name}`}>
+          <Button size="sm" aria-expanded={open} aria-controls={`tool-${tool.id}`} onClick={() => { if (!open) setCfg(initial()); setOpen(!open) }} aria-label={`${open ? 'Hide' : 'Show'} details of ${tool.name}`}>
             Details
             <ChevronDown aria-hidden="true" className={`ml-1 size-4 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
           </Button>
@@ -194,7 +196,7 @@ export function ToolsPage() {
                   </div>
                 )}
                 <div className="flex flex-col gap-4">
-                  {mine.map((t) => <ToolCard key={t.id + JSON.stringify(t.config) + t.enabled} tool={t} admin={user.role === 'admin'} />)}
+                  {mine.map((t) => <ToolCard key={t.id} tool={t} admin={user.role === 'admin'} />)}
                 </div>
               </section>
             )
@@ -430,7 +432,7 @@ function RecipientsDialog({ channel, onClose, onChanged }: { channel: Channel | 
                   <tr key={s.chat_id}>
                     <th scope="row" className={td + ' num text-left font-mono font-normal'}>{s.chat_id}</th>
                     <td className={td}>
-                      {s.display_name || '—'}
+                      <span className="block">{s.display_name || '—'}</span>
                       <span className="block text-[0.75rem] text-muted">{chatTypes[s.chat_type]}{s.username ? <> · <span className="font-mono">@{s.username}</span></> : null} · since {utc(s.first_seen_at)}</span>
                     </td>
                     <td className={td}>
@@ -439,7 +441,7 @@ function RecipientsDialog({ channel, onClose, onChanged }: { channel: Channel | 
                     </td>
                     <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{s.last_delivered_at ? utc(s.last_delivered_at) : '—'}</td>
                     <td className={td + ' text-right whitespace-nowrap'}>
-                      {(s.status === 'pending' || s.status === 'removed') && <Button size="sm" variant="primary" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'active'} onClick={() => set.mutate({ chat: s.chat_id, status: 'active' })} aria-label={`Approve ${who(s)} (${s.chat_id})`}>{s.status === 'removed' ? 'Allow again' : 'Approve'}</Button>}
+                      {(s.status === 'pending' || s.status === 'removed') && <Button size="sm" variant="primary" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'active'} onClick={() => set.mutate({ chat: s.chat_id, status: 'active' })} aria-label={`${s.status === 'removed' ? 'Allow again' : 'Approve'} ${who(s)} (${s.chat_id})`}>{s.status === 'removed' ? 'Allow again' : 'Approve'}</Button>}
                       {s.status !== 'removed' && <Button size="sm" variant="danger" className="ml-2" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'removed'} onClick={() => set.mutate({ chat: s.chat_id, status: 'removed' })} aria-label={`Remove ${who(s)} (${s.chat_id})`}>Remove</Button>}
                     </td>
                   </tr>
