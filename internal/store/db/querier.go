@@ -237,6 +237,9 @@ type Querier interface {
 	MarkDeliveryFailed(ctx context.Context, arg MarkDeliveryFailedParams) error
 	MarkProjectScanned(ctx context.Context, arg MarkProjectScannedParams) error
 	MarkTelegramSubscriberDelivered(ctx context.Context, arg MarkTelegramSubscriberDeliveredParams) error
+	// A host that answered before did not answer in this scan. What is stored about its last answer
+	// stays as it is until enough scans in a row have gone without one.
+	MissHostHTTP(ctx context.Context, assetID uuid.UUID) error
 	// Open findings on the hosts that were just checked, which this scan did not report again.
 	MissVulnerabilities(ctx context.Context, arg MissVulnerabilitiesParams) ([]MissVulnerabilitiesRow, error)
 	NextScheduledScan(ctx context.Context) (time.Time, error)

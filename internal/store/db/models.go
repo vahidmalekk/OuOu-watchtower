@@ -195,6 +195,8 @@ type HostProfile struct {
 	VulnTemplatesVersion string
 	PortServices         []byte
 	ServicesCheckedAt    *time.Time
+	PortMisses           []byte
+	HttpMisses           int32
 }
 
 type HostScreenshot struct {

@@ -261,7 +261,10 @@ func TestAScanKilledAtAnyStepReportsWhatAnUninterruptedScanReports(t *testing.T)
 	// The scenario is only worth something if the uninterrupted scan reports all of these.
 	for _, line := range []string{
 		"event ASSET_DISCOVERED new.corp.test", "event IP_ADDRESS_CHANGED api.corp.test", "event PORT_OPENED web.corp.test",
-		"event PORT_CLOSED web.corp.test", "event HTTP_STATUS_CHANGED web.corp.test", "asset subdomain old.corp.test active verified in_scope missed=1",
+		"event HTTP_STATUS_CHANGED web.corp.test", "asset subdomain old.corp.test active verified in_scope missed=1",
+		// Port 5432 was missed once of the two times it takes: counted, not closed. A restart that
+		// counted it twice would close it.
+		`"port_misses": {"5432": 1}`,
 		"delivery scan events=",
 	} {
 		if !strings.Contains(want, line) {

@@ -2824,7 +2824,7 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			x.log.Error("could not store an address", "error", err.Error())
 			continue
 		}
-		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(nil, "", ports), AssetID: a.ID}); err != nil {
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(nil, "", ports), PortMisses: []byte("{}"), AssetID: a.ID}); err != nil {
 			x.log.Error("could not store open ports", "error", err.Error())
 		}
 		list := make([]string, len(ports))
@@ -2846,6 +2846,11 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 			ports = append(ports, port)
 		}
 		sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+		// A port that was open and was not found this time is not closed yet: one scan that misses
+		// it may only mean that the host was unreachable or blocked the scanner for a while. It stays
+		// in the list, with a count, until the project's number of scans in a row has missed it; only
+		// then is it reported as closed. See confirmedClosed.
+		misses := map[string]int{}
 		if r.PortsCheckedAt != nil { // not the first look at this host: report what changed
 			a := db.Asset{ID: r.ID, Generation: r.Generation, Type: r.Type, Value: r.Value}
 			prev := map[int32]bool{}
@@ -2853,24 +2858,56 @@ func (x *run) runPorts(ctx context.Context, p *plan) {
 				prev[port] = true
 			}
 			src := map[string]any{"module": p.module, "tool": p.tool}
-			for _, port := range ports {
+			closed, kept, counts := confirmedClosed(r.Ports, found[host], r.PortMisses, int(x.threshold))
+			misses = counts
+			seen := append([]int32(nil), ports...)
+			ports = append(ports, kept...)
+			sort.Slice(ports, func(i, j int) bool { return ports[i] < ports[j] })
+			for _, port := range seen {
 				if !prev[port] {
 					x.portOpened = append(x.portOpened, openedPort{asset: a, host: host, port: port, before: r.Ports, after: ports, source: src})
 				}
 			}
-			for _, port := range r.Ports {
-				if !found[host][port] {
-					x.event(ctx, "PORT_CLOSED", "low", &a, fmt.Sprintf("Port %d is no longer open on %s", port, host),
-						map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
+			for _, port := range closed {
+				summary := fmt.Sprintf("Port %d is no longer open on %s", port, host)
+				if x.threshold > 1 {
+					summary += fmt.Sprintf(" (not found by %d scans in a row)", x.threshold)
 				}
+				x.event(ctx, "PORT_CLOSED", "low", &a, summary,
+					map[string]any{"ports": r.Ports}, map[string]any{"ports": ports}, src, fmt.Sprintf("%d|%s", port, x.scan.ID))
 			}
+			x.count("ports_missed_unconfirmed", len(kept))
 		}
-		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(r.Tech, "", ports), AssetID: r.ID}); err != nil {
+		rawMisses, _ := json.Marshal(misses)
+		if err := x.Q.SetHostPorts(ctx, db.SetHostPortsParams{Ports: ports, Services: tools.Services(r.Tech, "", ports), PortMisses: rawMisses, AssetID: r.ID}); err != nil {
 			x.log.Error("could not store open ports", "error", err.Error())
 		}
 		x.count("open_ports", len(ports))
 	}
 	x.count("hosts_port_scanned", len(targets))
+}
+
+// confirmedClosed decides what to do with the ports that were open before (prev) and were not found
+// by this scan (found holds what was). misses is the stored count per port; threshold is how many
+// scans in a row must miss a port before it counts as closed. It returns the ports to report as
+// closed now, the ports to keep in the list for the time being, and the new counts.
+func confirmedClosed(prev []int32, found map[int32]bool, misses []byte, threshold int) (closed, kept []int32, counts map[string]int) {
+	before := map[string]int{}
+	_ = json.Unmarshal(misses, &before)
+	counts = map[string]int{}
+	for _, port := range prev {
+		if found[port] {
+			continue // seen again: its count starts over
+		}
+		key := fmt.Sprint(port)
+		if n := before[key] + 1; n >= threshold {
+			closed = append(closed, port)
+		} else {
+			counts[key] = n
+			kept = append(kept, port)
+		}
+	}
+	return closed, kept, counts
 }
 
 type openedPort struct {
@@ -3450,7 +3487,22 @@ func (x *run) runHTTP(ctx context.Context, p *plan) {
 			src := map[string]any{"module": p.module, "tool": p.tool}
 			switch {
 			case prevUp && !up:
-				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s stopped answering HTTP (was %d)", r.Value, prevStatus),
+				// No answer in one scan may only mean that the host was unreachable for a moment. What
+				// is stored about its last answer stays until enough scans in a row got none; then it
+				// is reported, once.
+				if int(r.HttpMisses)+1 < int(x.threshold) {
+					if err := x.Q.MissHostHTTP(ctx, r.ID); err != nil {
+						x.log.Error("could not count a missing HTTP answer", "error", err.Error())
+					}
+					x.count("http_missed_unconfirmed", 1)
+					x.count("hosts_http_up", 1) // still counted as answering until confirmed otherwise
+					continue
+				}
+				summary := fmt.Sprintf("%s stopped answering HTTP (was %d)", r.Value, prevStatus)
+				if x.threshold > 1 {
+					summary = fmt.Sprintf("%s stopped answering HTTP (was %d; no answer in %d scans in a row)", r.Value, prevStatus, x.threshold)
+				}
+				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, summary,
 					map[string]any{"up": true, "status": prevStatus}, map[string]any{"up": false}, src, "down|"+x.scan.ID.String())
 			case !prevUp && up:
 				x.event(ctx, "HTTP_STATUS_CHANGED", "medium", &a, fmt.Sprintf("%s now answers HTTP (%d)", r.Value, *status),

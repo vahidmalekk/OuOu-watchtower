@@ -13,7 +13,7 @@ import (
 )
 
 const getHostProfile = `-- name: GetHostProfile :one
-SELECT asset_id, project_id, ips, cdn_checked, cdn_name, http_checked_at, http_up, http_status, http_url, http_title, http_server, http_endpoints, ports_checked_at, ports_skipped, ports, tech, services, updated_at, vuln_checked_at, vuln_scan_id, vuln_status, vuln_detail, vuln_templates_version, port_services, services_checked_at FROM host_profiles WHERE asset_id = $1
+SELECT asset_id, project_id, ips, cdn_checked, cdn_name, http_checked_at, http_up, http_status, http_url, http_title, http_server, http_endpoints, ports_checked_at, ports_skipped, ports, tech, services, updated_at, vuln_checked_at, vuln_scan_id, vuln_status, vuln_detail, vuln_templates_version, port_services, services_checked_at, port_misses, http_misses FROM host_profiles WHERE asset_id = $1
 `
 
 func (q *Queries) GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostProfile, error) {
@@ -45,13 +45,16 @@ func (q *Queries) GetHostProfile(ctx context.Context, assetID uuid.UUID) (HostPr
 		&i.VulnTemplatesVersion,
 		&i.PortServices,
 		&i.ServicesCheckedAt,
+		&i.PortMisses,
+		&i.HttpMisses,
 	)
 	return i, err
 }
 
 const listProbeHosts = `-- name: ListProbeHosts :many
 SELECT a.id, a.type, a.value, a.generation, hp.ips, hp.cdn_checked, hp.cdn_name, hp.http_checked_at, hp.http_up, hp.http_status,
-       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server
+       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server,
+       hp.port_misses, hp.http_misses
 FROM assets a JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain', 'ip_address') AND a.scope_status = 'in_scope'
   AND a.status = 'active' AND a.verification = 'verified' AND cardinality(hp.ips) > 0
@@ -76,6 +79,8 @@ type ListProbeHostsRow struct {
 	HttpUrl        string
 	HttpEndpoints  []byte
 	HttpServer     string
+	PortMisses     []byte
+	HttpMisses     int32
 }
 
 func (q *Queries) ListProbeHosts(ctx context.Context, projectID uuid.UUID) ([]ListProbeHostsRow, error) {
@@ -105,6 +110,8 @@ func (q *Queries) ListProbeHosts(ctx context.Context, projectID uuid.UUID) ([]Li
 			&i.HttpUrl,
 			&i.HttpEndpoints,
 			&i.HttpServer,
+			&i.PortMisses,
+			&i.HttpMisses,
 		); err != nil {
 			return nil, err
 		}
@@ -150,6 +157,17 @@ func (q *Queries) ListServiceFacets(ctx context.Context, projectID *uuid.UUID) (
 	return items, nil
 }
 
+const missHostHTTP = `-- name: MissHostHTTP :exec
+UPDATE host_profiles SET http_misses = http_misses + 1, updated_at = now() WHERE asset_id = $1
+`
+
+// A host that answered before did not answer in this scan. What is stored about its last answer
+// stays as it is until enough scans in a row have gone without one.
+func (q *Queries) MissHostHTTP(ctx context.Context, assetID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, missHostHTTP, assetID)
+	return err
+}
+
 const setHostHTTP = `-- name: SetHostHTTP :exec
 UPDATE host_profiles
 SET http_checked_at = now(), http_up = $1, http_status = $2, http_url = $3,
@@ -157,7 +175,7 @@ SET http_checked_at = now(), http_up = $1, http_status = $2, http_url = $3,
     tech = $7, services = $8,
     cdn_checked = cdn_checked OR $9::boolean,
     cdn_name = CASE WHEN $9::boolean AND $10::text <> '' THEN $10::text ELSE cdn_name END,
-    updated_at = now()
+    http_misses = 0, updated_at = now()
 WHERE asset_id = $11
 `
 
@@ -213,18 +231,25 @@ func (q *Queries) SetHostPortServices(ctx context.Context, arg SetHostPortServic
 
 const setHostPorts = `-- name: SetHostPorts :exec
 UPDATE host_profiles
-SET ports_checked_at = now(), ports_skipped = '', ports = $1, services = $2, updated_at = now()
-WHERE asset_id = $3
+SET ports_checked_at = now(), ports_skipped = '', ports = $1, services = $2,
+    port_misses = $3, updated_at = now()
+WHERE asset_id = $4
 `
 
 type SetHostPortsParams struct {
-	Ports    []int32
-	Services []string
-	AssetID  uuid.UUID
+	Ports      []int32
+	Services   []string
+	PortMisses []byte
+	AssetID    uuid.UUID
 }
 
 func (q *Queries) SetHostPorts(ctx context.Context, arg SetHostPortsParams) error {
-	_, err := q.db.Exec(ctx, setHostPorts, arg.Ports, arg.Services, arg.AssetID)
+	_, err := q.db.Exec(ctx, setHostPorts,
+		arg.Ports,
+		arg.Services,
+		arg.PortMisses,
+		arg.AssetID,
+	)
 	return err
 }
 

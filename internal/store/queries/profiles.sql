@@ -17,12 +17,18 @@ SET http_checked_at = now(), http_up = sqlc.arg(http_up), http_status = sqlc.nar
     tech = sqlc.arg(tech), services = sqlc.arg(services),
     cdn_checked = cdn_checked OR sqlc.arg(cdn_seen)::boolean,
     cdn_name = CASE WHEN sqlc.arg(cdn_seen)::boolean AND sqlc.arg(cdn_name)::text <> '' THEN sqlc.arg(cdn_name)::text ELSE cdn_name END,
-    updated_at = now()
+    http_misses = 0, updated_at = now()
 WHERE asset_id = sqlc.arg(asset_id);
+
+-- name: MissHostHTTP :exec
+-- A host that answered before did not answer in this scan. What is stored about its last answer
+-- stays as it is until enough scans in a row have gone without one.
+UPDATE host_profiles SET http_misses = http_misses + 1, updated_at = now() WHERE asset_id = sqlc.arg(asset_id);
 
 -- name: SetHostPorts :exec
 UPDATE host_profiles
-SET ports_checked_at = now(), ports_skipped = '', ports = sqlc.arg(ports), services = sqlc.arg(services), updated_at = now()
+SET ports_checked_at = now(), ports_skipped = '', ports = sqlc.arg(ports), services = sqlc.arg(services),
+    port_misses = sqlc.arg(port_misses), updated_at = now()
 WHERE asset_id = sqlc.arg(asset_id);
 
 -- name: SetHostPortServices :exec
@@ -37,7 +43,8 @@ UPDATE host_profiles SET ports_skipped = sqlc.arg(reason), updated_at = now() WH
 
 -- name: ListProbeHosts :many
 SELECT a.id, a.type, a.value, a.generation, hp.ips, hp.cdn_checked, hp.cdn_name, hp.http_checked_at, hp.http_up, hp.http_status,
-       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server
+       hp.ports_checked_at, hp.ports, hp.tech, hp.services, hp.http_url, hp.http_endpoints, hp.http_server,
+       hp.port_misses, hp.http_misses
 FROM assets a JOIN host_profiles hp ON hp.asset_id = a.id
 WHERE a.project_id = $1 AND a.type IN ('root_domain', 'subdomain', 'ip_address') AND a.scope_status = 'in_scope'
   AND a.status = 'active' AND a.verification = 'verified' AND cardinality(hp.ips) > 0

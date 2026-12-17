@@ -796,9 +796,9 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	testdb.Put(t, h.bin, "httpx.jsonl", `{"input":"web.corp.test","url":"http://web.corp.test","status_code":503,"title":"Service Unavailable","webserver":"nginx/1.30.6","tech":["Nginx:1.30.6"],"failed":false}`+"\n"+
 		`{"input":"edge.corp.test","url":"https://edge.corp.test","status_code":403,"cdn":true,"cdn_name":"cloudflare","failed":false}`+"\n")
 	s2 := h.scan(p.ID)
+	// Port 5432 was not found: with "inactive after 3" one scan is not enough to call it closed.
 	wantEq(t, "scan 2 events", h.events(p.ID, &s2.ID, true), []string{
 		"HTTP_STATUS_CHANGED web.corp.test",
-		"PORT_CLOSED web.corp.test",
 		"PORT_OPENED web.corp.test",
 		"SCAN_COMPLETED",
 	})
@@ -807,8 +807,8 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	if summary != "Port 6379 is now open on web.corp.test (usually redis)" {
 		t.Errorf("PORT_OPENED summary: %q", summary)
 	}
-	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || *w.HttpStatus != 503 || !contains(w.Services, "redis") || contains(w.Services, "postgresql") {
-		t.Errorf("web after scan 2: ports=%v status=%v services=%v", w.Ports, *w.HttpStatus, w.Services)
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 5432 6379 8080]" || *w.HttpStatus != 503 || !contains(w.Services, "redis") || string(w.PortMisses) != `{"5432": 1}` {
+		t.Errorf("web after scan 2: ports=%v status=%v services=%v misses=%s", w.Ports, *w.HttpStatus, w.Services, w.PortMisses)
 	}
 
 	// ---- third scan: the scanner finds nothing at all → a scanner failure, not "everything closed" ----
@@ -818,8 +818,8 @@ func TestActiveProbingPortsHTTPAndCDN(t *testing.T) {
 	if s3.State != "PARTIALLY_COMPLETED" || !strings.Contains(string(s3.Stats), "scanner failure") || !strings.Contains(string(s3.Stats), "probe failure") {
 		t.Errorf("scan 3: %s %s", s3.State, s3.Stats)
 	}
-	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 6379 8080]" || !*w.HttpUp {
-		t.Errorf("an empty probe result must not wipe what is known: ports=%v up=%v", w.Ports, *w.HttpUp)
+	if w := h.profile(p.ID, "web.corp.test"); fmt.Sprint(w.Ports) != "[80 5432 6379 8080]" || !*w.HttpUp || string(w.PortMisses) != `{"5432": 1}` || w.HttpMisses != 0 {
+		t.Errorf("an empty probe result must not wipe what is known, nor count as a miss: ports=%v up=%v misses=%s http_misses=%d", w.Ports, *w.HttpUp, w.PortMisses, w.HttpMisses)
 	}
 	for _, e := range h.events(p.ID, &s3.ID, true) {
 		if strings.HasPrefix(e, "PORT_") || strings.HasPrefix(e, "HTTP_") {
