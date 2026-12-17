@@ -143,7 +143,7 @@ func runServer(ctx context.Context, configPath string) error {
 		return err
 	}
 	red.Add(appPw)
-	pool, err := store.Open(ctx, store.DSN(cfg.Database, cfg.Database.User, appPw), cfg.Database, 60*time.Second)
+	pool, err := store.Open(ctx, store.DSN(cfg.Database, cfg.Database.User, appPw), cfg.Database, 60*time.Second, store.APISession)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func runWorker(ctx context.Context, configPath string) error {
 		return err
 	}
 	red.Add(appPw)
-	pool, err := store.Open(ctx, store.DSN(cfg.Database, cfg.Database.User, appPw), cfg.Database, 90*time.Second)
+	pool, err := store.Open(ctx, store.DSN(cfg.Database, cfg.Database.User, appPw), cfg.Database, 90*time.Second, store.WorkerSession)
 	if err != nil {
 		return err
 	}

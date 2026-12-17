@@ -70,6 +70,12 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 		s.lastTick.Store(time.Now().UnixNano()) // another process is scheduling right now; the loop is alive
 		return nil
 	}
+	// The scheduler runs on the API's connections, whose statements are cut off after a short time
+	// for the sake of people waiting for a page. Putting a large project back into the state before
+	// a failed scan may take longer and must not be cut off: it would be tried again at every pass.
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
+		return err
+	}
 	q := db.New(tx)
 
 	// 1. Scans whose worker stopped renewing its lease: retry, or fail when attempts are used up.
