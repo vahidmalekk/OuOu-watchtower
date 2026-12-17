@@ -223,8 +223,9 @@ export function ScanWorkflow({ scan, execs, now, onOpen }: { scan: Scan; execs: 
             return (
               <li key={n.key} className="absolute" style={{ left: x, top: y, width: W, height: H }}>
                 {exec ? (
-                  <button type="button" className={cls} aria-label={`${n.label}. Show its output.`} title={n.label} onClick={() => onOpen(exec)}>
+                  <button type="button" className={cls} title={n.label} onClick={() => onOpen(exec)}>
                     {body}
+                    <span className="sr-only">. {n.label}. Show its output.</span>
                   </button>
                 ) : (
                   <div className={cls} title={n.label}>

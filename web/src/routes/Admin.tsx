@@ -441,7 +441,7 @@ function RecipientsDialog({ channel, onClose, onChanged }: { channel: Channel | 
                     </td>
                     <td className={td + ' num font-mono whitespace-nowrap text-muted'}>{s.last_delivered_at ? utc(s.last_delivered_at) : '—'}</td>
                     <td className={td + ' text-right whitespace-nowrap'}>
-                      {(s.status === 'pending' || s.status === 'removed') && <Button size="sm" variant="primary" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'active'} onClick={() => set.mutate({ chat: s.chat_id, status: 'active' })} aria-label={`Approve ${who(s)} (${s.chat_id})`}>{s.status === 'removed' ? 'Allow again' : 'Approve'}</Button>}
+                      {(s.status === 'pending' || s.status === 'removed') && <Button size="sm" variant="primary" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'active'} onClick={() => set.mutate({ chat: s.chat_id, status: 'active' })} aria-label={`${s.status === 'removed' ? 'Allow again' : 'Approve'} ${who(s)} (${s.chat_id})`}>{s.status === 'removed' ? 'Allow again' : 'Approve'}</Button>}
                       {s.status !== 'removed' && <Button size="sm" variant="danger" className="ml-2" busy={set.isPending && set.variables?.chat === s.chat_id && set.variables.status === 'removed'} onClick={() => set.mutate({ chat: s.chat_id, status: 'removed' })} aria-label={`Remove ${who(s)} (${s.chat_id})`}>Remove</Button>}
                     </td>
                   </tr>
