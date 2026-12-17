@@ -15,6 +15,10 @@ SINK_PORT=${E2E_SINK_PORT:-28081}
 PW_IMAGE=mcr.microsoft.com/playwright:v1.65.2-noble
 ZONES=deploy/lab/zones
 export WATCHTOWER_PORT=$PORT WATCHTOWER_BIND_ADDRESS=127.0.0.1 E2E_SINK_PORT=$SINK_PORT
+# Own image tag, so that building the lab never replaces the images of a normal installation on the
+# same host; and plain HTTP on loopback, with the HTTPS port moved away from that installation's.
+export WATCHTOWER_VERSION="${E2E_VERSION:-e2e}"
+export WATCHTOWER_TLS=off WATCHTOWER_TLS_PORT=$((PORT + 363))
 dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f deploy/lab/docker-compose.lab.yml "$@"; }
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in

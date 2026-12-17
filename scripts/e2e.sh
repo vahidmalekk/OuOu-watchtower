@@ -17,6 +17,10 @@ SINK_PORT=${E2E_SINK_PORT:-28081}
 PW_IMAGE=mcr.microsoft.com/playwright:v1.65.2-noble
 ZONES=deploy/lab/zones
 export WATCHTOWER_PORT=$PORT WATCHTOWER_BIND_ADDRESS=127.0.0.1 E2E_SINK_PORT=$SINK_PORT
+# The test stack builds its own images. Their tag must differ from the one a normal installation on
+# the same host uses ("dev" unless WATCHTOWER_VERSION is set): with the same tag, this build would
+# replace the images of that installation, and its next "docker compose up -d" would start them.
+export WATCHTOWER_VERSION="${E2E_VERSION:-e2e}"
 # The tests talk plain HTTP on loopback; HTTPS is off and its port moved away from a running stack's.
 export WATCHTOWER_TLS=off WATCHTOWER_TLS_PORT=$((PORT + 363))
 dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f deploy/lab/docker-compose.lab.yml "$@"; }
