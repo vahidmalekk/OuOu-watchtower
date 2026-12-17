@@ -67,7 +67,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.runner = &discovery.Runner{Pool: pool, Q: h.q, Box: box, Log: slog.New(slog.NewJSONHandler(io.MultiWriter(h.logs), nil)),
 		Installed: func() map[string]tools.Installation { return installed },
-		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin), WaybackURL: testdb.FakeWayback(t, bin), ScreenshotURL: shotsURL}}
+		Cfg:       discovery.Config{BinDir: bin, ToolTimeout: 20 * time.Second, MaxToolsPerScan: 2, MaxHostsPerScan: 1000, ToolDataDir: t.TempDir(), CrtshURL: testdb.FakeCrtsh(t, bin), SubdomainCenterURL: testdb.FakeSubdomainCenter(t, bin), WaybackURL: testdb.FakeWayback(t, bin), ScreenshotURL: shotsURL}}
 	return h
 }
 

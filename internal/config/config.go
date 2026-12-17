@@ -56,6 +56,8 @@ type Worker struct {
 	BinDir                 string        `koanf:"bin_dir"`
 	// CrtshURL is where the built-in crt.sh tool sends its queries.
 	CrtshURL               string        `koanf:"crtsh_url"`
+	// SubdomainCenterURL is where the built-in Subdomain Center tool sends its queries.
+	SubdomainCenterURL     string        `koanf:"subdomaincenter_url"`
 	// WaybackURL is where the built-in Wayback Machine tool sends its queries.
 	WaybackURL             string        `koanf:"wayback_url"`
 	// ScreenshotURL is the address of the screenshot service; empty: no screenshots.
@@ -194,6 +196,7 @@ var defaults = map[string]any{
 	"worker.shutdown_timeout":          "30s",
 	"worker.bin_dir":                   "/usr/local/bin",
 	"worker.crtsh_url":                 "https://crt.sh",
+	"worker.subdomaincenter_url":       "https://api.subdomain.center",
 	"worker.wayback_url":               "https://web.archive.org",
 	"worker.screenshot_url":            "",
 	"worker.allow_internal_probe":      false,

@@ -206,6 +206,28 @@ func FakeCrtsh(t *testing.T, dir string) string {
 	return srv.URL
 }
 
+// FakeSubdomainCenter starts a stand-in for subdomain.center that answers with dir/subdomaincenter.json
+// (an empty list when the file is absent) and, while dir/subdomaincenter.fail exists, with HTTP 503.
+// It records the query it was sent in dir/subdomaincenter.query.
+func FakeSubdomainCenter(t *testing.T, dir string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = os.WriteFile(filepath.Join(dir, "subdomaincenter.query"), []byte(r.URL.RawQuery), 0o644)
+		if _, err := os.Stat(filepath.Join(dir, "subdomaincenter.fail")); err == nil {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		body, err := os.ReadFile(filepath.Join(dir, "subdomaincenter.json"))
+		if err != nil {
+			body = []byte("[]")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
 // FakeWayback starts a stand-in for the Wayback Machine's index that answers with dir/wayback.txt (an
 // empty list when the file is absent) and, while dir/wayback.fail exists, with HTTP 503.
 func FakeWayback(t *testing.T, dir string) string {

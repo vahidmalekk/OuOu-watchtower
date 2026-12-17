@@ -73,6 +73,8 @@ type Config struct {
 	CrtshURL string
 	// WaybackURL overrides where the Wayback Machine is reached (tests). Empty: the public service.
 	WaybackURL string
+	// SubdomainCenterURL overrides where subdomain.center is reached (tests). Empty: the public service.
+	SubdomainCenterURL string
 	// ScreenshotURL is the address of the screenshot service. Empty: the step is not run.
 	ScreenshotURL string
 	// NameServerPort overrides the port on which the domains' own name servers are asked (tests).
@@ -357,6 +359,9 @@ func (x *run) prepare(ctx context.Context) ([]*plan, error) {
 	for _, s := range seeds {
 		add("subfinder", sub, s)
 		add("crtsh", crtsh, s)
+		if sc, ok := tools.Lookup("subdomaincenter"); ok {
+			add("subcenter", sc, s)
+		}
 		add("wayback", wayback, s)
 		add("amass", amass, s)
 		add("brute", brute, s)
@@ -482,6 +487,7 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 	}
 	// Enumeration tools are independent of each other: run them concurrently, bounded.
 	enum := append(append(append(append(byKind("subfinder"), byKind("crtsh")...), byKind("wayback")...), byKind("brute")...), byKind("amass")...)
+	enum = append(enum, byKind("subcenter")...)
 	if len(enum) > 0 && ctx.Err() == nil {
 		x.step(ctx, "Enumerating subdomains")
 		sem := make(chan struct{}, max(1, x.Cfg.MaxToolsPerScan))
@@ -503,6 +509,8 @@ func (x *run) execute(ctx context.Context, plans []*plan) {
 					x.runSubfinder(ctx, p)
 				case "crtsh":
 					x.runCrtsh(ctx, p)
+				case "subcenter":
+					x.runSubdomainCenter(ctx, p)
 				case "wayback":
 					x.runWayback(ctx, p)
 				case "amass":

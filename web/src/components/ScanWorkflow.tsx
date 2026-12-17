@@ -24,11 +24,12 @@ type FlowNode = {
 }
 
 /** Tools that look for subdomains run side by side; they share one column. */
-const ENUMERATION = new Set(['subfinder', 'crtsh', 'wayback', 'amass', 'dnsx-bruteforce'])
+const ENUMERATION = new Set(['subfinder', 'crtsh', 'subdomaincenter', 'wayback', 'amass', 'dnsx-bruteforce'])
 
 const TITLES: Record<string, { title: string; icon: LucideIcon }> = {
   subfinder: { title: 'Subfinder', icon: Globe },
   crtsh: { title: 'crt.sh', icon: Globe },
+  subdomaincenter: { title: 'Subdomain Center', icon: Globe },
   wayback: { title: 'Wayback Machine', icon: Globe },
   amass: { title: 'Amass', icon: Globe },
   'dnsx-bruteforce': { title: 'DNS brute force', icon: Globe },

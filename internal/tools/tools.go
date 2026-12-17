@@ -98,7 +98,7 @@ type Descriptor struct {
 
 // Registry lists every tool Watchtower integrates, in display order.
 func Registry() []Descriptor {
-	return []Descriptor{subfinderDescriptor, crtshDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, alterxDescriptor, aiSubdomainsDescriptor, tldBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
+	return []Descriptor{subfinderDescriptor, crtshDescriptor, subdomainCenterDescriptor, waybackDescriptor, amassDescriptor, dnsxBruteDescriptor, alterxDescriptor, aiSubdomainsDescriptor, tldBruteDescriptor, dnsxDescriptor, dnsxPTRDescriptor, naabuDescriptor, httpxDescriptor, vhostDescriptor, screenshotDescriptor, nmapDescriptor, nucleiDescriptor}
 }
 
 // Lookup finds a descriptor by ID.
