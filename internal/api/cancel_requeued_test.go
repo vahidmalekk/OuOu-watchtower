@@ -42,7 +42,7 @@ func TestCancellingAScanThatWaitsToRunAgainPutsTheProjectBack(t *testing.T) {
 	scan := uuid.Must(uuid.NewV7())
 	exec(`INSERT INTO scans (id, project_id, trigger, state, is_baseline, timeout_seconds, max_attempts, attempt, started_at, worker_id, lease_expires_at)
 		VALUES ($1, $2, 'manual', 'RUNNING', false, 120, 3, 1, now(), 'worker-1', now() + interval '1 minute')`, scan, pid)
-	if _, err := scansnap.Prepare(ctx, e.pool, scan, project, 1); err != nil {
+	if _, err := scansnap.Prepare(ctx, e.pool, scan, project); err != nil {
 		t.Fatal(err)
 	}
 	// It stores some results: a new host, a missed check on an old one, an event.

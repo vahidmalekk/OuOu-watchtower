@@ -46,6 +46,8 @@ type Querier interface {
 	// A worker takes one opinion to write. One whose worker stopped is taken again after its lease.
 	ClaimAIReview(ctx context.Context) (AiReview, error)
 	ClaimDelivery(ctx context.Context) (NotificationDelivery, error)
+	// cancel_requested is not cleared: a cancel that was asked for while the scan's worker was already
+	// gone still holds when the scan is claimed again, and the run that claims it ends it at once.
 	ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error)
 	// One worker at a time reads a bot's updates: Telegram rejects concurrent getUpdates calls.
 	ClaimTelegramPoll(ctx context.Context) (NotificationChannel, error)
@@ -259,6 +261,8 @@ type Querier interface {
 	ReleaseAIReview(ctx context.Context, id uuid.UUID) error
 	// Graceful shutdown: hand the scan back without consuming an attempt.
 	ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error)
+	// A run owns its scan as this worker in this attempt. The attempt is part of it because one worker
+	// can hold the same scan twice: a run whose lease ran out, and the run that claimed the scan again.
 	RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error)
 	ReopenAlert(ctx context.Context, eventID uuid.UUID) (int64, error)
 	RequestAICheck(ctx context.Context, provider string) (*time.Time, error)

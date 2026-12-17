@@ -31,7 +31,7 @@ const claimScan = `-- name: ClaimScan :one
 UPDATE scans
 SET state = 'RUNNING', worker_id = $1::text,
     lease_expires_at = now() + $2::int * interval '1 second',
-    attempt = attempt + 1, started_at = COALESCE(started_at, now()), cancel_requested = false
+    attempt = attempt + 1, started_at = COALESCE(started_at, now())
 WHERE id = (
     SELECT s.id FROM scans s
     WHERE s.state = 'QUEUED'
@@ -48,6 +48,8 @@ type ClaimScanParams struct {
 	MaxRunning   int32
 }
 
+// cancel_requested is not cleared: a cancel that was asked for while the scan's worker was already
+// gone still holds when the scan is claimed again, and the run that claims it ends it at once.
 func (q *Queries) ClaimScan(ctx context.Context, arg ClaimScanParams) (Scan, error) {
 	row := q.db.QueryRow(ctx, claimScan, arg.WorkerID, arg.LeaseSeconds, arg.MaxRunning)
 	var i Scan
@@ -216,7 +218,7 @@ const finishScan = `-- name: FinishScan :execrows
 UPDATE scans
 SET state = $1, finished_at = now(), error = $2, stats = $3,
     lease_expires_at = NULL, current_step = ''
-WHERE id = $4 AND worker_id = $5::text AND state = 'RUNNING'
+WHERE id = $4 AND worker_id = $5::text AND attempt = $6::int AND state = 'RUNNING'
 `
 
 type FinishScanParams struct {
@@ -225,6 +227,7 @@ type FinishScanParams struct {
 	Stats    []byte
 	ID       uuid.UUID
 	WorkerID string
+	Attempt  int32
 }
 
 func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) (int64, error) {
@@ -234,6 +237,7 @@ func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) (int64, 
 		arg.Stats,
 		arg.ID,
 		arg.WorkerID,
+		arg.Attempt,
 	)
 	if err != nil {
 		return 0, err
@@ -609,17 +613,18 @@ func (q *Queries) ListToolExecutions(ctx context.Context, scanID uuid.UUID) ([]T
 const releaseScan = `-- name: ReleaseScan :execrows
 UPDATE scans
 SET state = 'QUEUED', worker_id = NULL, lease_expires_at = NULL, attempt = GREATEST(attempt - 1, 0), current_step = ''
-WHERE id = $1 AND worker_id = $2::text AND state = 'RUNNING'
+WHERE id = $1 AND worker_id = $2::text AND attempt = $3::int AND state = 'RUNNING'
 `
 
 type ReleaseScanParams struct {
 	ID       uuid.UUID
 	WorkerID string
+	Attempt  int32
 }
 
 // Graceful shutdown: hand the scan back without consuming an attempt.
 func (q *Queries) ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseScan, arg.ID, arg.WorkerID)
+	result, err := q.db.Exec(ctx, releaseScan, arg.ID, arg.WorkerID, arg.Attempt)
 	if err != nil {
 		return 0, err
 	}
@@ -628,7 +633,7 @@ func (q *Queries) ReleaseScan(ctx context.Context, arg ReleaseScanParams) (int64
 
 const renewScanLease = `-- name: RenewScanLease :one
 UPDATE scans SET lease_expires_at = now() + $1::int * interval '1 second'
-WHERE id = $2 AND worker_id = $3::text AND state = 'RUNNING'
+WHERE id = $2 AND worker_id = $3::text AND attempt = $4::int AND state = 'RUNNING'
 RETURNING cancel_requested
 `
 
@@ -636,10 +641,18 @@ type RenewScanLeaseParams struct {
 	LeaseSeconds int32
 	ID           uuid.UUID
 	WorkerID     string
+	Attempt      int32
 }
 
+// A run owns its scan as this worker in this attempt. The attempt is part of it because one worker
+// can hold the same scan twice: a run whose lease ran out, and the run that claimed the scan again.
 func (q *Queries) RenewScanLease(ctx context.Context, arg RenewScanLeaseParams) (bool, error) {
-	row := q.db.QueryRow(ctx, renewScanLease, arg.LeaseSeconds, arg.ID, arg.WorkerID)
+	row := q.db.QueryRow(ctx, renewScanLease,
+		arg.LeaseSeconds,
+		arg.ID,
+		arg.WorkerID,
+		arg.Attempt,
+	)
 	var cancel_requested bool
 	err := row.Scan(&cancel_requested)
 	return cancel_requested, err

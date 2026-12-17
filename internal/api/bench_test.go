@@ -270,7 +270,7 @@ func benchOne(t *testing.T, n int, report *strings.Builder) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if _, err := scansnap.Prepare(ctx, e.pool, scanID, project, 1); err != nil {
+	if _, err := scansnap.Prepare(ctx, e.pool, scanID, project); err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
 	snapTake := time.Since(start)
@@ -281,7 +281,7 @@ func benchOne(t *testing.T, n int, report *strings.Builder) {
 		t.Fatal(err)
 	}
 	start = time.Now()
-	if restored, err := scansnap.Prepare(ctx, e.pool, scanID, project, 1); err != nil || !restored {
+	if restored, err := scansnap.Prepare(ctx, e.pool, scanID, project); err != nil || !restored {
 		t.Fatalf("restore: %v %v", restored, err)
 	}
 	snapRestore := time.Since(start)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -363,12 +364,15 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	ctx, stopTimer := context.WithTimeout(base, time.Duration(scan.TimeoutSeconds)*time.Second)
 	defer stopTimer()
 	defer cancel(nil)
+	// Keyed by scan and attempt: this worker can hold the same scan twice for a moment (a run whose
+	// lease ran out, and the run that claimed the scan again), and each must remove only itself.
+	key := fmt.Sprintf("%s/%d", scan.ID, scan.Attempt)
 	w.mu.Lock()
-	w.running[scan.ID.String()] = cancel
+	w.running[key] = cancel
 	w.mu.Unlock()
 	defer func() {
 		w.mu.Lock()
-		delete(w.running, scan.ID.String())
+		delete(w.running, key)
 		w.mu.Unlock()
 	}()
 	if parent.Err() != nil {
@@ -394,7 +398,7 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 				// One renewal must not hang on a dead connection past the next one.
 				rctx, done := context.WithTimeout(context.WithoutCancel(ctx), every)
 				cancelRequested, err := w.q.RenewScanLease(rctx, db.RenewScanLeaseParams{
-					LeaseSeconds: int32(lease / time.Second), ID: scan.ID, WorkerID: w.ID})
+					LeaseSeconds: int32(lease / time.Second), ID: scan.ID, WorkerID: w.ID, Attempt: scan.Attempt})
 				done()
 				switch {
 				case errors.Is(err, pgx.ErrNoRows):
@@ -427,12 +431,20 @@ func (w *Worker) runScan(parent context.Context, scan db.Scan) {
 	<-renewDone
 	// Saving the result is the one step that turns a finished scan into a reported one. A short
 	// database fault here would otherwise cost the whole scan (it would run again from the start,
-	// or fail without a notification), so it is tried again for a while. The lease is no longer
-	// renewed at this point: the retries stop well before it can run out.
+	// or fail without a notification), so it is tried again for a while. Before each further try
+	// the lease is renewed, so that the scan is not handed to another worker in the meantime; when
+	// the lease turns out to be gone, this run no longer owns the scan and stops.
 	owned, err := w.runner.Finalize(parent, scan, w.ID, out)
 	for wait, deadline := time.Second, time.Now().Add(w.cfg.Worker.LeaseDuration/2); err != nil && time.Now().Add(wait).Before(deadline); wait = min(2*wait, 5*time.Second) {
 		log.Warn("scan result could not be saved; trying again", "error", err.Error(), "state", out.State)
 		time.Sleep(wait)
+		rctx, done := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
+		_, rerr := w.q.RenewScanLease(rctx, db.RenewScanLeaseParams{LeaseSeconds: int32(w.cfg.Worker.LeaseDuration / time.Second), ID: scan.ID, WorkerID: w.ID, Attempt: scan.Attempt})
+		done()
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			owned, err = false, nil
+			break
+		}
 		owned, err = w.runner.Finalize(parent, scan, w.ID, out)
 	}
 	switch {

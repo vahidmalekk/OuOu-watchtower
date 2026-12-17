@@ -109,8 +109,22 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 				err = scansnap.RecordFailure(ctx, sp, f.ID, f.ProjectID, "FAILED", text)
 			}
 			if err != nil {
+				// The project could not be put back. The scan is failed for good and nothing will
+				// visit it again, so it must not be left looking like an ordinary failure with a
+				// half-changed project behind it: the project loses its starting point, which the
+				// next scan sets anew, and the saved rows go. If even that cannot be written, the
+				// whole pass is undone and tried again at the next one.
 				_ = sp.Rollback(ctx)
 				s.Log.Error("could not restore the state before a failed scan", "scan_id", f.ID.String(), "error", err.Error())
+				if err := scansnap.MarkLost(ctx, tx, f.ID, f.ProjectID); err != nil {
+					return err
+				}
+				if err := scansnap.RecordFailure(ctx, tx, f.ID, f.ProjectID, "FAILED", gaveUp+" "+scansnap.LostText); err != nil {
+					return err
+				}
+				if err := scansnap.Drop(ctx, tx, f.ID); err != nil {
+					return err
+				}
 			} else if err := sp.Commit(ctx); err != nil {
 				return err
 			}

@@ -470,7 +470,7 @@ func TestRestoreBringsBackExactlyTheStateBeforeTheScan(t *testing.T) {
 		t.Fatal("nothing changed: the test would prove nothing")
 	}
 
-	restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID, 2)
+	restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID)
 	if err != nil || !restored {
 		t.Fatalf("restore: restored=%v err=%v", restored, err)
 	}
@@ -482,7 +482,7 @@ func TestRestoreBringsBackExactlyTheStateBeforeTheScan(t *testing.T) {
 		t.Errorf("triage after the restore: %q", triage)
 	}
 	// Restoring a second time changes nothing.
-	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID, 2); err != nil || !restored || h.state(p.ID) != before {
+	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID); err != nil || !restored || h.state(p.ID) != before {
 		t.Errorf("second restore: restored=%v err=%v", restored, err)
 	}
 }

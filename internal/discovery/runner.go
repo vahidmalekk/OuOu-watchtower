@@ -192,6 +192,14 @@ func (r *Runner) Run(ctx context.Context, scan db.Scan) Outcome {
 	// Before anything is written: save the state this scan compares with, or, when this is not the
 	// scan's first run, put it back. A scan that can do neither does not run. See recover.go.
 	x.project.ID = scan.ProjectID // for the event that reports the failure
+	// Its cancellation was asked for while its worker was already gone, and the scan came back
+	// into the queue. It does not run again: it ends as cancelled, and Finalize puts the project
+	// back to the state before it, since nothing of what the earlier run stored was reported.
+	if scan.CancelRequested {
+		_ = x.Q.CloseOpenToolExecutions(context.WithoutCancel(ctx), db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Not run: the scan was cancelled.", ScanID: scan.ID})
+		return Outcome{State: "CANCELLED", Error: "Cancelled by a user. The project was put back to the state before this scan.",
+			Stats: map[string]any{"events": map[string]int{}, "warnings": []string{}}, Recovery: recoveryAbandon}
+	}
 	if err := x.rewind(ctx); err != nil {
 		out := x.outcome(ctx, nil, err)
 		out.Recovery = x.recovery
@@ -1654,10 +1662,15 @@ func (x *run) outcome(ctx context.Context, plans []*plan, prepErr error) Outcome
 // Finalize persists a scan's outcome and, in the same transaction, queues the notifications it
 // produced (transactional outbox). It returns false if this worker no longer owns the scan.
 func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, out Outcome) (bool, error) {
-	ctx = context.WithoutCancel(ctx)
+	// Not cancelled with the scan or the worker, but not without an end either: a call on a dead
+	// connection must come back so that the caller can try again.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	if out.State == StateReleased {
-		n, err := r.Q.ReleaseScan(ctx, db.ReleaseScanParams{ID: scan.ID, WorkerID: workerID})
-		_ = r.Q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Interrupted: the worker stopped. The scan will run again.", ScanID: scan.ID})
+		n, err := r.Q.ReleaseScan(ctx, db.ReleaseScanParams{ID: scan.ID, WorkerID: workerID, Attempt: scan.Attempt})
+		if n == 1 { // only the run that owns the scan may touch its steps
+			_ = r.Q.CloseOpenToolExecutions(ctx, db.CloseOpenToolExecutionsParams{State: "CANCELLED", Detail: "Interrupted: the worker stopped. The scan will run again.", ScanID: scan.ID})
+		}
 		return n == 1, err
 	}
 	stats, _ := json.Marshal(out.Stats)
@@ -1667,7 +1680,7 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 	}
 	defer tx.Rollback(ctx)
 	q := r.Q.WithTx(tx)
-	n, err := q.FinishScan(ctx, db.FinishScanParams{State: out.State, Error: truncate(out.Error, 500), Stats: stats, ID: scan.ID, WorkerID: workerID})
+	n, err := q.FinishScan(ctx, db.FinishScanParams{State: out.State, Error: truncate(out.Error, 500), Stats: stats, ID: scan.ID, WorkerID: workerID, Attempt: scan.Attempt})
 	if err != nil {
 		return false, err
 	}
@@ -1684,10 +1697,10 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 		if err := scansnap.Drop(ctx, tx, scan.ID); err != nil {
 			return false, err
 		}
-	case recoveryUnrestored:
-		// The run could not put the state back; this is the second try, in this transaction. An
-		// error leaves the scan running: Finalize is tried again, and after that the scheduler
-		// takes the scan over.
+	case recoveryUnrestored, recoveryAbandon:
+		// The run did not put the state back (it could not, or the scan was cancelled before it
+		// ran again); it is done here, in this transaction. An error leaves the scan running:
+		// Finalize is tried again, and after that the scheduler takes the scan over.
 		lost, err := scansnap.Abandon(ctx, tx, scan.ID, scan.ProjectID)
 		if err != nil {
 			return false, fmt.Errorf("put back the state before the scan: %w", err)
@@ -1699,8 +1712,11 @@ func (r *Runner) Finalize(ctx context.Context, scan db.Scan, workerID string, ou
 			}
 		}
 		// The restore removed this scan's events, the one that reports its failure among them.
-		if err := scansnap.RecordFailure(ctx, tx, scan.ID, scan.ProjectID, out.State, out.Error); err != nil {
-			return false, err
+		// (A cancelled scan has no such event.)
+		if out.State == "FAILED" || out.State == "TIMED_OUT" {
+			if err := scansnap.RecordFailure(ctx, tx, scan.ID, scan.ProjectID, out.State, out.Error); err != nil {
+				return false, err
+			}
 		}
 	default:
 		// Decisions people made about alerts and findings of an interrupted run go to the alerts

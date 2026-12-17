@@ -17,7 +17,16 @@
 // is covered without a change here. The columns of assets and vulnerabilities that a scan changes
 // are listed explicitly, because those tables also hold what people decide (a finding's triage) and
 // what other tables refer to. TestRestoreBringsBackExactlyTheStateBeforeTheScan compares every
-// column of every table a scan writes, and fails when a new one is missed.
+// column of the tables that are saved, and fails when a new one is missed.
+//
+// One limit of copying rows as JSON: a state saved before a column existed has no value for it, and
+// the restore writes NULL, not the column's default. A migration that adds a NOT NULL column to
+// host_profiles, host_vhosts, asset_sources or asset_relationships must therefore also set it in
+// scan_snapshots.data, for scans that are waiting to run again while the upgrade is applied.
+//
+// Not saved, on purpose: screenshots (a scan replaces the picture; nothing is compared with it) and
+// audit entries (they record what was done, also by a run that was interrupted). An AI review of a
+// finding that the interrupted run had opened goes with that finding and is not carried over.
 package scansnap
 
 import (
@@ -62,13 +71,13 @@ const stored = `SELECT EXISTS (SELECT 1 FROM events WHERE scan_id = $1) OR EXIST
 
 // Prepare is called once at the start of every run of a scan, before the run writes anything. The
 // first time it saves the project's state; every later time it restores that state. restored
-// reports which happened. attempt is the scan's attempt number (1 for its first run).
+// reports which happened.
 //
 // Errors: ErrLost when the scan has stored results before and there is no complete saved state to
 // go back to; an error wrapping ErrNotRestored when the saved state exists and could not be put
 // back; any other error when the state could not be saved, in which case nothing was written and
 // the scan must not start.
-func Prepare(ctx context.Context, db Beginner, scanID, projectID uuid.UUID, attempt int32) (restored bool, err error) {
+func Prepare(ctx context.Context, db Beginner, scanID, projectID uuid.UUID) (restored bool, err error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -76,24 +85,24 @@ func Prepare(ctx context.Context, db Beginner, scanID, projectID uuid.UUID, atte
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	var taken bool
 	var rows *int32
-	// The row lock keeps a second worker that claimed the same scan (after a lost lease) out until
-	// this one has finished saving or restoring.
-	if err := tx.QueryRow(ctx, `SELECT snapshot_at IS NOT NULL, snapshot_rows FROM scans WHERE id = $1 FOR UPDATE`, scanID).Scan(&taken, &rows); err != nil {
+	if err := lock(ctx, tx, scanID); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT snapshot_at IS NOT NULL, snapshot_rows FROM scans WHERE id = $1`, scanID).Scan(&taken, &rows); err != nil {
 		return false, err
 	}
 	if !taken {
-		// No saved state on a later attempt is harmless when the earlier attempt ended before it
-		// wrote anything (its worker died right after claiming the scan). It is a lost state when
-		// that attempt stored results: a scan that was running while the server was upgraded to
-		// the version that introduced this.
-		if attempt > 1 {
-			var wrote bool
-			if err := tx.QueryRow(ctx, stored, scanID).Scan(&wrote); err != nil {
-				return false, err
-			}
-			if wrote {
-				return false, ErrLost
-			}
+		// No saved state is what a first run finds, and also a later run whose earlier attempt
+		// ended before it wrote anything (its worker died right after claiming the scan). It is a
+		// lost state when an earlier run stored results: a scan that was running, or was handed
+		// back, while the server was upgraded to the version that introduced this. The attempt
+		// number cannot tell these apart (a hand-back sets it back), so the stored rows do.
+		var wrote bool
+		if err := tx.QueryRow(ctx, stored, scanID).Scan(&wrote); err != nil {
+			return false, err
+		}
+		if wrote {
+			return false, ErrLost
 		}
 		if err := take(ctx, tx, scanID, projectID); err != nil {
 			return false, err
@@ -129,7 +138,10 @@ func Prepare(ctx context.Context, db Beginner, scanID, projectID uuid.UUID, atte
 func Abandon(ctx context.Context, tx pgx.Tx, scanID, projectID uuid.UUID) (lost bool, err error) {
 	var taken bool
 	var rows *int32
-	if err := tx.QueryRow(ctx, `SELECT snapshot_at IS NOT NULL, snapshot_rows FROM scans WHERE id = $1 FOR UPDATE`, scanID).Scan(&taken, &rows); err != nil {
+	if err := lock(ctx, tx, scanID); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT snapshot_at IS NOT NULL, snapshot_rows FROM scans WHERE id = $1`, scanID).Scan(&taken, &rows); err != nil {
 		return false, err
 	}
 	switch {
@@ -156,6 +168,16 @@ func Abandon(ctx context.Context, tx pgx.Tx, scanID, projectID uuid.UUID) (lost 
 		}
 	}
 	return lost, Drop(ctx, tx, scanID)
+}
+
+// lock keeps two transactions from saving or restoring the state of one scan at the same time (two
+// workers that both hold the scan after a lost lease; a worker and the scheduler). It is held until
+// the transaction ends. It is an advisory lock and not a lock on the scan's row, because the worker
+// renews the scan's lease by updating that row while this runs, and saving the state of a large
+// project takes longer than a renewal may wait.
+func lock(ctx context.Context, tx pgx.Tx, scanID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('scan-state:' || $1::text, 0))`, scanID.String())
+	return err
 }
 
 // MarkLost records that a scan could not go back to the state before it. The scan says so

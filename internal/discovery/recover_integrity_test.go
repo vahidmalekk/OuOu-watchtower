@@ -260,7 +260,7 @@ func TestTriageOfAFindingOpenedByAnInterruptedRunIsCarriedOver(t *testing.T) {
 		"VALUES ($1, $2, $3, 'new-finding', '', 'http://web.corp.test/x', 'http://web.corp.test', 'New finding', 'high', $4, $4)"
 	h.exec(open, uuid.Must(uuid.NewV7()), p.ID, web, id)
 	h.exec("UPDATE vulnerabilities SET triage = 'false_positive', triage_note = 'test page', triage_at = '2026-12-01 10:00:00+00' WHERE template_id = 'new-finding'")
-	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID, 2); err != nil || !restored {
+	if restored, err := scansnap.Prepare(ctx, h.pool, id, p.ID); err != nil || !restored {
 		t.Fatalf("restore: restored=%v err=%v", restored, err)
 	}
 	if n := h.one("SELECT count(*) FROM vulnerabilities WHERE template_id = 'new-finding'"); n != 0 {

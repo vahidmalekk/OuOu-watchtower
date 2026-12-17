@@ -11,6 +11,7 @@ import (
 const (
 	recoveryLost       = "lost"       // the saved state was gone or incomplete: nothing was restored
 	recoveryUnrestored = "unrestored" // the saved state is there and could not be put back
+	recoveryAbandon    = "abandon"    // the scan ends without running again: put the state back
 )
 
 // rewind runs first in every run of a scan, before anything is written. The first run saves the
@@ -24,7 +25,7 @@ const (
 // it back, the run ends at once as a failed scan, and Finalize deals with what the interrupted run
 // left behind.
 func (x *run) rewind(ctx context.Context) error {
-	restored, err := scansnap.Prepare(ctx, x.Pool, x.scan.ID, x.scan.ProjectID, x.scan.Attempt)
+	restored, err := scansnap.Prepare(ctx, x.Pool, x.scan.ID, x.scan.ProjectID)
 	switch {
 	case err == nil:
 		if restored {
